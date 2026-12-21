@@ -178,6 +178,8 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 - USB menu in the header: for local connections it lists host USB devices and hot-plugs them as `<hostdev>` (the P1 passthrough row in doc 02 §6.6, which doc 01 notes covers the local "Connect USB device" use). SPICE usbredir is P2.
 - Headless VMs (no graphics) show a status page saying the serial console arrives in P2.
 
+**Real-machine checks left over from M0:** GPU-accelerated display (dmabuf frames), guest mouse cursors, clipboard, guest resize and Wayland. These need a machine with a GPU, KVM and a desktop guest. As soon as the console can run, write short steps for them and ask the owner to test.
+
 **Tests:** widget smoke test with a fake `ConsoleSource`; the KVM suite covers display, input, capture/release on Wayland and X11, resize-guest, fullscreen, and lost-connection behaviour.
 
 **Exit:** an Alpine and a Windows 11 guest are usable in a tab and fullscreen on KDE Plasma and Niri, input capture and release work in both styles, and guest resize follows the window when vdagent runs.
