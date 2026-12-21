@@ -247,6 +247,14 @@ This section is the first implementation of the section 3 contract. `LibvirtConn
 | `virt` does have `event_register_default_impl()` / `event_run_default_impl()`, `set_keep_alive`, `open_graphics_fd`, `open_console`, `set_metadata`, `attach/update_device_flags`. | Covers the event loop, keepalive, consoles and metadata. |
 | `Connect::open_auth` takes a plain `fn` pointer for credentials, not a closure. | Password prompts (SSH, TLS) go through a global channel to the UI (4.5). |
 
+**Checked in M0 (2026-12-21).** Safe wrappers over `virt-sys` work with one event thread. On `test:///default`, define, start, suspend, resume, destroy and undefine arrived in that order, and so did network and pool events. A burst of 2,008 events caused by four threads sharing one connection lost nothing. On `qemu:///system`, killing the daemon fired the close callback. Rules for M2:
+
+- **Free callback data exactly once.** libvirt frees it through the `freecb` we pass, once the event is deregistered. The exception is the close callback on `test:///`: registration returns success, but the callback is never stored or freed, so that memory leaks. Don't free it by hand, because on `qemu:///` that would be a double free.
+- **Keepalive isn't supported on `test:///`.** `set_keep_alive` returns `NoSupport`, which should be ignored.
+- **Wrap every callback in `catch_unwind`**, so a panic never crosses into C.
+- **Replace libvirt's default error handler** (`virSetErrorFunc`), or it prints every error to stderr as well as returning it.
+- **Don't use `Domain::attach_device` or `Domain::set_memory` from `virt` 0.5.0.** Both ignore the error and always return `Ok`. Use `attach_device_flags` and `set_memory_flags`, which report failures.
+
 ### 4.2 Threads
 
 | Thread | Count | Job |
