@@ -33,10 +33,7 @@ install_subdir('icons/hicolor', install_dir: datadir / 'icons')
 # Lets `meson devenv` find the schema without installing it.
 gnome.compile_schemas(depend_files: files(app_id + '.gschema.xml'))
 
-desktop_file_validate = find_program('desktop-file-validate', required: false)
-if desktop_file_validate.found()
-  test('desktop file', desktop_file_validate, args: desktop_file)
-endif
+test('desktop file', find_program('desktop-file-validate'), args: desktop_file)
 
 appstreamcli = find_program('appstreamcli', required: false)
 if appstreamcli.found()

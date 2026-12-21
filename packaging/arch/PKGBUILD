@@ -8,8 +8,8 @@ arch=(x86_64)
 url='https://github.com/Mr-Tinkerer/virtual-commando'
 license=(GPL-3.0-or-later)
 depends=(dconf glib2 glibc gtk4 hicolor-icon-theme libadwaita libgcc)
-makedepends=(blueprint-compiler cargo gettext glib2-devel meson)
-checkdepends=(appstream desktop-file-utils)
+makedepends=(blueprint-compiler cargo desktop-file-utils gettext glib2-devel meson)
+checkdepends=(appstream)
 # Arch's LTO flags for C don't work with Cargo's own linking.
 options=(!lto)
 source=("$pkgname-$pkgver.tar.xz")

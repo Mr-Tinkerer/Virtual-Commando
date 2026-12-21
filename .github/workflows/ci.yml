@@ -60,7 +60,8 @@ jobs:
         run: |
           apt-get update -q
           apt-get install -yq --no-install-recommends \
-            blueprint-compiler build-essential ca-certificates cargo gettext git \
+            blueprint-compiler build-essential ca-certificates cargo desktop-file-utils \
+            gettext git \
             libadwaita-1-dev libglib2.0-dev libgtk-4-dev meson
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"

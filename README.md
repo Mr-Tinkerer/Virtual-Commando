@@ -21,7 +21,7 @@ A Linux desktop app for managing QEMU/KVM virtual machines through libvirt. It a
 You need Rust 1.92, Meson 1.7, Blueprint 0.16, GTK 4.18 and libadwaita 1.7, or newer. Debian 13 has everything except a new enough Rust, which you can get from [rustup](https://rustup.rs). On Ubuntu 26.04:
 
 ```sh
-sudo apt install build-essential blueprint-compiler cargo gettext libadwaita-1-dev libgtk-4-dev meson
+sudo apt install build-essential blueprint-compiler cargo desktop-file-utils gettext libadwaita-1-dev libgtk-4-dev meson
 ```
 
 Build and run without installing:
