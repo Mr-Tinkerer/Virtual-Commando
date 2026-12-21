@@ -512,7 +512,19 @@ The project license is **GPL-3.0-or-later**, decided in [05 · License](05-licen
 
 ## 11. Spikes to run before the first real milestone
 
-Short experiments, each answering one question. They're the only code that should be written before the plan is approved.
+Short experiments, each answering one question. **All seven were run on 2026-12-21**, and their throwaway code was not kept.
+
+| # | Answer | Details |
+|---|---|---|
+| 1 | Yes. Safe event wrappers work with one event thread. | 4.1 |
+| 2 | About as much work as expected. Write it from scratch, because rdw is no longer maintained. | 7.3 |
+| 3 | Yes. libmks (Beta) connects and shows the VM. | 7.2 |
+| 4 | Yes. One VM can have both, and both work at the same time. | 7.2 |
+| 5 | None of the ready-made ones. We use our own small tree on `quick-xml`. | 6 |
+| 6 | GTK 4.18, libadwaita 1.7 and libvirt 11.3, set by Debian 13. | 10.1 |
+| 7 | Nearly. A throwaway Proxmox provider passed the same list, power and update checks as libvirt, and opened a SPICE console over TLS through a proxy. It needed small changes to `ConsoleSource`. It ran against a mock server, not a real Proxmox host. | 3.3, 3.5 |
+
+The original questions:
 
 | # | Question | Done when |
 |---|---|---|

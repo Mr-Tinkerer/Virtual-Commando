@@ -11,10 +11,10 @@ A Linux desktop app for managing QEMU/KVM virtual machines through libvirt. It a
 
 ## Status
 
-**Planning.** There is no application code yet, so there is nothing to install. The app will be built in Rust with GTK 4 and libadwaita.
+**Planning is done, and the early experiments (milestone M0) are finished.** There is no application code yet, so there is nothing to install. The app will be built in Rust with GTK 4 and libadwaita.
 
-- **Done:** the design docs, mockups and Phase 1 roadmap.
-- **Next:** [milestone M0](planning/06-P1-roadmap.md#m0--spikes), a set of small experiments that answer the riskiest technical questions.
+- **Done:** the design docs, mockups, Phase 1 roadmap and [M0 experiments](planning/04-architecture.md#11-spikes-to-run-before-the-first-real-milestone), which confirmed that the planned design works.
+- **Next:** [milestone M1](planning/06-P1-roadmap.md#m1--repository-build-and-ci), which sets up the project, the build and automatic checks.
 
 ## Design docs
 
