@@ -1,0 +1,31 @@
+Source: virtual-commando
+Section: admin
+Priority: optional
+Maintainer: Virtual Commando contributors <noreply@github.com>
+Build-Depends:
+ debhelper-compat (= 13),
+ appstream <!nocheck>,
+ blueprint-compiler (>= 0.16),
+ cargo (>= 1.92) <!pkg.virtual-commando.rustup>,
+ rustc (>= 1.92) <!pkg.virtual-commando.rustup>,
+ desktop-file-utils <!nocheck>,
+ gettext,
+ libadwaita-1-dev (>= 1.7),
+ libglib2.0-dev,
+ libgtk-4-dev (>= 4.18),
+ meson (>= 1.7),
+Standards-Version: 4.7.2
+Rules-Requires-Root: no
+Homepage: https://github.com/Mr-Tinkerer/virtual-commando
+
+Package: virtual-commando
+Architecture: any
+Depends:
+ dconf-gsettings-backend | gsettings-backend,
+ ${misc:Depends},
+ ${shlibs:Depends},
+Description: Manage QEMU/KVM virtual machines through libvirt
+ Virtual Commando is a desktop app for managing QEMU/KVM virtual machines.
+ .
+ This is an early development version. It opens an empty window and cannot
+ manage virtual machines yet.

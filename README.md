@@ -11,10 +11,33 @@ A Linux desktop app for managing QEMU/KVM virtual machines through libvirt. It a
 
 ## Status
 
-**Planning is done, and the early experiments (milestone M0) are finished.** There is no application code yet, so there is nothing to install. The app will be built in Rust with GTK 4 and libadwaita.
+**Milestone M1, the project setup, is in progress.** The app opens an empty window. It can't connect to libvirt or manage VMs yet, so it isn't useful to install.
 
 - **Done:** the design docs, mockups, Phase 1 roadmap and [M0 experiments](planning/04-architecture.md#11-spikes-to-run-before-the-first-real-milestone), which confirmed that the planned design works.
-- **Next:** [milestone M1](planning/06-P1-roadmap.md#m1--repository-build-and-ci), which sets up the project, the build and automatic checks.
+- **Now:** [milestone M1](planning/06-P1-roadmap.md#m1--repository-build-and-ci), which sets up the project, the build and automatic checks.
+
+## Building
+
+You need Rust 1.92, Meson 1.7, Blueprint 0.16, GTK 4.18 and libadwaita 1.7, or newer. Debian 13 has everything except a new enough Rust, which you can get from [rustup](https://rustup.rs). On Ubuntu 26.04:
+
+```sh
+sudo apt install build-essential blueprint-compiler cargo gettext libadwaita-1-dev libgtk-4-dev meson
+```
+
+Build and run without installing:
+
+```sh
+meson setup build
+meson compile -C build
+meson devenv -C build ./virtual-commando
+```
+
+`packaging/build.sh` builds a Debian, Ubuntu, Fedora or Arch package from a release tarball, using Docker:
+
+```sh
+meson dist -C build --no-tests
+packaging/build.sh fedora build/meson-dist/virtual-commando-*.tar.xz packages
+```
 
 ## Design docs
 
@@ -31,7 +54,7 @@ All the mockup images are in [`planning/mockups/`](planning/mockups/).
 
 ## Working on the project
 
-[AGENTS.md](AGENTS.md) has the guidelines for commits, bugs, testing and code. They apply to AI agents and humans alike.
+[AGENTS.md](AGENTS.md) has the guidelines for commits, bugs, testing and code. They apply to AI agents and humans alike. If you're contributing from outside the project, read [CONTRIBUTING.md](CONTRIBUTING.md) too.
 
 ## License
 

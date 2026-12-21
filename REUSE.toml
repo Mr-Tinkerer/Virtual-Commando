@@ -9,6 +9,7 @@ path = [
     "CONTRIBUTING.md",
     "README.md",
     "Cargo.lock",
+    "packaging/debian/debian/**",
     "planning/**",
 ]
 SPDX-FileCopyrightText = "2026 Virtual Commando contributors"

@@ -1,0 +1,16 @@
+#!/usr/bin/make -f
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+# Cargo needs a writable home, and the vendored crates are in the tarball.
+export CARGO_HOME = $(CURDIR)/debian/cargo-home
+export CARGO_NET_OFFLINE = true
+export RUSTFLAGS = -Cdebuginfo=2
+
+%:
+	dh $@ --buildsystem=meson
+
+override_dh_clean:
+	dh_clean --exclude=vendor
+	rm -rf debian/cargo-home

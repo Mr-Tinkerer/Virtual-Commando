@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+pkgname=virtual-commando
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Manage QEMU/KVM virtual machines through libvirt'
+arch=(x86_64)
+url='https://github.com/Mr-Tinkerer/virtual-commando'
+license=(GPL-3.0-or-later)
+depends=(dconf glib2 glibc gtk4 hicolor-icon-theme libadwaita libgcc)
+makedepends=(blueprint-compiler cargo gettext glib2-devel meson)
+checkdepends=(appstream desktop-file-utils)
+# Arch's LTO flags for C don't work with Cargo's own linking.
+options=(!lto)
+source=("$pkgname-$pkgver.tar.xz")
+# Filled in when a release is published.
+sha256sums=(SKIP)
+
+export CARGO_NET_OFFLINE=true
+
+build() {
+    arch-meson "$pkgname-$pkgver" build
+    meson compile -C build
+}
+
+check() {
+    meson test -C build --print-errorlogs
+}
+
+package() {
+    meson install -C build --destdir "$pkgdir"
+}

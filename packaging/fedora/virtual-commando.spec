@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+Name:           virtual-commando
+Version:        0.1.0
+Release:        1%{?dist}
+Summary:        Manage QEMU/KVM virtual machines through libvirt
+
+License:        GPL-3.0-or-later
+URL:            https://github.com/Mr-Tinkerer/virtual-commando
+Source:         %{name}-%{version}.tar.xz
+
+BuildRequires:  blueprint-compiler >= 0.16
+BuildRequires:  cargo >= 1.92
+BuildRequires:  desktop-file-utils
+BuildRequires:  gcc
+BuildRequires:  gettext
+BuildRequires:  meson >= 1.7
+BuildRequires:  rust >= 1.92
+BuildRequires:  /usr/bin/appstreamcli
+BuildRequires:  pkgconfig(gtk4) >= 4.18
+BuildRequires:  pkgconfig(libadwaita-1) >= 1.7
+Requires:       dconf
+Requires:       hicolor-icon-theme
+
+%description
+Virtual Commando is a desktop app for managing QEMU/KVM virtual machines.
+
+This is an early development version. It opens an empty window and cannot
+manage virtual machines yet.
+
+%prep
+%autosetup
+
+%build
+export CARGO_NET_OFFLINE=true
+# Exports RUSTFLAGS, which Cargo reads during the build step.
+%{?set_build_flags}
+%meson
+%meson_build
+
+%install
+export CARGO_NET_OFFLINE=true
+%{?set_build_flags}
+%meson_install
+%find_lang %{name} || touch %{name}.lang
+
+%check
+export CARGO_NET_OFFLINE=true
+%{?set_build_flags}
+%meson_test
+
+%files -f %{name}.lang
+%license LICENSE
+%doc README.md
+%{_bindir}/virtual-commando
+%{_datadir}/applications/io.github.Mr_Tinkerer.VirtualCommando.desktop
+%{_datadir}/dbus-1/services/io.github.Mr_Tinkerer.VirtualCommando.service
+%{_datadir}/glib-2.0/schemas/io.github.Mr_Tinkerer.VirtualCommando.gschema.xml
+%{_datadir}/icons/hicolor/scalable/apps/io.github.Mr_Tinkerer.VirtualCommando.svg
+%{_datadir}/icons/hicolor/symbolic/apps/io.github.Mr_Tinkerer.VirtualCommando-symbolic.svg
+%{_datadir}/metainfo/io.github.Mr_Tinkerer.VirtualCommando.metainfo.xml
+%{_datadir}/mime/packages/io.github.Mr_Tinkerer.VirtualCommando.xml
+%{_datadir}/virtual-commando/
+
+%changelog
+* Mon Dec 21 2026 Virtual Commando contributors <noreply@github.com> - 0.1.0-1
+- Development version
