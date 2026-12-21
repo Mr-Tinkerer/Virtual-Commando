@@ -1,0 +1,476 @@
+# Virtual Commando · 04 · Architecture
+
+**Status:** Draft for review
+**Date:** 2026-12-21
+**Depends on:** [01 · Language and framework](01-language-and-framework.md), [02 · Feature list](02-feature-list.md), [03 · UX design](03-ux-design.md)
+
+This document covers how the code is organised before any of it is written: how the project is split into crates, how other hypervisor platforms can be added next to libvirt, how the app talks to libvirt without freezing the UI, how libvirt events reach the screen, how the two console backends plug in, where state lives, and how we test it all. It also records the packaging decision.
+
+---
+
+## 0. The short version
+
+- **Seven crates in one Cargo workspace** (plus the two generated `-sys` crates). A generic core that defines the provider contract, the libvirt provider and its XML model, a console crate with both backends behind one widget interface, the GTK app itself, and two generated binding crates (libmks, libosinfo).
+- **Hypervisor providers.** The core, console and generic UI talk to a `Provider` / `Connection` trait, never to libvirt directly. The connection URI's scheme picks the provider (`qemu://` → libvirt, a future `pve://` → Proxmox VE). Each provider reports its capabilities, and brings its own hardware settings editor, which always shows which provider it belongs to.
+- **The GTK main thread never calls libvirt.** Every libvirt call runs on a worker thread and comes back to the UI as a future that the UI `await`s with `glib::spawn_future_local`.
+- **One background thread runs libvirt's event loop** for all connections. Event callbacks only translate the event and push it into a channel. The UI side reads that channel and updates the model.
+- **Events, not polling, drive state.** Only performance stats are polled, because libvirt has no event for them.
+- **One-way data flow.** UI action → provider call → libvirt (or another platform) → event → model update → every widget bound to that model updates. The UI never guesses the new state.
+- **`ConsoleView` is an abstract GTK widget** with two subclasses, `SpiceConsole` (spice-client-glib, local or remote, **the default for now**) and `MksConsole` (libmks (Beta), local only, opt-in). The console tab only knows `ConsoleView`.
+- **The XML model keeps a full document tree and puts typed accessors on top of it**, so settings the forms don't know about are never lost (doc 02's "never thrown away" rule).
+- **Tests run against libvirt's built-in `test:///` driver**, which needs no QEMU, no root and no daemon, so they run in CI.
+- **Packaging: native distro packages only for now** (decided 2026-12-21). No Flatpak.
+
+```
+┌──────────────────────────── GTK main thread ───────────────────────────┐
+│  Widgets (Blueprint)  ←bind→  View-models (GObjects in gio::ListStore) │
+│        │ actions                         ▲ model updates               │
+│        ▼                                 │                             │
+│  Connection calls ────┐        event consumer (spawn_future_local)     │
+└───────────────────────┼─────────────────────────▲──────────────────────┘
+                        │ request + oneshot       │ async_channel<ModelUpdate>
+┌───────────────────────▼─────────────────────────┴──────────────────────┐
+│  virtual-commando-core: ProviderRegistry, Connection trait, types      │
+│  virtual-commando-libvirt (no GTK), the first provider:                │
+│   LibvirtConnection per URI ── worker pool ──► virt::Connect           │
+│   Job threads (clone, export, migrate, backup)                         │
+│   libvirt event thread: virEventRunDefaultImpl() for all connections   │
+│   Stats sampler per connection (virConnectGetAllDomainStats)           │
+└────────────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## 1. Decisions recorded here
+
+| Topic | Decision | Date |
+|---|---|---|
+| Packaging | **Native distro packages for now** (Fedora/RPM, Debian/Ubuntu .deb, Arch PKGBUILD). No Flatpak. Revisit after v1.0. | 2026-12-21 |
+| Crate layout | Seven-crate workspace plus two `-sys` crates (section 2). Replaces the two-crate plan in doc 01's risk table. | Proposed |
+| App ID | `io.github.Mr_Tinkerer.VirtualCommando`, used for the GApplication/D-Bus name, GSettings schema, desktop file, metainfo and icon names. Per-VM XML metadata namespace: `https://github.com/Mr-Tinkerer/virtual-commando/xmlns/1` (prefix `vc`). Neither is ever fetched; they only need to be unique. | 2026-12-21 |
+| Providers | Core, console and generic UI go through a provider trait; the URI scheme picks the provider; libvirt is the first and only planned provider; settings editors are per provider and labelled with it (section 3). | 2026-12-21 |
+| Threading | Worker threads + one libvirt event thread, results returned to GLib as futures. No Tokio. | Proposed |
+| XML model | Mutable XML tree with typed accessors, instead of plain serde structs. Refines doc 01's "quick-xml + serde" row. | Proposed |
+| Console | `ConsoleView` abstract widget, two subclasses. **SPICE is the default for all VMs for now**; libmks (Beta) is opt-in for local VMs and always shown with the "(Beta)" label. | 2026-12-21 |
+
+**Why native packages makes life easier:** Flatpak would have meant talking to the host's libvirt socket through sandbox holes, running `qemu-img`, `virt-v2v` and `swtpm` on the host through `flatpak-spawn`, and fighting the sandbox for USB and file access. With native packages we link the system's libvirt, libmks (Beta), spice-gtk, libosinfo, GtkSourceView and VTE directly and call host tools normally. Doc 01's packaging row and its "Flatpak manifest" mention should be read as superseded by this.
+
+---
+
+## 2. Workspace and crates
+
+```
+virtual-commando/
+├── Cargo.toml                 # [workspace]
+├── meson.build                # builds the app, resources, translations, desktop files
+├── crates/
+│   ├── vc-xml/                # crate: virtual-commando-xml
+│   ├── vc-core/               # crate: virtual-commando-core (generic, provider contract)
+│   ├── vc-libvirt/            # crate: virtual-commando-libvirt (provider #1)
+│   ├── vc-console/            # crate: virtual-commando-console
+│   └── vc-app/                # crate + binary: virtual-commando
+│                              # future: vc-pve/ (Proxmox VE provider), …
+├── bindings/
+│   ├── libmks/  libmks-sys/   # generated with gir from Mks-1.gir
+│   └── libosinfo/ libosinfo-sys/  # generated with gir from Libosinfo-1.0.gir
+├── data/                      # .desktop, metainfo, icons, GSettings schema, MIME types
+├── po/                        # translations
+└── tests/                     # integration tests against test:/// (section 8)
+```
+
+| Crate | What's in it | Depends on | GTK? |
+|---|---|---|---|
+| **virtual-commando-xml** | Part of the libvirt provider. The typed libvirt XML model: domain, device, network, pool, volume, snapshot, nwfilter, secret, and our own `<metadata>` namespace. Parsing, editing, writing, diffing. Builders for new VMs (what virt-manager's `virtinst` does). | an XML tree crate (see 6) | No |
+| **virtual-commando-core** | The provider contract and everything generic: `Provider` / `Connection` traits, `ProviderRegistry`, shared types (`VmId`, `VmSummary`, `Capabilities`, `ConsoleSource`, `ModelUpdate`, `VcError`), the job framework and the auth broker. No libvirt. | `async-channel`, `futures` | No |
+| **virtual-commando-libvirt** | The libvirt provider: connection services, the event thread, safe wrappers for libvirt events, the stats sampler, libvirt jobs (clone, export, import, migrate, backup), `qemu-img`/`virt-v2v` runners, OS detection. | `vc-core`, `vc-xml`, `virt`, `virt-sys`, `libosinfo` | No |
+| **virtual-commando-console** | `ConsoleView` and its two backends, plus the serial/text console (VTE). | `gtk4`, `libmks`, `spice-client-glib`, `vte4`, `vc-core` (for `ConsoleSource`; no libvirt) | Yes |
+| **virtual-commando** | The app: windows, pages, dialogs, Blueprint files, GObject view-models, actions, preferences (GSettings), notifications, and one `ProviderUi` module per provider (3.6). Registers the providers at startup. | `gtk4`, `libadwaita`, `sourceview5`, all of the above | Yes |
+| **libmks / libmks-sys** | Rust bindings for libmks. No crate exists on crates.io, so we generate them with `gir` from libmks's introspection data and keep them in the repo. | `gtk4` | Yes |
+| **libosinfo / libosinfo-sys** | Bindings for OS detection and recommended specs. A small third-party `libosinfo` crate exists (0.1.1), but generating our own with `gir` is safer for coverage. | `glib`, `gio` | No |
+
+**Why split it this way:**
+
+- **The hard logic is testable without a display.** `vc-xml`, `vc-core` and `vc-libvirt` have no GTK, so their tests run headless and fast.
+- **The UI can't call libvirt by accident.** The app only sees the async provider API and `vc-libvirt`'s async extras, never `virt::Connect` (`vc-libvirt` doesn't re-export `virt`), so a blocking call on the main thread is a compile error rather than a code-review catch.
+- **Console churn stays contained.** libmks (Beta) is at `1.0.alpha` and its API may change. Only `vc-console` touches it.
+- **Faster rebuilds.** Changing a dialog doesn't recompile the XML model.
+- **New platforms are additive.** A new provider is a new crate plus a `ProviderUi` module (section 3).
+
+We could add more crates later (for example a `vc-cli` for scripting, or an MCP server for the "Integrations" page in doc 03), and they would reuse `vc-core` and the provider crates unchanged.
+
+---
+
+## 3. Hypervisor providers
+
+libvirt is the first and main backend, but the app must not be welded to it. Other VM platforms that libvirt can't manage, such as Proxmox VE, XCP-ng (XAPI) or Incus, should be addable later as new crates, without rewriting the core, the console or the generic UI. So everything above the backend talks to a **provider**, and libvirt is provider number one.
+
+### 3.1 Which code is generic and which is per provider
+
+| Generic (written once, works for every provider) | Per provider |
+|---|---|
+| Sidebar library, search, folders, home page, tabs | How to connect, authenticate and reconnect |
+| VM lifecycle and power actions, busy state, errors, toasts | How VMs, state and changes are read (events or polling) |
+| Console tab, fullscreen, detached window (`ConsoleView`) | Where the console stream comes from (`ConsoleSource`, 3.5) |
+| Snapshot tree view, Jobs card, performance graphs | The **hardware settings editor** and the raw config view (XML for libvirt) |
+| View-models, actions, preferences, notifications | The New VM and Import wizards (they build provider-specific configs) |
+| Capability-driven hiding and greying out (3.4) | Pages for objects only some providers have (virtual networks, storage pools, nwfilters, secrets) |
+
+### 3.2 Picking the provider from the URI
+
+Every saved connection is a URI. A `ProviderRegistry` in `vc-core` maps the URI scheme to a provider factory, so the scheme alone decides which crate handles the connection.
+
+| Scheme | Provider | Crate | Example |
+|---|---|---|---|
+| `qemu`, `qemu+ssh`, `qemu+tls`, `qemu+tcp`, `qemu+unix`, `qemu+ext` | libvirt | `vc-libvirt` | `qemu:///system`, `qemu+ssh://user@host/system` |
+| `test` | libvirt (test driver, for development and CI) | `vc-libvirt` | `test:///default` |
+| Other libvirt drivers (`xen`, `lxc`, `ch`, …) | libvirt, if we ever enable them | `vc-libvirt` | not planned |
+| `pve` | Proxmox VE (future) | `vc-pve` | `pve://192.168.1.10:8006` (port defaults to 8006) |
+
+Rules:
+
+- Network-only providers use **two slashes plus a host** (`pve://host`). Three slashes (`qemu:///system`) is libvirt's convention for "this machine", and a Proxmox server is always remote.
+- Providers register at startup in the app's `main()`. Adding a provider means adding a crate and one `registry.register(...)` line.
+- An unknown scheme gives a clear error in the Add Connection dialog ("No provider for `foo://`").
+- The saved connection also stores the provider ID (`libvirt`, `pve`), so the sidebar can show the right badge even while the connection is offline.
+
+### 3.3 The provider traits
+
+`vc-core` defines the contract and the shared types, and knows nothing about libvirt.
+
+```rust
+// Illustrative only: the shape of the API, not code to write yet.
+pub trait Provider: Send + Sync {
+    fn id(&self) -> ProviderId;                  // "libvirt", "pve"
+    fn display_name(&self) -> &str;              // "libvirt · QEMU/KVM", "Proxmox VE"
+    fn schemes(&self) -> &[&str];
+    fn connect(&self, uri: &Uri, auth: AuthBroker) -> BoxFuture<'static, Result<Arc<dyn Connection>, VcError>>;
+}
+
+pub trait Connection: Send + Sync {
+    fn capabilities(&self) -> &Capabilities;
+    fn updates(&self) -> async_channel::Receiver<ModelUpdate>;   // same stream for every provider
+    fn power(&self, vm: &VmId, action: PowerAction) -> BoxFuture<'static, Result<(), VcError>>;
+    fn console_source(&self, vm: &VmId, kind: ConsoleKind) -> BoxFuture<'static, Result<ConsoleSource, VcError>>;
+    fn snapshots(&self) -> Option<&dyn SnapshotOps>;       // None = provider has no snapshots
+    fn storage(&self)   -> Option<&dyn StorageOps>;
+    fn networks(&self)  -> Option<&dyn NetworkOps>;
+    fn migration(&self) -> Option<&dyn MigrationOps>;
+    fn start_job(&self, spec: JobSpec) -> JobHandle;
+    // …stats, app metadata, rename, clone, delete
+}
+```
+
+- **Futures are boxed** (`BoxFuture`, or the `async-trait` crate) so connections can live behind `Arc<dyn Connection>`. Plain `async fn` in traits isn't usable through `dyn` yet.
+- **One update stream, one reader.** `async_channel` hands each message to only one receiver, so the app's event consumer is the single reader of `updates()` and fans changes out to the view-models.
+- **Reaching provider-only methods.** `Connection` has an `as_any(&self) -> &dyn Any` method, so a provider's own `ProviderUi` can downcast to its concrete type (for example `LibvirtConnection`) for calls that aren't in the generic traits.
+- **Optional areas are separate traits** returned as `Option`. A provider without storage pools returns `None` and the Storage page simply doesn't appear for that connection.
+- **Shared types:** `VmId` (opaque and provider-scoped: a UUID for libvirt, node + VMID for Proxmox), `VmSummary` (name, display name, state, OS, icon, IPs), `PowerAction`, `SnapshotInfo`, `StatsSample`, `ModelUpdate`, `JobSpec`, `ConsoleSource`, `Capabilities`.
+- **Provider-specific config is opaque to the core.** `VmSummary` carries a `ProviderData` (`Arc<dyn Any + Send + Sync>`). Only the provider's own crate and its own settings editor downcast it (for libvirt, to `DomainDef` from `vc-xml`). This is what lets a new provider be added without touching the core's types.
+- **Threading is the provider's business**, as long as it follows the contract: no blocking on the caller, results as futures, changes as `ModelUpdate`s. libvirt uses worker threads and its event thread (section 4). A REST provider like Proxmox would use a blocking HTTP client (for example `ureq`) on worker threads, keeping the no-Tokio rule.
+- **Providers without live events poll.** Proxmox has no event stream, so its connection polls the cluster resource list every few seconds and emits the same `ModelUpdate`s. The UI can't tell the difference, apart from the `live_events` capability, which the connection row can show as "updates every 5 s".
+- **App metadata** (icon, folder, favourite, notes) goes through `Connection::set_app_metadata`. libvirt stores it in the domain's `<metadata>` (5.3). A provider with nowhere to store it falls back to a local file under `$XDG_DATA_HOME/virtual-commando/metadata/`, keyed by connection and `VmId`.
+
+### 3.4 Capabilities
+
+Each connection reports a `Capabilities` struct when it connects. The UI reads it instead of checking which provider it is.
+
+| Group | Examples |
+|---|---|
+| Power | which `PowerAction`s exist, pause/resume, save-to-disk (suspend) |
+| Snapshots | supported at all, with memory state, disk-only, branching tree, revert while running |
+| Changes | CPU / memory / disk / NIC hot-plug, "pending until restart" support |
+| Clones | full, linked |
+| Objects | virtual networks, storage pools, nwfilters, secrets, host node devices |
+| Console | protocols offered (SPICE, D-Bus, VNC), serial console |
+| Other | migration, backup, guest agent info, live events, raw config editor (XML) |
+
+**UI rule:** a whole area the provider doesn't have (for example the Virtual Networks page) is **hidden**. A single action it doesn't support is **greyed out with a tooltip that names the provider**, for example "Linked clones aren't supported by Proxmox VE". Never a silent failure.
+
+### 3.5 Consoles across providers
+
+The provider tells `vc-console` how to reach the screen. The console widgets don't change.
+
+```rust
+pub enum ConsoleSource {
+    Fd { fd: OwnedFd, protocol: ConsoleProtocol },                 // libvirt: virDomainOpenGraphicsFD
+    Spice { host: String, port: u16, tls_port: Option<u16>,
+            password: Option<String>, proxy: Option<Url>, ca: Option<Vec<u8>> },  // Proxmox spiceproxy ticket
+    Vnc { host: String, port: u16, password: Option<String> },    // future: needs a GTK4 VNC backend
+}
+```
+
+`SpiceConsole` already covers both the libvirt FD case and Proxmox's SPICE-with-proxy case. VNC would need a third `ConsoleView` subclass, because gtk-vnc's widget is GTK3, the same problem we have with spice-gtk's widget. Serial consoles get a matching `SerialSource` (libvirt stream, or a WebSocket for Proxmox's terminal proxy).
+
+### 3.6 Settings editors are per provider, and say so
+
+The hardware settings editor can't be generic: libvirt XML and Proxmox's config don't line up field for field, and doc 02's goal is full coverage of libvirt's XML. So each provider brings its own editor.
+
+- The app has a `ProviderUi` trait with one implementation per provider, in `vc-app/src/providers/<id>/`: `settings_editor(vm) -> gtk::Widget`, `new_vm_wizard()`, `import_wizard()`, `config_view(vm)` (XML tab for libvirt) and `extra_pages()` (networks, storage, etc.).
+- If a provider's UI grows large, it moves into its own crate (`vc-ui-libvirt`, `vc-ui-pve`).
+- **Users must always see which provider a settings screen belongs to** (requested 2026-12-21):
+  - The settings editor header shows a provider badge, such as "libvirt · QEMU/KVM" or "Proxmox VE", and the window title includes it ("win11 settings · Proxmox VE").
+  - Each connection row in the sidebar shows its provider's icon, and the VM Details page has a "Managed by" row.
+  - Provider-only pages (Virtual Networks, Storage) show the provider badge in their header too.
+  - The mockups in doc 03 show only libvirt today, so they need this badge added when the UX doc is next updated.
+
+### 3.7 What adding a provider costs
+
+| Piece | Size |
+|---|---|
+| Provider crate: connect, list, power, polling or events, snapshots, stats, `ConsoleSource` | Medium |
+| Its settings editor and New VM wizard | Large (depends on how much of that platform's config we cover) |
+| Changes to `vc-core`, `vc-console` and the generic UI | None to small, if the traits above hold |
+
+Good candidates later: **Proxmox VE** and **XCP-ng / XenServer**. Both are common and offer SPICE or VNC consoles, so most of the console work carries over. The provider boundary is a P1 design rule, but only the libvirt provider is planned.
+
+---
+
+## 4. The libvirt provider
+
+This section is the first implementation of the section 3 contract. `LibvirtConnection` implements `Connection`, and adds libvirt-only async methods (XML, apply changes, networks, pools) used by the libvirt `ProviderUi`.
+
+### 4.1 What we know about the bindings (checked 2026-12-21)
+
+| Fact | Effect on the design |
+|---|---|
+| `virt` 0.5.0 (official, LGPL-2.1) marks `Connect`, `Domain`, `Network`, etc. as `Send + Sync`. libvirt connections are thread-safe. | We can share one `Connect` across worker threads with `Arc`. |
+| `virt` 0.5.0 has **no safe wrapper** for domain/network/pool/node-device event registration or the connection close callback. The raw functions are in `virt-sys` 0.3.2 (`virConnectDomainEventRegisterAny`, `virConnectNetworkEventRegisterAny`, `virConnectStoragePoolEventRegisterAny`, `virConnectRegisterCloseCallback`). | We write a small, safe `events` module in `vc-libvirt` over `virt-sys`, and offer it upstream to libvirt-rust once it's stable. This is the main piece of `unsafe` code in the project. |
+| `virt` does have `event_register_default_impl()` / `event_run_default_impl()`, `set_keep_alive`, `open_graphics_fd`, `open_console`, `set_metadata`, `attach/update_device_flags`. | Covers the event loop, keepalive, consoles and metadata. |
+| `Connect::open_auth` takes a plain `fn` pointer for credentials, not a closure. | Password prompts (SSH, TLS) go through a global channel to the UI (4.5). |
+
+### 4.2 Threads
+
+| Thread | Count | Job |
+|---|---|---|
+| **GTK main thread** | 1 | UI only. Never calls libvirt or runs a subprocess and waits on it. |
+| **libvirt event thread** | 1 for the whole app | Calls `virEventRegisterDefaultImpl()` once at startup (before any connection opens), then loops on `virEventRunDefaultImpl()`. This drives keepalive pings and delivers every event callback for every connection. |
+| **Connection workers** | Small pool per connection (start with 4) | Short calls: start, shut down, get XML, define, attach device, list objects. |
+| **Job threads** | One per long operation | Clone, export, import, `virt-v2v`, migration, backup, block-job waits, volume upload/download. Each reports progress through its own channel and can be cancelled. |
+| **Stats sampler** | 1 per connection | Wakes every N seconds (Preferences › Monitoring), calls `virConnectGetAllDomainStats` for running VMs, sends one batch. Sleeps when nothing on screen shows stats. |
+
+**Event callbacks must be tiny.** A libvirt callback runs on the event thread, and if it blocks, keepalive stops and libvirt drops the connection. So callbacks never call libvirt. They turn the raw event into a Rust `Event` enum and `try_send` it. Any re-fetching happens on a worker.
+
+**No Tokio.** libvirt calls are blocking C calls, so an async runtime would only wrap them in `spawn_blocking` anyway. Plain threads plus runtime-agnostic channels (`async-channel` and a oneshot) keep `vc-core` and `vc-libvirt` free of both Tokio and GLib, and the futures it returns can be awaited on GLib's main loop in the app and with `futures::executor::block_on` in tests.
+
+### 4.3 Calling libvirt from the UI
+
+Generic calls go through the `Connection` trait (3.3). Libvirt-only calls are inherent methods on `LibvirtConnection`, which the libvirt `ProviderUi` reaches by downcasting through `Connection::as_any()` (3.3):
+
+```rust
+// Illustrative only: the shape of the API, not code to write yet.
+impl LibvirtConnection {
+    pub async fn domain_xml(&self, id: &VmId, flags: XmlFlags) -> Result<DomainDef, VcError>;
+    pub async fn apply_changes(&self, id: &VmId, edit: DomainEdit) -> Result<ApplyReport, VcError>;
+    pub async fn define_network(&self, def: NetworkDef) -> Result<(), VcError>;
+    // …pools, volumes, nwfilters, secrets, node devices
+}
+```
+
+In the app, a GIO action such as `vm.start` does:
+
+```rust
+glib::spawn_future_local(async move {
+    vm.set_busy(true);
+    if let Err(e) = conn.power(&vm.id(), PowerAction::Start).await { window.show_error(e) }
+    vm.set_busy(false);
+    // No vm.set_state(Running) here: the lifecycle event does that.
+});
+```
+
+**libvirt domains are identified by UUID** (inside `VmId`), never by name, because names change (rename is a P1 feature).
+
+### 4.4 Events and keeping state in sync
+
+| Source | libvirt events we subscribe to |
+|---|---|
+| Domains | lifecycle, reboot, RTC change, watchdog, I/O error, graphics, block job, disk change, tray change, PM wake/suspend, balloon change, device added / removed / removal failed, tunable, agent lifecycle, job completed, metadata change, memory failure |
+| Networks | lifecycle, metadata change |
+| Storage pools | lifecycle, refresh |
+| Node devices | lifecycle, update |
+| Secrets | lifecycle, value changed |
+| Connection | close callback (connection lost), keepalive (`set_keep_alive(5, 3)`) |
+
+**Pattern: event, then re-fetch.** For most events we don't trust the payload to be the full picture. The event says "domain X changed", and a worker re-reads X's state, live XML and inactive XML, then emits one generic `ModelUpdate::Changed(summary)`, with the parsed `DomainDef` as its `ProviderData`. One code path handles every kind of change, and events from other tools (`virsh`, virt-manager, Cockpit) show up the same way. Updates for the same object are coalesced over ~50 ms so a burst of device events causes one refresh. Cheap, self-contained events (balloon size, tray change, agent connected) can update the model directly.
+
+**Startup and reconnect:** list all objects, read each one, then subscribe. On reconnect we do the same full resync, because events were missed while disconnected.
+
+**Pending changes come for free.** libvirt already stores "changes after shutdown" as the inactive definition. If `GetXMLDesc(INACTIVE)` differs from the live XML on anything except runtime-only parts, the VM has pending changes, and the diff is exactly what the "Pending changes" sheet (mockup 06d) shows.
+
+### 4.5 Connections, auth and reconnect
+
+- **Local:** `qemu:///system` and `qemu:///session` open at startup on a worker. If access is denied, the error is mapped to the "not in the libvirt group" message from doc 02 with its fix-it link. Polkit prompts appear through the desktop's own agent.
+- **Remote (`qemu+ssh://`, P2):** libvirt runs the `ssh` binary, which uses the user's agent and `~/.ssh/config`. When credentials are needed, the auth callback (a plain `fn`) sends a request through a global channel to the UI, shows an `AdwAlertDialog` with a password field, and blocks that worker until the user answers or cancels. Connect never runs on the main thread, so a hung SSH handshake only spins the connection row.
+- **Connection lost:** the close callback marks the connection Disconnected. Open tabs show the "Reconnect" banner and consoles keep their last frame (doc 03 §5). If auto-reconnect is on, retries back off from 1 s to 30 s, then a full resync runs.
+
+### 4.6 Host tools and long jobs
+
+`qemu-img`, `virt-v2v`, `swtpm_setup` and tar/zstd run as child processes from job threads, with progress parsed from their output. They only make sense for **local** connections. For remote hosts, jobs use libvirt APIs instead (volume create/clone/upload/download through libvirt streams), which is why import/export over remote is P3 in doc 02.
+
+Every job has an ID, a title, a progress value, a cancel token and a final result. The Jobs card in the sidebar is just a view of the list of jobs.
+
+---
+
+## 5. State and model layer
+
+Two layers, with a strict one-way flow.
+
+### 5.1 Core state (in the provider crates, plain Rust)
+
+Each provider connection keeps its own cache and sends generic `VmSummary` updates. For libvirt the cache holds `DomainState { uuid, name, title, run_state, reason, persistent, autostart, has_managed_save, live: DomainDef, inactive: DomainDef, app_meta, agent_connected, … }`, and the same for networks, pools, volumes, snapshots. It emits `ModelUpdate::{Added, Changed, Removed}` messages. Snapshot trees are read on demand (when the Snapshots tab opens) and refreshed on snapshot-related events.
+
+### 5.2 View-models (in the app, GObjects)
+
+| GObject | Properties widgets bind to | Lives in |
+|---|---|---|
+| `VcConnection` | uri, label, provider-id, provider-name, capabilities, state (connected/connecting/lost), error | `gio::ListStore` (root of the sidebar tree) |
+| `VcVm` | id (`VmId`), provider-id, name, display-name (title), state, icon, os, busy, has-pending-changes, pending-rename, agent-connected, cpu-percent, mem-used, ip-addresses | one `gio::ListStore` per connection |
+| `VcNetwork`, `VcPool`, `VcVolume` | as needed by pages 08 and 09 (libvirt `ProviderUi`) | per-connection stores, only for providers that have them |
+| `VcSnapshot` | name, description, created, is-current, has-memory, children | `gtk::TreeListModel` built on open |
+| `VcJob` | title, progress, state, can-cancel | app-wide store |
+
+- The sidebar is a `gtk::TreeListModel` over these stores, wrapped in `gtk::FilterListModel` (search) and `gtk::SortListModel`.
+- Widgets bind to properties (`bind_property`, `gtk::Expression`), so one `VcVm` update refreshes its sidebar row, home tile, tab title and details page together.
+- **Only the event consumer writes to view-models**, on the main thread. Actions never set state directly. The one exception is `busy`, a UI-only flag for spinners.
+- Stats history (for graphs) is a ring buffer per VM in the view-model, filled by the stats sampler's batches.
+
+### 5.3 Where app data is stored
+
+| Data | Where | Why |
+|---|---|---|
+| Per-VM: icon, folder, favourite, notes, pending rename, console backend override | libvirt: the domain's `<metadata>` under our namespace `https://github.com/Mr-Tinkerer/virtual-commando/xmlns/1` (one `<vc:app>` element), written with `virDomainSetMetadata` | Follows the VM between machines, survives reinstalling the app, and other instances see changes through metadata-change events. Other providers store it where they can, or locally (3.3). |
+| App preferences | GSettings schema `io.github.Mr_Tinkerer.VirtualCommando` | GSettings is part of GLib, not the GNOME desktop, so it works on KDE, Xfce, tiling WMs and so on. It stores values through dconf, so our packages depend on the dconf backend (Fedora `dconf`, Debian/Ubuntu `dconf-gsettings-backend`, Arch `dconf`). Without dconf, GLib silently falls back to an in-memory store and settings are lost on exit, so the app checks for this at startup and warns. |
+| Saved connections | GSettings | Same. |
+| Caches (virtio-win ISO, thumbnails, OS images) | `$XDG_CACHE_HOME/virtual-commando/` | Can be deleted safely. |
+| VM templates (P3) | `$XDG_DATA_HOME/virtual-commando/templates/` | User data. |
+
+---
+
+## 6. The XML model
+
+This model belongs to the libvirt provider; other providers bring their own config models. Doc 02 sets the rule: forms and XML stay in sync, and settings the forms don't know are **kept as they are, never thrown away**. Plain `serde` structs drop anything they don't model, so they can't meet that rule on their own.
+
+**Approach: a mutable XML tree as the source of truth, with typed accessors on top.**
+
+- Parse the XML into a mutable tree (candidates: `xot`, `xmltree`, or a small tree of our own on `quick-xml`, chosen in a spike). The tree keeps unknown elements, attributes, comments and order.
+- Typed wrappers such as `DomainDef::vcpus()`, `Disk::set_cache(CacheMode::None)`, `Interface::source()` read and write specific nodes. Enums for libvirt's fixed values, with an `Other(String)` fallback so unknown values survive too.
+- The XML tab and the forms edit the same tree, so they can't drift. Switching tabs just re-serialises.
+- New-VM builders (doc 02 §4) produce trees from libosinfo recommendations plus wizard choices.
+- A **coverage tool** (a dev-only binary) reads libvirt's RelaxNG schemas and lists which elements have typed accessors and a form, as doc 02 asks.
+
+**Applying edits.** The hardware editor works on a copy. On Apply, `vc-xml` diffs the copy against the current definition and `vc-libvirt` decides per change: hot-plug (`attach`/`detach`/`update_device` with `LIVE|CONFIG`), live tunable (`set_vcpus`, `set_memory`), or config-only (`define` the new inactive XML, which shows up as a pending change). The result is an `ApplyReport` the UI turns into the amber banner from doc 03.
+
+---
+
+## 7. Console backends
+
+### 7.1 The interface
+
+`ConsoleView` is an **abstract GTK widget class** in `vc-console`. It's opened from a provider-neutral `ConsoleSource` (3.5), so the same widgets serve every provider. It is a `gtk::Widget` subclass that can't be created directly. Both backends subclass it, so the console tab, fullscreen window and detached window all hold a `ConsoleView` and don't care which one it is.
+
+| Kind | Members |
+|---|---|
+| Methods | `connect(source)`, `disconnect()`, `send_keys(&[Key])` (Ctrl+Alt+Del, Ctrl+Alt+Fn, custom), `grab()`, `release()`, `set_scale_mode(Fit / OneToOne / ResizeGuest)`, `screenshot() -> gdk::Texture`, `monitors()` |
+| Properties | `state` (connecting, connected, disconnected, failed), `grabbed`, `guest-size`, `capabilities` |
+| Signals | `disconnected(reason)`, `error(message)`, `grab-changed` |
+| `capabilities` flags | clipboard, audio, usb-redirect, file-drag-drop, smartcard, resize-guest, multi-monitor |
+
+The app reads `capabilities` to show or hide menu items. That is how "USB redirection needs SPICE · Switch this VM to SPICE" appears only for libmks (Beta) consoles, without the tab knowing which backend it has.
+
+### 7.2 Opening a console
+
+**Default for now: SPICE for every VM, local and remote.** New VMs get `<graphics type='spice'/>`. A user can opt a local VM into libmks (Beta) in Preferences › Console or VM Settings › Display, which switches the VM to `<graphics type='dbus' p2p='yes'/>`. Every UI label for that backend reads "libmks (Beta)".
+
+| Backend | How it gets a connection to QEMU (libvirt provider) |
+|---|---|
+| **libmks (Beta) (local)** | The VM's graphics device is `<graphics type='dbus' p2p='yes'/>`. `vc-libvirt` calls `virDomainOpenGraphicsFD` and returns `ConsoleSource::Fd`; `vc-console` wraps it in a `gio::DBusConnection`, and hands it to libmks (Beta). This works for both `qemu:///system` and `qemu:///session`, without the app needing access to QEMU's own sockets. libvirt documents `p2p` as "peer-to-peer connections, established through virDomainOpenGraphics() APIs" (since 8.4). |
+| **SPICE (local)** | Also `virDomainOpenGraphicsFD`, then the FD goes to `spice-client-glib` through `spice_session_open_fd`. This is how virt-manager does local SPICE. |
+| **SPICE (remote, P2)** | Read the SPICE port from the live XML, open an SSH tunnel to it (`ssh -W` over the same host the libvirt URI uses), and hand the tunnel's FD to spice-client-glib. Same approach as virt-manager. |
+
+### 7.3 Writing `SpiceConsole`
+
+- Use the existing **`spice-client-glib` Rust bindings** (crate `spice-client-glib` 0.8.0, MIT, by Marc-André Lureau, who also maintains spice-gtk). This avoids writing our own bindings.
+- Draw frames from the display channel: GL/dmabuf frames become `gdk::DmabufTexture`, software frames become `gdk::MemoryTexture`, both drawn in `snapshot()`. Forward keyboard and pointer events through `SpiceInputsChannel`.
+- Before writing it from scratch, look at **rdw**, Marc-André Lureau's GTK4 "remote display widget" project, which has a SPICE backend built on these same bindings. I couldn't check its current state from here (gitlab.gnome.org is blocked in this environment), so treat it as a reference to evaluate, not a decision.
+- Also worth knowing: the **`qemu-display`** crate (0.3.0, MIT, updated 2026-12-21) is a pure-Rust client for QEMU's D-Bus display. It's a fallback if libmks (Beta)'s API proves unstable before 1.0, at the cost of writing our own widget.
+
+### 7.4 Serial and text consoles
+
+The provider returns a `SerialSource` (3.5): for libvirt, `vc-libvirt` opens `virDomainOpenConsole` and exposes it as a byte stream. `vc-console` feeds that stream into a `vte4::Terminal`, so `vc-console` still never calls libvirt. The terminal isn't a `ConsoleView`, because it has no screen to scale or grab.
+
+---
+
+## 8. Testing
+
+| Level | What | How |
+|---|---|---|
+| **XML model** | Parse → edit → write round-trips, unknown elements kept, diffs correct | Unit tests plus golden files: a folder of real domain XMLs (from virt-manager, GNOME Boxes, virsh, VMware imports). Every file must round-trip byte-for-byte when unedited. Property tests (`proptest`) for random edits. |
+| **libvirt layer** | Connection service, events, apply logic, jobs | Integration tests against **`test:///default`** and custom `test:///path/to/host.xml` files. libvirt's test driver is in-process, needs no daemon, QEMU or root, and supports domains, networks, pools, snapshots and lifecycle events. Runs in CI. |
+| **Event wrappers** | The `unsafe` code in `vc-libvirt::events` | Test-driver tests that start/stop/define domains and assert the right events arrive, run under Miri where possible and under AddressSanitizer in a nightly job. |
+| **Things test:/// can't do** | Hot-plug, consoles, migration, real snapshots with memory, `virt-v2v` | A manual/nightly suite on a machine with KVM and `qemu:///session`, using a tiny Alpine image. |
+| **Provider contract** | Every provider behaves the same through the traits | A shared conformance suite in `vc-core` (behind a `test-support` feature) that every provider crate runs: list, power, update stream, snapshots, capability honesty (anything reported as unsupported returns a clear error). libvirt runs it on `test:///`; a future Proxmox provider would run it against a mock HTTP server with recorded API responses. |
+| **UI** | View-models and actions | View-model tests with a `FakeProvider` (in `vc-core`'s `test-support`) that lets tests switch capabilities on and off to check hiding and greying-out. Widget smoke tests under a headless GTK backend (`GDK_BACKEND=broadway` or a virtual Wayland compositor) in CI. |
+| **Visual** | Screens match the mockups | Screenshot tests later, once screens settle. |
+| **Lint and safety** | | `clippy -D warnings`, `cargo deny` (licenses and advisories, see §10), `cargo audit`. |
+
+---
+
+## 9. Cross-cutting
+
+- **Errors:** one `VcError` type in `vc-core` with a provider-specific detail payload (for libvirt: error code, domain and message; for a REST provider: HTTP status and body), plus a short plain-language summary for the `AdwAlertDialog` (doc 03 §5). "Copy Details" copies the full chain.
+- **Logging:** `tracing`, with logs to the journal when run as a desktop app and to stderr in a terminal. A hidden "Debug log" page in the event log panel later.
+- **Translations:** `gettext-rs`, set up from the first commit so strings never need retrofitting.
+- **Provider in messages:** error dialogs and toasts from a non-default provider name it ("Proxmox VE refused the request").
+- **Versions:** target libvirt 12.x (doc 02). Check `virConnectGetLibVersion` at connect time and hide features the host's libvirt can't do, rather than failing when they're used.
+- **Single instance:** `adw::Application` with D-Bus activation, so opening a `.ova` from the file manager sends it to the running window.
+
+---
+
+## 10. Packaging and license
+
+### 10.1 Native packages
+
+| Distro | Package | Notes |
+|---|---|---|
+| Fedora / RHEL-family | RPM spec, COPR repository for testing | Fedora is a natural first target: newest libvirt, libmks (Beta) likely packaged soonest. |
+| Debian / Ubuntu | `.deb` via a PPA or our own apt repo | Ubuntu LTS may lag on GTK/libadwaita versions, which sets our minimum versions. |
+| Arch | `PKGBUILD` in the AUR | |
+
+Build with Meson (which calls Cargo), so packagers get the usual `meson setup && meson install`. Vendor Rust crates in release tarballs (`cargo vendor`) because distro builders run offline. libmks (Beta) is pinned to a known-good commit (doc 01) and built as a Meson subproject until distros ship 1.0.
+
+**Before choosing minimum versions**, check what each target distro ships for GTK 4, libadwaita, libvirt, spice-gtk, VTE and GtkSourceView. That table decides which distro releases we can support.
+
+### 10.2 License
+
+The project license is **GPL-3.0-or-later**, decided in [05 · License](05-license.md). `cargo deny` enforces the allowed dependency licenses in CI.
+
+---
+
+## 11. Spikes to run before the first real milestone
+
+Short experiments, each answering one question. They're the only code that should be written before the plan is approved.
+
+| # | Question | Done when |
+|---|---|---|
+| 1 | Do safe event wrappers over `virt-sys` work with the event thread? | A test receives lifecycle events from `test:///default`. |
+| 2 | How much work is `SpiceConsole` (the default console, so it comes first)? Is rdw usable as-is or as a reference? | A bare GTK4 window shows a SPICE VM through spice-client-glib. |
+| 3 | Does libmks (Beta) connect through `virDomainOpenGraphicsFD` on a `qemu:///system` VM with `<graphics type='dbus' p2p='yes'/>`? | A bare GTK4 window shows a running VM. |
+| 4 | Can a domain have `dbus` and `spice` graphics at the same time (doc 01's open check)? | Answer recorded in doc 01. If yes, backend switching becomes instant. |
+| 5 | Which XML tree crate round-trips our golden files byte-for-byte? | Pick one and record it in §6. |
+| 6 | Minimum versions across Fedora, Ubuntu LTS, Debian stable and Arch | Table added to §10.1. |
+| 7 | Do the provider traits hold up? Sketch a throwaway Proxmox provider that only lists VMs and opens a SPICE console. | The trait signatures in 3.3 need no libvirt-shaped changes. |
+
+## 12. Open questions
+
+| Question | Who decides |
+|---|---|
+| None right now. | |
+
+## Sources
+
+- [`virt` crate 0.5.0](https://docs.rs/virt) and [`virt-sys` 0.3.2](https://docs.rs/virt-sys): source checked for `Send/Sync`, event and auth APIs
+- [libvirt domain XML: `dbus` graphics and `p2p`](https://libvirt.org/formatdomain.html#graphical-framebuffers)
+- [libvirt test driver](https://libvirt.org/drvtest.html)
+- [libvirt event loop (`virEventRegisterDefaultImpl`)](https://libvirt.org/html/libvirt-libvirt-event.html)
+- [`spice-client-glib` Rust bindings](https://crates.io/crates/spice-client-glib) and [`qemu-display`](https://crates.io/crates/qemu-display)
+- [libmks (GNOME mirror)](https://github.com/GNOME/libmks): version `1.0.alpha`, introspection support in `meson.options`
+- [gtk4-rs](https://crates.io/crates/gtk4), [libadwaita-rs](https://crates.io/crates/libadwaita), [vte4-rs](https://crates.io/crates/vte4), [sourceview5-rs](https://crates.io/crates/sourceview5)

@@ -1,0 +1,399 @@
+# 03 · UX design and mockups
+
+**Status:** Draft for review
+**Date:** 2026-12-21
+**Depends on:** [01 · Language and framework](01-language-and-framework.md), [02 · Feature list](02-feature-list.md)
+**Mockups:** [`mockups/`](mockups/) (PNG, 1440×900). The HTML they were drawn from is in [`mockups/src/`](mockups/src/), so we can change a screen and re-render it with `python3 render.py <out-dir>`.
+
+The app is called **Virtual Commando** (decided). The crate is `virtual-commando`, which is free on crates.io; GitHub has no other project with that name.
+
+---
+
+## 1. Design principles
+
+1. **Workstation layout, works on any desktop.** The structure comes from VMware Workstation (library sidebar, a tab per VM, a console that fills the tab). The app must work equally well on KDE Plasma, GNOME, Xfce, Cinnamon, tiling window managers and anything else, so nothing in the design depends on one desktop (see section 7.1). The widgets come from libadwaita because that's our toolkit (doc 01), not because we're aiming for GNOME conventions; where a GNOME habit would hurt usability elsewhere, usability wins.
+2. **The console is the main thing.** A running VM's tab opens on the console. Everything else (details, snapshots, settings) is one click or one shortcut away, but never in the way.
+3. **Forms first, XML always one click away.** Every object has a Settings view and an XML view that stay in sync (see doc 02, "End goal"). Nobody has to read XML, and nobody is stopped from editing it.
+4. **Say when a change takes effect.** libvirt has live and persistent configs. The UI always says whether a change applies now, after shutdown, or both, instead of leaving people to guess.
+5. **Safe by default, fast for experts.** Destructive actions ask once and say exactly what will be removed. Everything has a keyboard shortcut. Advanced options sit behind "Advanced" rows rather than in a separate "expert mode".
+6. **Live, no refresh buttons for VMs.** States, thumbnails, IPs and graphs update from libvirt events. Refresh buttons appear only where libvirt has no events (storage pools, DHCP leases).
+
+---
+
+## 2. Main window anatomy
+
+![Home](mockups/01-home.png)
+
+```
+┌───────────────┬─────────────────────────────────────────────────────────┐
+│ [+▾] VM Mgr ☰ │ [⏸][⏻▾] 📷 ⟲    Console │ Details │ Snapshots   ⌨▾ 🔌 ⛶ ⚙ ⋮ ✕│ ← header bar (acts on active tab)
+│ [🔍 Search  ] ├─────────────────────────────────────────────────────────┤
+│ ⌂ Home        │ ⌂ │ win11-dev ● ✕ │ fedora-43-ws ● ✕ │ Networks ✕         │ ← AdwTabBar
+│ ▾ This Comp.  ├─────────────────────────────────────────────────────────┤
+│   ▾ Work      │                                                         │
+│     win11-dev │               tab content                               │
+│     fedora…   │   (Home / VM console / VM details / snapshots /         │
+│   ▾ Lab       │    Networks / Storage / Host)                           │
+│   Networks    │                                                         │
+│   Storage     ├─────────────────────────────────────────────────────────┤
+│ ▸ User VMs    │ capture hint …            1920×1080 · 💾 💿 🖧 🔌 🔊 ✓ agent│ ← status bar (console only)
+│ ▸ homelab     │                                                         │
+│ [Jobs card]   │                                                         │
+└───────────────┴─────────────────────────────────────────────────────────┘
+```
+
+| Area | Widget | Notes |
+|---|---|---|
+| Window | `AdwApplicationWindow` + `AdwOverlaySplitView` | Sidebar collapses into an overlay below ~900 px wide (toggle button appears in the header). |
+| Sidebar header | `AdwHeaderBar` | "+" menu button (New VM, Import, Add Connection, New Network, New Pool), app title, main menu (Preferences, Keyboard Shortcuts, About). |
+| Search | `GtkSearchEntry` | Always visible. Filters the tree live by name, state, OS and tag (`state:running`, `tag:dev`). Ctrl+F focuses it. |
+| Library tree | `GtkListView` + `GtkTreeListModel` | One section per connection, then folders, then VMs, then "Networks" and "Storage" rows for that connection. |
+| Jobs card | Custom, bottom of sidebar | Only shown while a background job runs (export, import, clone, block copy, backup, migration). Click opens the Jobs popover with all jobs and cancel buttons. |
+| Content header | `AdwHeaderBar` | Changes with the active tab, the same way a browser's toolbar acts on the active tab. |
+| Tabs | `AdwTabView` + `AdwTabBar` | Home is a pinned tab that can't be closed. Tabs are reorderable and can be dragged out into a new window (P2, "detach tab"). |
+
+### 2.1 Library tree
+
+- **Connection rows** show a status dot (green connected, spinner connecting, red disconnected with a "Reconnect" button) and a short URI label (`system`, `session`, `ssh`). Remote connections are collapsed by default and connect on expand.
+- **VM rows** are two lines: name and a status line (`Running · 23% CPU`, `Suspended`, `Shut off`). Running VMs get a CPU sparkline (P2); other states get a status dot:
+
+  | State | Dot | Pill |
+  |---|---|---|
+  | Running | sparkline / green | green "Running" |
+  | Paused | amber | amber "Paused" |
+  | Suspended (managed save) | blue | blue "Suspended" |
+  | Shut off | hollow ring | grey "Shut off" |
+  | Crashed / error | red | red "Crashed" |
+
+- **VM icons** use the guest OS's real logo (Windows, Fedora, Ubuntu, Debian, Arch, Kali, Alpine, …), picked from the OS that libosinfo or the guest agent detected. If the OS can't be detected, the icon falls back to a colored rounded tile with the first letter of the VM name (see `legacy-app` in the mockups). Users can replace any VM's icon (section 3.4).
+  - **Which logos can ship with the app** (checked 2026-12-21, not legal advice):
+
+    | Logo | Rule | Plan |
+    |---|---|---|
+    | Debian (open use logo) | Free license: LGPL-3+ or CC-BY-SA 3.0 | Bundle it. |
+    | Arch Linux | Allowed for non-commercial open source use that refers to Arch, doesn't imply endorsement, and keeps the logo unmodified with its ™ | Bundle it while the app is non-commercial. |
+    | Ubuntu | Canonical's policy needs written permission to use its logos | Download on request, or ask Canonical. |
+    | Kali Linux | Uses outside the policy need written permission from OffSec | Download on request, or ask OffSec. |
+    | Fedora | Couldn't read Fedora's current guidelines (their docs site blocked automated access); historically the logo needs approval for most uses | Download on request until confirmed. |
+    | Alpine and others | Not checked yet | Check before bundling. |
+    | Windows | Microsoft says its logos can never be used as an app icon without a license | Don't bundle or download. Windows VMs get a neutral blue "window" tile drawn by us. |
+
+  - **First run, "OS logos" row** (and the same switch in Preferences): "Download…" fetches the logos we can't bundle straight from each project's official site into the user's local data folder, so the app itself never redistributes them. Until then, or if the user declines, those VMs use the letter tile.
+- **Tree guide lines:** dotted lines connect each item to its parent (connection → folder → VM), with an elbow into each child and the line ending at the last child, so it's easy to see what belongs where in deep or long trees.
+- **Folders** are user-made groups stored in the VM's `<metadata>` (doc 02, §2). Drag a VM onto a folder to move it. Right-click a folder for New Folder, Rename, Start All, Shut Down All.
+- **Single click** selects and shows the VM in the current tab if it isn't open elsewhere. **Double click** or **Enter** opens it in its own tab. (Decided: Workstation behaviour.)
+- **Right-click** on a VM gives the same menu as the header's "⋮" menu (section 4.6).
+
+### 2.2 Tabs
+
+There are three kinds of tabs:
+
+1. **Home** (pinned): overview of all connections.
+2. **VM tabs**: one per open VM, with the OS logo, name, state dot and close button. Closing a VM tab never stops the VM.
+3. **Object tabs**: Networks, Storage and Host for a connection. One tab per kind per connection, reused if already open.
+
+---
+
+## 3. Screens
+
+### 3.1 Home
+
+![Home, light](mockups/01-home.png)
+![Home, dark](mockups/01-home-dark.png)
+
+- **No action tiles once you have VMs.** The VM grid starts right at the top of the tab. Create, Import and Connect stay one click away in the sidebar's "+" menu (and Ctrl+N / Ctrl+O).
+- **VM grid** with live thumbnails (`virDomainScreenshot` every few seconds while running, last frame kept when off). The state pill sits on the thumbnail. Hover shows a play button on stopped VMs, so starting a VM from Home is one click. A grid/list toggle switches to a dense list with columns (name, state, OS, vCPU, memory, IP, uptime).
+- **Host card:** CPU, memory and the default pool's fill level, plus a KVM check. Clicking it opens the Host tab (P2).
+- **Recent Activity:** the last few entries of the event log. "Show all" opens the full log (P2).
+- **Empty state:** with no VMs at all, Home shows a status page ("No Virtual Machines Yet") with three big action tiles: Create a Virtual Machine (Ctrl+N), Import a VM (Ctrl+O) and Connect to a Host, plus a hint that files can be dropped on the window. The tiles only appear here.
+
+![Home with no VMs](mockups/01b-home-empty.png)
+
+### 3.1b Connection view
+
+![Connection view](mockups/01c-connection-view.png)
+
+Selecting a connection row in the sidebar (for example "This Computer") opens that connection's VMs right away, in a tab like Networks and Storage.
+
+- **All VMs of the connection as thumbnails**, using the same cards as Home. If the connection has folders, the cards are grouped under one heading per folder (with a count and a collapse arrow), followed by "Not in a folder". With no folders, it's one plain grid.
+- **The middle column scrolls** to reach the rest of the VMs; the header bar and the right column (this host's CPU/memory/storage and its recent activity) stay in place. The scrollbar is hidden until you scroll (GTK overlay scrolling), then fades out again.
+- **No VMs:** the same layout as Home's "No Virtual Machines Yet" screen, but headed with the connection's name and URI (for example "User VMs", `qemu:///session`) so it's clear which connection is empty. It has two tiles, Create a Virtual Machine and Import a VM, both aimed at this connection, plus a one-line note about the connection when useful (for session VMs: no password prompt, no bridged networking).
+
+  ![Empty connection](mockups/01d-connection-empty.png)
+- The header shows the connection name and URI, the VM count, a New VM button (creates the VM on this connection), and the grid/list toggle.
+
+### 3.2 VM tab · Console
+
+![Console](mockups/02-vm-console.png)
+
+- The guest screen is centered on a near-black backdrop and **scaled to fit** by default. The scale menu offers Fit, 100%, and "Resize guest to window" (needs vdagent; on by default when the agent is present).
+- **Header bar for a VM tab**, left to right:
+  - Power: a linked pair. The first button is the primary action for the current state (Start when off, Pause when running, Resume when paused, Restore when suspended). The second is a menu (below).
+  - Take Snapshot (Ctrl+M) and Revert to Current Snapshot.
+  - **View switcher** in the center: Console, Details, Snapshots (Ctrl+1/2/3).
+  - Send Keys menu, USB devices menu (lists host USB devices with checkboxes for redirection), Fullscreen, Settings (opens the hardware editor, Ctrl+D), "⋮" menu (Clone, Export, Rename, Move to Folder, Delete…).
+- **Status bar** (console view only): how to capture and release input, guest resolution, device activity icons (disk, CD, network, USB, sound; hover for details, click for a quick menu such as Eject or Disconnect), and the guest agent indicator.
+- **Console backend:** every VM uses `spice-gtk` ("Compatible") by default for now, and remote VMs always do. Local VMs can opt into `libmks (Beta)` ("Fast"), which the UI always labels as beta (doc 01). Users can switch in two places:
+  - **Preferences › Console** sets the default for all local VMs: Compatible (SPICE), the default, or Fast · libmks (Beta).
+  - **VM Settings › Display › Console type** overrides it for one VM (mockup below). It shows the current app default, and it's greyed out for remote VMs, which always use SPICE.
+
+  A switch changes the VM's graphics device (D-Bus ↔ SPICE), so it takes effect the next time the VM starts; the usual amber dot and banner say so. When someone uses a feature libmks (Beta) doesn't have on a Fast VM (USB redirection from the console, drag-and-drop files, smartcard), the app doesn't just grey it out: it explains what's missing and offers a one-click **Switch this VM to SPICE** (and, if the VM is running, "Restart Now").
+
+  ![Console type setting](mockups/06c-console-type.png)
+- **Input capture:** both styles work out of the box. Capture by clicking inside, pressing Ctrl+G (Workstation) or pressing Ctrl+Alt (virt-manager). Release with Ctrl+Alt, which works in both styles. Each key is configurable in Preferences, and either one can be turned off. While captured, the status bar hint turns green and says how to release. App shortcuts don't fire while captured, except the release combo.
+- **When the VM is off**, the console area shows the last frame dimmed with a large "Start" pill button and a "Start Options" link (start paused, reset NVRAM, boot menu). When suspended, the button says "Restore" with "Discard Saved State" below.
+- **Headless VMs** (no graphics device) open on a serial console in a VTE terminal instead (P2).
+
+![Power menu](mockups/02b-power-menu.png)
+
+The power menu groups graceful actions first (Shut Down, Reboot, Suspend to Disk), then forceful ones (Force Off, Force Reset), then submenus for the shutdown method (ACPI, guest agent, …; P3) and start options. Force Off asks for confirmation unless "Don't ask again" was ticked.
+
+### 3.3 VM tab · Fullscreen
+
+![Fullscreen with hover toolbar](mockups/10-fullscreen-console.png)
+
+- Fullscreen (Ctrl+Alt+Enter or F11 when not captured) hides the whole window. Moving the pointer to the top edge reveals a floating OSD toolbar (libadwaita `osd` style): VM name, pause, power menu, snapshot, send keys, USB, scale, the capture state, and Leave Fullscreen.
+- The toolbar hides after 2 s without hover. It can be pinned in Preferences.
+- The Send Keys menu (shown open) has the common combos plus a "Custom Key Combo…" recorder and "Paste Clipboard as Keystrokes" for guests without a clipboard agent.
+
+### 3.4 VM tab · Details
+
+![Details](mockups/03-vm-details.png)
+![Details, dark](mockups/03-vm-details-dark.png)
+
+Three columns, collapsing to one column on narrow windows. The Hardware and Performance columns share the space equally next to the fixed-width identity column:
+
+1. **Identity:** live thumbnail (click to open the console), tags/pills (state with uptime, autostart, firmware, user tags), then a boxed list that starts with the **VM name** and a **Rename** button, then OS (from libosinfo or the guest agent), IP address with a copy button, guest agent status, and the current snapshot with a "Manage" button. Notes below (the libvirt `<description>`), editable in place.
+   The OS row has a **Change Icon** button. It opens a popover with the bundled OS logos, the letter tile, "Choose Image…" (PNG or SVG) and "Use Detected Icon". The choice is saved in the VM's `<metadata>`, so it follows the VM when it's exported or migrated. The same option is in the sidebar's right-click menu.
+
+   ![Change icon](mockups/03b-change-icon.png)
+
+   **Renaming** uses two libvirt fields. The name shown everywhere in the app is the libvirt `<title>`, which can change at any time; the libvirt `name` can only change while the VM is shut off. (virt-manager keeps these two separate forever; we bring the name in line with the title at the next shutdown.) On a running VM, Rename changes the title right away and the row shows "Renames to *new-name* after shutdown"; the real libvirt name is changed with `virDomainRename` the next time the VM is shut off. On a stopped VM both happen at once. The Rename dialog also lists any disks, NVRAM/TPM files and snapshots whose names contain the old VM name, each with a checkbox and its new name (`win11-dev.qcow2` → `win11-work.qcow2`). Those are renamed together with the VM when it's shut off. Disks shared with other VMs or used as backing files are unticked and flagged.
+
+   **Name rules.** Because the title becomes the libvirt name later, the Rename field checks the new title against the name rules up front, so the deferred rename can't fail on them: letters, numbers, dots, dashes and underscores only, starting with a letter or number, at most 64 characters, and unique on that connection (counting other VMs' names and their pending titles). The field turns red with the reason as you type, and Rename stays disabled until it's valid.
+
+   ![Rename dialog](mockups/03c-rename-dialog.png)
+
+   The dialog only lists items that will actually be renamed. Items without the old name (for example TPM state, which libvirt keys by UUID) aren't shown. When the VM shuts down, the pending rename runs as a **background job** in the sidebar's Jobs card; clicking the card opens the Jobs popover with the step list (VM definition, each file, each snapshot, then backing-file references). While it runs, the VM is greyed out everywhere (sidebar, tab, Home card) with a spinning gear, and it can't be started or edited. If any step fails, everything already renamed is moved back and the VM keeps its old name.
+
+   ![Rename in progress](mockups/03d-rename-progress.png)
+
+2. **Hardware summary:** one row per device with a one-line summary. Clicking a row opens the hardware editor on that device. "Edit Hardware…" opens it on Overview.
+3. **Performance:** CPU, memory, disk I/O and network graphs for the last 60 s, with the current value large on the right. Clicking a graph opens a bigger version with a time-range picker (P2).
+
+For a VM that is shut off, the performance column is replaced by "Last run" info (when it stopped, how long it ran) and the storage it uses.
+
+### 3.5 VM tab · Snapshots
+
+![Snapshot manager](mockups/07-snapshot-manager.png)
+![Snapshot manager, dark](mockups/07-snapshot-manager-dark.png)
+
+- **Tree view** (default) draws snapshots left to right as thumbnail cards linked by curves, like Workstation's Snapshot Manager. The path from the root to "You are here" is drawn in the accent color; other branches are grey. A List view toggle shows the same data as a sortable table.
+- **"You are here"** is a dashed node after the snapshot the VM is currently based on. Reverting to another snapshot moves it there and the next snapshot starts a new branch (doc 02, §7 "Branching snapshots").
+- **Side panel** for the selected snapshot: screenshot, name, date, size, pills (with memory / disk-only, internal / external, child count), editable description, and actions: Revert (suggested), Clone to New VM… (linked or full, P2), Export…, Delete… (asks whether to delete just this snapshot or its children too).
+- **Unsaved state guard:** if the VM has changed since the last snapshot, Revert asks: "Take a snapshot of the current state first?" with Snapshot and Revert / Revert Without Saving / Cancel.
+- Pan with drag, zoom with Ctrl+scroll or the zoom buttons, "Fit" to see the whole tree.
+
+### 3.6 Create VM wizard
+
+![Install source](mockups/04-new-vm-source.png)
+![Operating system, Windows](mockups/04b-new-vm-os.png)
+![Operating system, Linux without unattended support](mockups/04c-new-vm-os-linux-unsupported.png)
+![Operating system, Linux with unattended install](mockups/04d-new-vm-os-linux-unattended.png)
+![Resources](mockups/05-new-vm-resources.png)
+![Summary](mockups/05b-new-vm-summary.png)
+
+An `AdwDialog` with an `AdwNavigationView` inside, four pages: **Install source → Operating system → Resources → Summary**. A step indicator at the top shows where you are. Back/Next live in the header bar, always in the same place on every page.
+
+1. **Install source:** local ISO, download an OS (P3), cloud image (P2), existing disk image, network install (P2). Picking an ISO runs libosinfo detection right away and shows the result with its recommended resources. "Change" lets you pick the OS by hand if detection fails.
+2. **Operating system:** confirms the detected OS (with a dropdown to correct it) and holds the unattended install settings. Windows asks for user, password, computer name, language, keyboard, time zone and an optional product key. Linux asks for user, password, hostname, SSH public key, time zone and keyboard. Whether unattended install is offered comes from libosinfo's install scripts for that exact media: if there's no script (for example a Fedora Workstation **Live** ISO), the whole section is greyed out, the switch is off, and a note explains why and suggests media that does support it (Server/Everything ISO or a cloud image).
+3. **Resources:** name, vCPUs, memory (slider plus spin button), disk size and pool, network preset (NAT / Bridged / Host-only / Custom, the Workstation names), firmware, TPM, the Windows-only VirtIO drivers row, and, in its own group at the bottom, the **Customize hardware before install** switch, which opens the full hardware editor before first boot. Defaults come from libosinfo and domain capabilities, so most people just press Next.
+4. **Summary:** everything grouped by step with "Edit" buttons back to each page, the same "Customize hardware before install" switch as step 3 in its own group (the two stay in sync), and a "Start the VM and open its console" switch.
+
+**Finish** defines the VM, starts it, and opens its tab on the console.
+
+### 3.7 Hardware editor (VM settings)
+
+![Hardware editor](mockups/06-hardware-editor.png)
+![Hardware editor, XML view](mockups/06b-hardware-editor-xml.png)
+
+- A large `AdwDialog` (Ctrl+D). Decided: a dialog rather than a fourth view, so the console stays visible behind it. The left pane lists **Overview, Boot, CPU, Memory**, then every device. "Add Device…" opens a picker grouped by type (Storage, Network, Input, Graphics, Sound, USB/PCI host device, Filesystem, TPM, RNG, Channel, Controller, Other).
+- The right pane is an `AdwPreferencesPage`-style form for the selected item: grouped boxed lists, plain-language labels, a subtitle that explains the trade-off ("VirtIO is fastest; SATA needs no drivers"), and an "Advanced" row that expands the rest of the libvirt options for that device.
+- A **Settings / XML** toggle in the header switches the right pane between the form and a GtkSourceView XML editor for just that device (or the whole VM when Overview is selected). The XML view has Edit and Diff modes and validates against the libvirt schema before Apply.
+- **Apply / Revert** in the header. Changes are batched until Apply, so one Apply can do several hot-plugs and config edits together. When the VM is running, an **Apply & Reboot** button sits next to Apply. It applies everything, shuts the VM down gracefully, waits until the off-line changes are written, then starts the VM again. A guest reboot alone isn't enough, because libvirt only picks up the new config when the QEMU process restarts, so this is a real shutdown and start. It runs as a background job (Jobs card, VM shows a spinning gear). If the guest ignores the shutdown request for 2 minutes, the job asks whether to Force Off or keep waiting.
+- **Live vs. on next boot:** every changed row gets an amber dot. If any change can't be applied live, an amber banner says so and offers "Shut Down Now". The banner is always one line: with one pending change it names it ("Cache mode will change after the VM shuts down"); with more it gives a count ("4 changes will apply after it shuts down") and a **Review** button. Review opens a popover listing every waiting change grouped by device, each with its old → new value and an undo button, a "Go to" link per device, and "Undo All". The list scrolls if it's long, so the banner never grows.
+
+  ![Pending changes](mockups/06d-pending-changes.png)
+ Devices with pending changes get an amber dot in the left list too. (Internally this maps to `VIR_DOMAIN_AFFECT_LIVE | VIR_DOMAIN_AFFECT_CONFIG`.)
+- Removing a device asks "Remove from the running VM now, or after shutdown?" when hot-unplug is possible.
+
+### 3.8 Virtual networks
+
+![Virtual networks](mockups/08-virtual-networks.png)
+
+- Opens as a tab from the sidebar's "Networks" row. This is our version of Workstation's Virtual Network Editor: one table of all networks with mode, bridge device, subnet, DHCP, autostart switch, and start/stop.
+- Below the table, the selected network's details in sub-views: Overview, IPv4, IPv6, DHCP, DNS, Port Forwarding (P3), XML. The DHCP view shows the address range, static leases, and the live lease table matched to VM names (doc 02, §11).
+- "Add Network" opens a short dialog that starts from the Workstation-style presets (NAT, Host-only, Bridged, Routed, Open) and fills sensible defaults (next free `192.168.x.0/24`, DHCP on).
+
+### 3.9 Storage
+
+![Storage](mockups/09-storage.png)
+
+- Pools on the left with capacity bars (amber above 60%, red above 85%). Volumes of the selected pool on the right: name, **Type**, format, capacity, on-disk size and **Used by**. Type says what the file is, each with its own icon: Disk, Base image (a read-only backing file for linked clones), Snapshot disk (an external snapshot overlay), Snapshot memory, Saved state (a suspended VM's memory), NVRAM, TPM state, ISO image, Cloud-init seed, or Unknown. The app works this out from the VM and snapshot XML that reference each file, and from the backing chain.
+- Volumes used by nothing get a "Not used by any VM" pill. **Clean Up Unused…** lists them with checkboxes and their sizes before deleting anything (doc 02, §13 "orphan volumes").
+- New Volume, Upload… (P2), and the pool's own actions (start, stop, refresh, autostart, delete) in the header "⋮" menu.
+
+### 3.10 Import wizard
+
+![Import](mockups/12-import-wizard.png)
+
+- Started by Ctrl+O, the Home tile, or dropping a file on the window. After picking a file, the wizard shows what it found (OS, source product, manifest check), asks for name and pool, and offers virt-v2v conversion when it's installed.
+- **Hardware Mapping** table: each source device and what it becomes, with a warning icon where something can't be carried over (for example vTPM keys). Every line has an edit button, and the full hardware editor is available after import.
+- Import runs as a background job shown in the sidebar Jobs card, and the new VM appears in the library greyed out with a progress ring until it's done.
+
+The **Export wizard** mirrors it: format (native bundle, OVA, OVF, disk only, XML only), destination, compression, include/flatten snapshots, then a summary.
+
+### 3.11 First run
+
+![First run](mockups/11-first-run.png)
+
+Shown on first launch, and again whenever a required check fails. Each check is a row with a status icon and, where possible, a one-click fix: adding the user to the `libvirt` group through polkit, enabling `virtqemud.socket`, or installing optional tools like virt-v2v (through PackageKit). "Continue" is always allowed; the app works with reduced function and repeats the warnings in context.
+
+---
+
+### 3.12 Preferences
+
+Opened from the main menu or Ctrl+,. It's a dialog (`AdwPreferencesDialog`) with four pages in a view switcher across the top. Every setting applies straight away, so there's no Apply button.
+
+- **General:** style (System, Light or Dark), "Use system title bar", OS logos (download status, Check for Updates, Remove), startup behaviour (reopen tabs, auto-connect saved connections, keep running in the background), and **Ask Before** switches for forcing off, reverting a snapshot, discarding a saved state, and closing with jobs running. Deleting a VM or storage always asks and has no switch.
+- **Console:** the default console type (Compatible/SPICE, the default, or Fast · libmks (Beta), with the per-VM override and remote rule explained underneath). Input capture has a click-to-capture switch, the Workstation **capture shortcut** (Ctrl+G), the virt-manager **capture and release shortcut** (Ctrl+Alt), and "Send system shortcuts to the VM". Clicking a shortcut records a new one, and the clear button turns it off. The app won't let both release paths be cleared. Display has default scaling, resize-guest-with-window, and pinning the fullscreen toolbar.
+- **New VMs:** the wizard's defaults (connection, storage pool, network, firmware, disk format), the unattended-install username and "copy time zone and keyboard layout", and where downloaded ISOs go.
+- **Monitoring:** the stats polling interval, which stats to collect, how much history the Performance graphs keep, thumbnail refresh rate (with a pause for remote connections), and desktop notifications.
+
+![Preferences, General](mockups/13-preferences-general.png)
+![Preferences, Console](mockups/13b-preferences-console.png)
+![Preferences, New VMs](mockups/13c-preferences-new-vms.png)
+![Preferences, Monitoring](mockups/13d-preferences-monitoring.png)
+
+## 4. Key flows
+
+### 4.1 First VM in under a minute
+Home → **Create a Virtual Machine** → pick ISO (OS detected) → Next → Next (defaults) → **Create** → tab opens on the console with the installer booting.
+
+### 4.2 Snapshot, experiment, go back
+In the VM tab press **Ctrl+M** → name it → experiment → **Snapshots** view → select the snapshot → **Revert**. Taking a new snapshot after that starts a branch; the old branch stays in the tree.
+
+### 4.3 Change hardware on a running VM
+**Ctrl+D** → pick a device → change it → amber dots and banner show what's live and what waits → **Apply** → hot-pluggable changes apply now; the rest apply at next shutdown and the Details view shows a "Pending changes" pill until then.
+
+### 4.4 Move a VM from VMware
+Drag an `.ova` onto the window → Import wizard → check the hardware mapping → **Import** → job runs in the sidebar → VM appears in the library → first boot opens its console.
+
+### 4.5 Delete a VM
+"⋮" → **Delete…** → `AdwAlertDialog` listing every file that will be removed, each with a checkbox (disks ticked unless shared with other VMs or used as a backing file, NVRAM and TPM state ticked) and total size → **Delete** (destructive). Running VMs must be forced off first, and the dialog says so.
+
+### 4.6 VM context menu (right-click / "⋮")
+Open in New Tab · Open in New Window (P2) · Start / Shut Down / … · Take Snapshot · Settings · Change Icon… · Clone… · Export… · Move to Folder · Rename · Copy XML (P3) · Delete…
+
+---
+
+## 5. Feedback, errors and confirmations
+
+| Situation | Pattern |
+|---|---|
+| Action finished quickly (VM started, snapshot taken) | `AdwToast` with Undo where possible (for example "Snapshot deleted · Undo" within 5 s before it's really deleted). |
+| Long operation (clone, export, block copy, backup) | Job in the sidebar Jobs card, desktop notification when done if the window isn't focused. |
+| libvirt error | `AdwAlertDialog` with a plain-language summary, the libvirt error underneath, and "Copy Details". |
+| Change that needs a restart | Amber banner in the editor, "Pending changes" pill on the VM. |
+| Destructive action | `AdwAlertDialog` with a destructive button whose label names the action ("Delete VM and 2 Disks"), never just "OK". |
+| Connection lost | Connection row turns red; open tabs of that connection show a banner with "Reconnect". Consoles freeze on the last frame rather than going blank. |
+
+---
+
+## 6. Keyboard shortcuts
+
+| Shortcut | Action |
+|---|---|
+| Ctrl+N | New VM |
+| Ctrl+O | Import |
+| Ctrl+F | Search library |
+| Ctrl+B | Start / Resume / Restore |
+| Ctrl+Shift+P | Pause |
+| Ctrl+Shift+Q | Shut down |
+| Ctrl+Shift+R | Reboot |
+| Ctrl+Shift+S | Suspend to disk |
+| Ctrl+M | Take snapshot |
+| Ctrl+D | Hardware editor |
+| Ctrl+1 / 2 / 3 | Console / Details / Snapshots |
+| Ctrl+G, Ctrl+Alt, or click | Capture input |
+| Ctrl+Alt | Release input (configurable) |
+| Ctrl+Alt+Enter, F11 | Fullscreen |
+| Ctrl+W | Close tab (VM keeps running) |
+| Ctrl+PgUp / PgDn | Previous / next tab |
+| Ctrl+? | Keyboard shortcuts window |
+| Ctrl+, | Preferences |
+
+Where it makes sense these match VMware Workstation (Ctrl+B, Ctrl+M, Ctrl+D, Ctrl+G, Ctrl+Alt+Enter), so people switching over keep their habits.
+
+---
+
+## 7. Adaptive layout, dark mode and accessibility
+
+- **Widths:** above 1200 px everything is as shown. Between 900 and 1200 px the Details view drops to two columns and the Snapshots side panel becomes a bottom sheet. Below 900 px the sidebar becomes an overlay with a toggle button in the header, and the view switcher moves to a bottom `AdwViewSwitcherBar`.
+- **Dark mode** follows the system style (`AdwStyleManager`), with an override in Preferences. The console backdrop is always near-black. All colors come from libadwaita named colors, so the user's accent color is respected; state colors use the libadwaita success/warning/error colors.
+- **Accessibility:** every icon-only button has a tooltip and an accessible label; state is never shown by color alone (dots come with text in rows, pills have words); the snapshot tree is keyboard navigable (arrow keys move between nodes, Enter reverts after confirmation) and has the List view as a fully accessible alternative.
+
+### 7.1 Working on any desktop
+
+The goal is that the app works the same on every Linux desktop, not that it follows one desktop's style guide. Concretely:
+
+| Area | Rule |
+|---|---|
+| Window buttons | Follow the desktop's button layout setting (`gtk-decoration-layout`, which KDE, Xfce and Cinnamon set), so minimize and maximize appear where that desktop puts them. The mockups show GNOME's close-only default. Offer a "Use system title bar" option in Preferences for desktops and tiling WMs that prefer server-side decorations. |
+| Menus | Every action is reachable from a visible menu or button, not only from gestures, hover, or hidden shortcuts. Right-click menus exist everywhere a Windows or KDE user would expect them. |
+| Running in the background | Use the XDG Background portal and a StatusNotifierItem tray icon (P2) where the desktop has a tray (KDE, Xfce, Cinnamon, most WMs). On desktops without one, the app keeps running and shows a notification instead. No GNOME Shell extension needed. |
+| Files, notifications, auth | Use XDG portals for file choosers and notifications and polkit for privilege prompts, so each desktop shows its own native dialogs. |
+| Theme | We keep libadwaita's own look everywhere and spend no effort matching other desktops' themes. Light/dark follows the system color-scheme preference through the portal, which KDE also publishes. |
+| Fonts and scaling | Use the desktop's font and scaling settings; no hard-coded font sizes in the design. |
+| Keyboard shortcuts | Avoid combos commonly taken by desktops or WMs (for example Super+…, Ctrl+Alt+arrows, Alt+F-keys). All app shortcuts are rebindable, and the console's capture/release keys are configurable. |
+| Testing | Day-to-day testing on KDE Plasma (Wayland) and Niri (Wayland tiling). Other desktops and X11 are tested on a best-effort basis, for example in a VM, and bugs reported from them are fixed. |
+
+**Look on other desktops.** Decided: keep libadwaita's look on every desktop. No work goes into theme matching; the effort goes into making the UI useful.
+
+---
+
+## 8. libadwaita widget map
+
+| UI element | Widget |
+|---|---|
+| Window and sidebar | `AdwApplicationWindow`, `AdwOverlaySplitView`, `AdwToolbarView` |
+| Library tree | `GtkListView` + `GtkTreeListModel` + `GtkTreeExpander` |
+| VM tabs | `AdwTabView`, `AdwTabBar`, `AdwTabOverview` (Ctrl+Shift+O to see all tabs as thumbnails) |
+| Console / Details / Snapshots switch | `AdwViewStack` + `AdwViewSwitcher` (bar on narrow widths) |
+| Console | `spice-gtk` by default; `libmks (Beta)` as an opt-in for local connections (doc 01) |
+| Forms | `AdwPreferencesGroup`, `AdwActionRow`, `AdwSwitchRow`, `AdwSpinRow`, `AdwComboRow`, `AdwEntryRow`, `AdwExpanderRow` |
+| Wizards and editors | `AdwDialog` + `AdwNavigationView` |
+| XML editor | `GtkSourceView 5` with XML language, diff via our own line diff |
+| Tables (networks, volumes, leases) | `GtkColumnView` |
+| Banners, toasts, alerts | `AdwBanner`, `AdwToastOverlay`, `AdwAlertDialog` |
+| Status pages | `AdwStatusPage` |
+| Graphs and snapshot tree | Custom widgets drawing with `GtkSnapshot` |
+| Terminal consoles | VTE (GTK4) |
+
+---
+
+## 9. Not mocked yet
+
+These screens follow the same patterns and will get mockups when we reach their phase:
+
+- Add Connection dialog (SSH host, user, URI preview; advanced transports)
+- Host tab: host overview, capabilities browser, node devices with VFIO detach (P2/P3)
+- Clone dialog (full vs. linked), Export wizard pages, Delete dialog
+- Migration dialog and the Jobs popover (P2)
+- Backup and checkpoints, Event log (P2/P3)
+- Narrow / mobile-width layouts
+
+## 10. Open questions
+
+
+None right now.
