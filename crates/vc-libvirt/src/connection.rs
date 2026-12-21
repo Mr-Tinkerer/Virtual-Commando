@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+use std::any::Any;
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+use async_channel::Receiver;
+use gettextrs::gettext;
+use virt::connect::Connect;
+use virt::error::Error;
+use virtual_commando_core::{
+    AuthBroker, BoxFuture, Capabilities, Connection, ConsoleKind, ConsoleSource, ErrorKind,
+    ModelUpdate, PowerAction, ProviderId, Uri, VcError, VmId,
+};
+use virtual_commando_xml::DomainDef;
+
+use crate::domain::{lookup, power};
+use crate::error::from_virt;
+use crate::provider::PROVIDER_ID;
+use crate::sync::{Message, Shared, Sync};
+use crate::workers::WorkerPool;
+use crate::{console, host, open};
+
+/// Calls to one host that can run at the same time.
+const WORKERS: usize = 4;
+
+/// An open libvirt connection. Dropping it closes it in the background.
+pub struct LibvirtConnection {
+    uri: Uri,
+    auth: AuthBroker,
+    capabilities: Arc<Mutex<Arc<Capabilities>>>,
+    shared: Arc<Shared>,
+    sync: Sender<Message>,
+    updates: Receiver<ModelUpdate>,
+}
+
+impl LibvirtConnection {
+    /// Blocks until the host answers and the user has signed in.
+    pub(crate) fn open_blocking(uri: Uri, auth: AuthBroker) -> Result<Self, VcError> {
+        let (connect, capabilities) = open_and_check(&uri, &auth)?;
+        let thread_error =
+            |error: std::io::Error| VcError::internal(format!("could not start a thread: {error}"));
+
+        let shared = Arc::new(Shared {
+            connect: Mutex::new(None),
+            workers: WorkerPool::new(WORKERS).map_err(thread_error)?,
+        });
+        let (sync, inbox) = mpsc::channel();
+        let (sender, updates) = async_channel::unbounded();
+        let worker = Sync::new(Arc::clone(&shared), sender, sync.clone());
+        // Before anyone else has the connection, so that calls work at once.
+        *shared.connect.lock().unwrap() = Some(connect.clone());
+        let _ = sync.send(Message::Attach(connect));
+        thread::Builder::new()
+            .name("vc-sync".into())
+            .spawn(move || worker.run(&inbox))
+            .map_err(thread_error)?;
+        Ok(Self {
+            uri,
+            auth,
+            capabilities: Arc::new(Mutex::new(Arc::new(capabilities))),
+            shared,
+            sync,
+            updates,
+        })
+    }
+
+    /// Runs `call` on a worker.
+    fn call<T: Send + 'static>(
+        &self,
+        call: impl FnOnce(&Connect) -> Result<T, VcError> + Send + 'static,
+    ) -> BoxFuture<'static, Result<T, VcError>> {
+        call_on(&self.shared, call)
+    }
+}
+
+/// Starts `call` on a worker, and returns a future for its result.
+pub fn call_on<T: Send + 'static>(
+    shared: &Arc<Shared>,
+    call: impl FnOnce(&Connect) -> Result<T, VcError> + Send + 'static,
+) -> BoxFuture<'static, Result<T, VcError>> {
+    // The worker must not keep the pool alive, or its threads would never end.
+    let weak = Arc::downgrade(shared);
+    let result = shared.workers.run(move || {
+        let connect = weak
+            .upgrade()
+            .and_then(|shared| shared.connect())
+            .ok_or_else(VcError::connection_lost)?;
+        call(&connect).map_err(|error| match connect.is_alive() {
+            Ok(true) => error,
+            // The call only failed because the connection did.
+            _ => match error.detail() {
+                Some(detail) => VcError::connection_lost().with_detail(detail.clone()),
+                None => VcError::connection_lost(),
+            },
+        })
+    });
+    Box::pin(result.wait())
+}
+
+fn open_and_check(uri: &Uri, auth: &AuthBroker) -> Result<(Connect, Capabilities), VcError> {
+    let connect = open::open(uri, auth)?;
+    let capabilities = host::capabilities(&connect).map_err(|error: Error| from_virt(&error))?;
+    Ok((connect, capabilities))
+}
+
+impl Drop for LibvirtConnection {
+    fn drop(&mut self) {
+        // The sync thread closes it, because that can block.
+        let _ = self.sync.send(Message::Stop);
+    }
+}
+
+impl Connection for LibvirtConnection {
+    fn provider(&self) -> ProviderId {
+        PROVIDER_ID
+    }
+
+    fn uri(&self) -> &Uri {
+        &self.uri
+    }
+
+    fn capabilities(&self) -> Arc<Capabilities> {
+        Arc::clone(&self.capabilities.lock().unwrap())
+    }
+
+    fn updates(&self) -> Receiver<ModelUpdate> {
+        self.updates.clone()
+    }
+
+    fn reconnect(&self) -> BoxFuture<'static, Result<(), VcError>> {
+        let (uri, auth) = (self.uri.clone(), self.auth.clone());
+        let capabilities = Arc::clone(&self.capabilities);
+        let (shared, sync) = (Arc::downgrade(&self.shared), self.sync.clone());
+        run_on_thread(move || {
+            let (connect, new_capabilities) = open_and_check(&uri, &auth)?;
+            *capabilities.lock().unwrap() = Arc::new(new_capabilities);
+            if let Some(shared) = shared.upgrade() {
+                *shared.connect.lock().unwrap() = Some(connect.clone());
+            }
+            // Fails when the connection was dropped in the meantime.
+            sync.send(Message::Attach(connect))
+                .map_err(|_| VcError::cancelled())
+        })
+    }
+
+    fn power(&self, vm: &VmId, action: PowerAction) -> BoxFuture<'static, Result<(), VcError>> {
+        if !self.capabilities().can(action) {
+            return Box::pin(std::future::ready(Err(VcError::unsupported())));
+        }
+        let (id, sync) = (vm.clone(), self.sync.clone());
+        self.call(move |connect| {
+            let domain = lookup(connect, &id).map_err(|error| from_virt(&error))?;
+            power(&domain, action)?;
+            // libvirt has no event for saved states.
+            if matches!(action, PowerAction::Save | PowerAction::DiscardSavedState) {
+                let _ = sync.send(Message::Refresh(id));
+            }
+            Ok(())
+        })
+    }
+
+    fn console_source(
+        &self,
+        vm: &VmId,
+        kind: ConsoleKind,
+    ) -> BoxFuture<'static, Result<ConsoleSource, VcError>> {
+        if !self.capabilities().consoles.contains(&kind) {
+            return Box::pin(std::future::ready(Err(VcError::unsupported())));
+        }
+        let id = vm.clone();
+        let shared = Arc::downgrade(&self.shared);
+        self.call(move |connect| {
+            let domain = lookup(connect, &id).map_err(|error| from_virt(&error))?;
+            if !domain.is_active().map_err(|error| from_virt(&error))? {
+                return Err(VcError::new(
+                    ErrorKind::InvalidState,
+                    gettext("The virtual machine is not running"),
+                ));
+            }
+            let xml = domain.xml_desc(0).map_err(|error| from_virt(&error))?;
+            let definition =
+                DomainDef::parse(xml).map_err(|error| VcError::internal(error.to_string()))?;
+            let index = definition
+                .graphics_types()
+                .iter()
+                .position(|graphics| host::console_kind(graphics) == Some(kind))
+                .ok_or_else(|| {
+                    VcError::new(
+                        ErrorKind::Unsupported,
+                        gettext("The virtual machine does not have this type of display"),
+                    )
+                })?;
+            Ok(console::source(shared, id, kind, index as u32))
+        })
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// For work that can take minutes, such as waiting for a password.
+pub fn run_on_thread<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, VcError> + Send + 'static,
+) -> BoxFuture<'static, Result<T, VcError>> {
+    let (sender, result) = async_channel::bounded(1);
+    let spawned = thread::Builder::new()
+        .name("vc-connect".into())
+        .spawn(move || {
+            let _ = sender.try_send(work());
+        });
+    Box::pin(async move {
+        spawned.map_err(|error| VcError::internal(format!("could not start a thread: {error}")))?;
+        result
+            .recv()
+            .await
+            .unwrap_or_else(|_| Err(VcError::internal("connecting panicked")))
+    })
+}

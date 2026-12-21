@@ -20,6 +20,7 @@ i18n = import('i18n')
 # Minimum versions come from Debian 13 (doc 04, section 10.1).
 dependency('gtk4', version: '>= 4.18')
 dependency('libadwaita-1', version: '>= 1.7')
+dependency('libvirt', version: '>= 11.3')
 
 cargo = find_program('cargo', version: '>= 1.92')
 blueprint_compiler = find_program('blueprint-compiler', version: '>= 0.16')

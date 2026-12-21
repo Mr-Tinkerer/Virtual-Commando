@@ -11,23 +11,23 @@ A Linux desktop app for managing QEMU/KVM virtual machines through libvirt. It a
 
 ## Status
 
-**The project setup (milestone M1) is finished.** The app opens an empty window. It can't connect to libvirt or manage VMs yet, so it isn't useful to install.
+**The libvirt connection (milestone M2) is finished, but nothing in the app uses it yet.** The app still opens an empty window, so it isn't useful to install.
 
-- **Done:** the design docs, mockups, Phase 1 roadmap, [M0 experiments](planning/04-architecture.md#11-spikes-to-run-before-the-first-real-milestone), and M1: the build, automatic checks, and packages for Debian 13, Ubuntu 26.04, Fedora and Arch.
-- **Next:** [milestone M2](planning/06-P1-roadmap.md#m2--core-contract-and-libvirt-provider-read-side), which connects to libvirt, lists VMs and receives live updates, without any UI yet.
+- **Done:** the design docs, mockups, Phase 1 roadmap, [M0 experiments](planning/04-architecture.md#11-spikes-to-run-before-the-first-real-milestone), M1 (the build, automatic checks, and packages for Debian 13, Ubuntu 26.04, Fedora and Arch), and M2: the code that connects to libvirt, lists VMs, receives live updates and runs power actions.
+- **Next:** [M3](planning/06-P1-roadmap.md#m3--xml-model-and-apply-engine), which edits VM settings, and [M4](planning/06-P1-roadmap.md#m4--app-shell-and-library), which shows your VMs in the window.
 
 ## Building
 
-You need Rust 1.92, Meson 1.7, Blueprint 0.16, GTK 4.18 and libadwaita 1.7, or newer. Debian 13 has everything except a new enough Rust, which you can get from [rustup](https://rustup.rs). On Ubuntu 26.04:
+You need Rust 1.92, Meson 1.7, Blueprint 0.16, GTK 4.18, libadwaita 1.7 and libvirt 11.3, or newer. Debian 13 has everything except a new enough Rust, which you can get from [rustup](https://rustup.rs). On Ubuntu 26.04:
 
 ```sh
-sudo apt install build-essential blueprint-compiler cargo desktop-file-utils gettext libadwaita-1-dev libgtk-4-dev meson
+sudo apt install build-essential blueprint-compiler cargo desktop-file-utils gettext libadwaita-1-dev libgtk-4-dev libvirt-dev meson
 ```
 
 On Arch:
 
 ```sh
-sudo pacman -S --needed base-devel blueprint-compiler desktop-file-utils gettext glib2-devel gtk4 libadwaita meson rust
+sudo pacman -S --needed base-devel blueprint-compiler desktop-file-utils gettext glib2-devel gtk4 libadwaita libvirt meson rust
 ```
 
 If you use rustup, run `rustup default stable` first. Without a default toolchain, Meson stops with an error about `cargo --version`.

@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+use std::sync::Arc;
+
+use virt::connect::Connect;
+use virt::domain::{Domain, DomainState as State};
+use virt::error::{Error, ErrorNumber};
+use virt::sys;
+use virtual_commando_core::{PowerAction, ProviderData, VcError, VmId, VmState, VmSummary};
+use virtual_commando_xml::DomainDef;
+
+use crate::error::{detail, from_virt, invalid_state};
+
+/// Everything read from libvirt about a VM. The libvirt UI finds it in the
+/// `ProviderData` of a `VmSummary`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DomainState {
+    pub id: VmId,
+    pub name: String,
+    pub state: VmState,
+    pub persistent: bool,
+    pub autostart: bool,
+    pub has_managed_save: bool,
+    /// The definition it runs with, while it is active.
+    pub live: Option<DomainDef>,
+    /// The definition it starts with next time, unless it is transient.
+    pub inactive: Option<DomainDef>,
+}
+
+impl DomainState {
+    /// `None` when the domain is gone.
+    pub fn read(domain: &Domain) -> Result<Option<Self>, VcError> {
+        match Self::try_read(domain) {
+            Err(Failure::Virt(error)) if error.code().is(ErrorNumber::NoDomain) => Ok(None),
+            Err(Failure::Virt(error)) => Err(from_virt(&error)),
+            Err(Failure::Vc(error)) => Err(error),
+            Ok(state) => Ok(Some(state)),
+        }
+    }
+
+    fn try_read(domain: &Domain) -> Result<Self, Failure> {
+        let state = state(domain)?;
+        let persistent = domain.is_persistent()?;
+        let definition = |flags| -> Result<_, Failure> {
+            let xml = domain.xml_desc(flags)?;
+            DomainDef::parse(xml)
+                .map(Some)
+                .map_err(|error| Failure::Vc(VcError::internal(error.to_string())))
+        };
+        Ok(Self {
+            id: VmId::new(domain.uuid_string()?),
+            name: domain.name()?,
+            state,
+            persistent,
+            // Transient domains have neither.
+            autostart: persistent && domain.autostart()?,
+            has_managed_save: persistent && has_managed_save(domain)?,
+            live: if state.is_active() {
+                definition(0)?
+            } else {
+                None
+            },
+            inactive: if persistent {
+                definition(sys::VIR_DOMAIN_XML_INACTIVE)?
+            } else {
+                None
+            },
+        })
+    }
+
+    /// The definition to show: the live one if there is one.
+    pub fn definition(&self) -> Option<&DomainDef> {
+        self.live.as_ref().or(self.inactive.as_ref())
+    }
+
+    pub fn summary(self: &Arc<Self>) -> VmSummary {
+        let definition = self.definition();
+        let text = |text: Option<&str>| text.map(str::to_owned);
+        VmSummary {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            title: text(definition.and_then(DomainDef::title)),
+            state: self.state,
+            os: text(definition.and_then(DomainDef::os_id)),
+            persistent: self.persistent,
+            autostart: self.autostart,
+            has_saved_state: self.has_managed_save,
+            agent_connected: definition.is_some_and(DomainDef::agent_connected),
+            data: ProviderData::new(Arc::clone(self)),
+        }
+    }
+}
+
+enum Failure {
+    Virt(Error),
+    Vc(VcError),
+}
+
+impl From<Error> for Failure {
+    fn from(error: Error) -> Self {
+        Self::Virt(error)
+    }
+}
+
+fn state(domain: &Domain) -> Result<VmState, Error> {
+    let (state, _reason) = domain.state()?;
+    Ok(match state.known() {
+        Some(State::Running | State::Blocked) => VmState::Running,
+        Some(State::Paused) => VmState::Paused,
+        Some(State::PMSuspended) => VmState::Asleep,
+        Some(State::Shutdown) => VmState::ShuttingDown,
+        Some(State::Shutoff) => VmState::Off,
+        Some(State::Crashed) => VmState::Crashed,
+        Some(State::NoState) => VmState::Unknown,
+        // virt 0.5.0 hides failures of this call. The state then stays at -1.
+        None if state.to_raw() == u32::MAX => return Err(Error::last_error()),
+        None => VmState::Unknown,
+    })
+}
+
+fn has_managed_save(domain: &Domain) -> Result<bool, Error> {
+    match domain.has_managed_save(0) {
+        Err(error) if error.code().is(ErrorNumber::NoSupport) => Ok(false),
+        result => result,
+    }
+}
+
+pub fn lookup(connect: &Connect, id: &VmId) -> Result<Domain, Error> {
+    connect.lookup_domain_by_uuid_string(id.as_str())
+}
+
+pub fn power(domain: &Domain, action: PowerAction) -> Result<(), VcError> {
+    let result = match action {
+        PowerAction::Start => domain.create(),
+        PowerAction::ShutDown => domain.shutdown(),
+        PowerAction::Reboot => domain.reboot(sys::VIR_DOMAIN_REBOOT_DEFAULT),
+        PowerAction::ForceOff => domain.destroy(),
+        PowerAction::ForceReset => domain.reset(),
+        PowerAction::Pause => domain.suspend(),
+        PowerAction::Resume => match state(domain) {
+            Ok(VmState::Asleep) => domain.pm_wakeup(0),
+            _ => domain.resume(),
+        },
+        PowerAction::Save => domain.managed_save(0),
+        PowerAction::DiscardSavedState => domain.managed_save_remove(0),
+    };
+    result.map_err(|error| {
+        // Not every driver has a separate error code for this.
+        let wrong_state = error.code().is(ErrorNumber::InternalError)
+            && state(domain).is_ok_and(|state| !makes_sense(action, state));
+        if wrong_state {
+            invalid_state().with_detail(detail(&error))
+        } else {
+            from_virt(&error)
+        }
+    })
+}
+
+fn makes_sense(action: PowerAction, state: VmState) -> bool {
+    match action {
+        PowerAction::Start => !state.is_active(),
+        PowerAction::DiscardSavedState => true,
+        PowerAction::Pause => state == VmState::Running,
+        PowerAction::Resume => matches!(state, VmState::Paused | VmState::Asleep),
+        PowerAction::ShutDown
+        | PowerAction::Reboot
+        | PowerAction::ForceOff
+        | PowerAction::ForceReset
+        | PowerAction::Save => state.is_active(),
+    }
+}

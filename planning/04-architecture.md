@@ -251,7 +251,7 @@ This section is the first implementation of the section 3 contract. `LibvirtConn
 | `virt` 0.5.0 (official, LGPL-2.1) marks `Connect`, `Domain`, `Network`, etc. as `Send + Sync`. libvirt connections are thread-safe. | We can share one `Connect` across worker threads with `Arc`. |
 | `virt` 0.5.0 has **no safe wrapper** for domain/network/pool/node-device event registration or the connection close callback. The raw functions are in `virt-sys` 0.3.2 (`virConnectDomainEventRegisterAny`, `virConnectNetworkEventRegisterAny`, `virConnectStoragePoolEventRegisterAny`, `virConnectRegisterCloseCallback`). | We write a small, safe `events` module in `vc-libvirt` over `virt-sys`, and offer it upstream to libvirt-rust once it's stable. This is the main piece of `unsafe` code in the project. |
 | `virt` does have `event_register_default_impl()` / `event_run_default_impl()`, `set_keep_alive`, `open_graphics_fd`, `open_console`, `set_metadata`, `attach/update_device_flags`. | Covers the event loop, keepalive, consoles and metadata. |
-| `Connect::open_auth` takes a plain `fn` pointer for credentials, not a closure. | Password prompts (SSH, TLS) go through a global channel to the UI (4.5). |
+| `Connect::open_auth` takes a plain `fn` pointer for credentials, not a closure. | We call `virConnectOpenAuth` ourselves, so password prompts (SSH, TLS) reach the UI through that connection's `AuthBroker` (4.5). |
 
 **Checked in M0 (2026-12-21).** Safe wrappers over `virt-sys` work with one event thread. On `test:///default`, define, start, suspend, resume, destroy and undefine arrived in that order, and so did network and pool events. A burst of 2,008 events caused by four threads sharing one connection lost nothing. On `qemu:///system`, killing the daemon fired the close callback. Rules for M2:
 
@@ -260,6 +260,14 @@ This section is the first implementation of the section 3 contract. `LibvirtConn
 - **Wrap every callback in `catch_unwind`**, so a panic never crosses into C.
 - **Replace libvirt's default error handler** (`virSetErrorFunc`), or it prints every error to stderr as well as returning it.
 - **Don't use `Domain::attach_device` or `Domain::set_memory` from `virt` 0.5.0.** Both ignore the error and always return `Ok`. Use `attach_device_flags` and `set_memory_flags`, which report failures.
+
+**Learned in M2 (2026-12-21):**
+
+- **`Domain::state` from `virt` 0.5.0 also hides errors.** The state then comes back as -1, which `vc-libvirt` turns into an error again.
+- **`Connect::open_auth` from `virt` 0.5.0 isn't usable.** It crashes when libvirt asks a question without a challenge text, and it can't cancel. `vc-libvirt::open` calls `virConnectOpenAuth` itself, and that also lets it pass its own data to the callback, so no global channel is needed.
+- **Tell connection errors apart by the system error number**, not by the message, because messages can be translated.
+- **libvirt has no event for discarding a saved state,** so the provider reads the VM again after that action.
+- **The close callback isn't registered on `test:///`**, which avoids the leak described above.
 
 ### 4.2 Threads
 
@@ -315,14 +323,16 @@ glib::spawn_future_local(async move {
 
 **Pattern: event, then re-fetch.** For most events we don't trust the payload to be the full picture. The event says "domain X changed", and a worker re-reads X's state, live XML and inactive XML, then emits one generic `ModelUpdate::Changed(summary)`, with the parsed `DomainDef` as its `ProviderData`. One code path handles every kind of change, and events from other tools (`virsh`, virt-manager, Cockpit) show up the same way. Updates for the same object are coalesced over ~50 ms so a burst of device events causes one refresh. Cheap, self-contained events (balloon size, tray change, agent connected) can update the model directly.
 
-**Startup and reconnect:** list all objects, read each one, then subscribe. On reconnect we do the same full resync, because events were missed while disconnected.
+**Startup and reconnect:** subscribe, then list all VMs and read each one. Subscribing first means a change made while listing isn't missed. On reconnect we do the same full resync, because events were missed while disconnected, and send only the differences.
+
+**One thread per connection owns the list.** It collects events, has the workers read the VMs in parallel, and sends the updates in order. Networks, pools, node devices and secrets have no model yet, so their events send `ModelUpdate::ObjectsChanged(kind)`, which tells a page to read them again.
 
 **Pending changes come for free.** libvirt already stores "changes after shutdown" as the inactive definition. If `GetXMLDesc(INACTIVE)` differs from the live XML on anything except runtime-only parts, the VM has pending changes, and the diff is exactly what the "Pending changes" sheet (mockup 06d) shows.
 
 ### 4.5 Connections, auth and reconnect
 
 - **Local:** `qemu:///system` and `qemu:///session` open at startup on a worker. If access is denied, the error is mapped to the "not in the libvirt group" message from doc 02 with its fix-it link. Polkit prompts appear through the desktop's own agent.
-- **Remote (`qemu+ssh://`, P2):** libvirt runs the `ssh` binary, which uses the user's agent and `~/.ssh/config`. When credentials are needed, the auth callback (a plain `fn`) sends a request through a global channel to the UI, shows an `AdwAlertDialog` with a password field, and blocks that worker until the user answers or cancels. Connect never runs on the main thread, so a hung SSH handshake only spins the connection row.
+- **Remote (`qemu+ssh://`, P2):** libvirt runs the `ssh` binary, which uses the user's agent and `~/.ssh/config`. When credentials are needed, the auth callback sends a request through the connection's `AuthBroker` to the UI, which shows an `AdwAlertDialog` with a password field. The connecting thread waits until the user answers or cancels. Connect never runs on the main thread, so a hung SSH handshake only spins the connection row.
 - **Connection lost:** the close callback marks the connection Disconnected. Open tabs show the "Reconnect" banner and consoles keep their last frame (doc 03 §5). If auto-reconnect is on, retries back off from 1 s to 30 s, then a full resync runs.
 
 ### 4.6 Host tools and long jobs
@@ -457,8 +467,8 @@ The provider returns a `SerialSource` (3.5): for libvirt, `vc-libvirt` opens `vi
 |---|---|---|
 | **XML model** | Parse → edit → write round-trips, unknown elements kept, diffs correct | Unit tests plus golden files: a folder of real domain XMLs (from virt-manager, GNOME Boxes, virsh, VMware imports). Every file must round-trip byte-for-byte when unedited. Property tests (`proptest`) for random edits. |
 | **libvirt layer** | Connection service, events, apply logic, jobs | Integration tests against **`test:///default`** and custom `test:///path/to/host.xml` files. libvirt's test driver is in-process, needs no daemon, QEMU or root, and supports domains, networks, pools, snapshots and lifecycle events. Runs in CI. |
-| **Event wrappers** | The `unsafe` code in `vc-libvirt::events` | Test-driver tests that start/stop/define domains and assert the right events arrive, run under Miri where possible and under AddressSanitizer in a nightly job. |
-| **Things test:/// can't do** | Hot-plug, consoles, migration, real snapshots with memory, `virt-v2v` | A manual/nightly suite on a machine with KVM and `qemu:///session`, using a tiny Alpine image. |
+| **Event wrappers** | The `unsafe` code in `vc-libvirt::events` | Test-driver tests that start/stop/define domains and assert the right events arrive, run under Miri where possible and under AddressSanitizer in a nightly job (`build-aux/check-memory.sh`). |
+| **Things test:/// can't do** | Hot-plug, consoles, migration, real snapshots with memory, `virt-v2v` | A manual/nightly suite on a machine with KVM and `qemu:///session`, using a tiny Alpine image. `crates/vc-libvirt/tests/qemu.rs` has the scripted part, which defines its own small VM and is ignored by default. |
 | **Provider contract** | Every provider behaves the same through the traits | A shared conformance suite in `vc-core` (behind a `test-support` feature) that every provider crate runs: list, power, update stream, snapshots, capability honesty (anything reported as unsupported returns a clear error). libvirt runs it on `test:///`; a future Proxmox provider would run it against a mock HTTP server with recorded API responses. |
 | **UI** | View-models and actions | View-model tests with a `FakeProvider` (in `vc-core`'s `test-support`) that lets tests switch capabilities on and off to check hiding and greying-out. Widget smoke tests under a headless GTK backend (`GDK_BACKEND=broadway` or a virtual Wayland compositor) in CI. |
 | **Visual** | Screens match the mockups | Screenshot tests later, once screens settle. |

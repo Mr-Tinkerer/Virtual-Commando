@@ -4,5 +4,9 @@ crates/vc-app/resources/window.blp
 crates/vc-core/src/error.rs
 crates/vc-core/src/registry.rs
 crates/vc-core/src/uri.rs
+crates/vc-libvirt/src/connection.rs
+crates/vc-libvirt/src/error.rs
+crates/vc-libvirt/src/open.rs
+crates/vc-libvirt/src/sync.rs
 data/io.github.Mr_Tinkerer.VirtualCommando.desktop.in
 data/io.github.Mr_Tinkerer.VirtualCommando.metainfo.xml.in

@@ -21,9 +21,12 @@ allow = [
     "GPL-3.0-or-later",
 ]
 unused-allowed-license = "allow"
-# Only used while building. The exception adds permissions to Apache-2.0.
 exceptions = [
+    # Only used while building. The exception adds permissions to Apache-2.0.
     { crate = "target-lexicon", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    # Checked in doc 05. The source files say "version 2.1 or any later version".
+    { crate = "virt", allow = ["LGPL-2.1"] },
+    { crate = "virt-sys", allow = ["LGPL-2.1"] },
 ]
 
 [bans]

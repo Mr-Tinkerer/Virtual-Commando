@@ -7,7 +7,7 @@ pkgdesc='Manage QEMU/KVM virtual machines through libvirt'
 arch=(x86_64)
 url='https://github.com/Mr-Tinkerer/virtual-commando'
 license=(GPL-3.0-or-later)
-depends=(dconf glib2 glibc gtk4 hicolor-icon-theme libadwaita libgcc)
+depends=(dconf glib2 glibc gtk4 hicolor-icon-theme libadwaita libgcc libvirt)
 makedepends=(blueprint-compiler cargo desktop-file-utils gettext glib2-devel meson)
 checkdepends=(appstream)
 # Arch's LTO flags for C don't work with Cargo's own linking.

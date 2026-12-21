@@ -1,0 +1,31 @@
+<!--
+SPDX-License-Identifier: GPL-3.0-or-later
+SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+A host for libvirt's test driver (https://libvirt.org/drvtest.html).
+-->
+<node>
+  <domain type='test'>
+    <name>alpine</name>
+    <uuid>00000000-0000-4000-8000-000000000001</uuid>
+    <title>Alpine &amp; friends</title>
+    <metadata>
+      <libosinfo:libosinfo xmlns:libosinfo='http://libosinfo.org/xmlns/libvirt/domain/1.0'>
+        <libosinfo:os id='http://alpinelinux.org/alpinelinux/3.23'/>
+      </libosinfo:libosinfo>
+    </metadata>
+    <memory>524288</memory>
+    <os><type>hvm</type></os>
+  </domain>
+  <domain type='test' xmlns:test='http://libvirt.org/schemas/domain/test/1.0'>
+    <name>debian</name>
+    <uuid>00000000-0000-4000-8000-000000000002</uuid>
+    <memory>524288</memory>
+    <os><type>hvm</type></os>
+    <test:runstate>5</test:runstate>
+  </domain>
+  <network>
+    <name>private</name>
+    <uuid>00000000-0000-4000-8000-000000000003</uuid>
+  </network>
+</node>

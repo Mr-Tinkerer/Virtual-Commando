@@ -4,4 +4,20 @@
 //! The libvirt provider (doc 04, section 4).
 //!
 //! `virt::Connect` must never be part of the public API, so that the app
-//! cannot make a blocking libvirt call. Empty until milestone M2.
+//! cannot make a blocking libvirt call.
+
+mod connection;
+mod console;
+mod domain;
+mod error;
+mod events;
+mod host;
+mod open;
+mod provider;
+mod sync;
+mod workers;
+
+pub use connection::LibvirtConnection;
+pub use domain::DomainState;
+pub use error::{FIX_JOIN_GROUP, FIX_START_SERVICE};
+pub use provider::{LibvirtProvider, PROVIDER_ID};

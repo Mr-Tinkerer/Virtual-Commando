@@ -30,12 +30,14 @@ async-channel = "2.5"
 futures = { version = "0.3", default-features = false, features = ["executor"] }
 gettext-rs = { version = "0.9", features = ["gettext-system"] }
 gtk = { package = "gtk4", version = "0.11", features = ["v4_18"] }
+libc = "0.2"
 quick-xml = "0.43"
 tracing = "0.1"
 tracing-journald = "0.3"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+virt = "0.5"
 
 [workspace.lints.rust]
-# The libvirt event wrappers will opt out of this (doc 04, section 4.1).
+# vc-libvirt opts out where it calls libvirt directly (doc 04, section 4.1).
 # Anywhere else, allow it for a single call and say why it is sound.
 unsafe_code = "deny"
