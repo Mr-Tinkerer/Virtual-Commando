@@ -60,7 +60,7 @@ Pick Qt only if you mainly use KDE Plasma and want the app to look native there.
 | UI definitions | Blueprint files (`.blp`) compiled to GTK Builder XML |
 | libvirt | `virt` crate, with libvirt events driving UI updates |
 | Async | GLib main loop, with libvirt calls moved to worker threads so the UI never freezes |
-| VM XML | `quick-xml` + `serde` with our own typed domain model |
+| VM XML | Our own XML tree on `quick-xml`, with typed accessors (doc 04 §6) |
 | Console (local) | spice-gtk by default for now; `libmks` (Beta) (QEMU D-Bus display) as an opt-in backend |
 | Console (remote) | spice-gtk: its `spice-client-glib` library, drawn by our own GTK4 widget |
 | Charts | Custom drawing with GTK snapshots (CPU, RAM, disk, network sparklines) |

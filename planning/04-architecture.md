@@ -50,7 +50,7 @@ This document covers how the code is organised before any of it is written: how 
 | App ID | `io.github.Mr_Tinkerer.VirtualCommando`, used for the GApplication/D-Bus name, GSettings schema, desktop file, metainfo and icon names. Per-VM XML metadata namespace: `https://github.com/Mr-Tinkerer/virtual-commando/xmlns/1` (prefix `vc`). Neither is ever fetched; they only need to be unique. | 2026-12-21 |
 | Providers | Core, console and generic UI go through a provider trait; the URI scheme picks the provider; libvirt is the first and only planned provider; settings editors are per provider and labelled with it (section 3). | 2026-12-21 |
 | Threading | Worker threads + one libvirt event thread, results returned to GLib as futures. No Tokio. | Proposed |
-| XML model | Mutable XML tree with typed accessors, instead of plain serde structs. Refines doc 01's "quick-xml + serde" row. | Proposed |
+| XML model | Mutable XML tree of our own on `quick-xml` with typed accessors, instead of plain serde structs. | Decided in M0 |
 | Console | `ConsoleView` abstract widget, two subclasses. **SPICE is the default for all VMs for now**; libmks (Beta) is opt-in for local VMs and always shown with the "(Beta)" label. | 2026-12-21 |
 
 **Why native packages makes life easier:** Flatpak would have meant talking to the host's libvirt socket through sandbox holes, running `qemu-img`, `virt-v2v` and `swtpm` on the host through `flatpak-spawn`, and fighting the sandbox for USB and file access. With native packages we link the system's libvirt, libmks (Beta), spice-gtk, libosinfo, GtkSourceView and VTE directly and call host tools normally. Doc 01's packaging row and its "Flatpak manifest" mention should be read as superseded by this.
@@ -368,11 +368,21 @@ This model belongs to the libvirt provider; other providers bring their own conf
 
 **Approach: a mutable XML tree as the source of truth, with typed accessors on top.**
 
-- Parse the XML into a mutable tree (candidates: `xot`, `xmltree`, or a small tree of our own on `quick-xml`, chosen in a spike). The tree keeps unknown elements, attributes, comments and order.
+- Parse the XML into **a small mutable tree of our own, built on `quick-xml` events** (decided in M0, see below). The tree keeps unknown elements, attributes, comments and order.
 - Typed wrappers such as `DomainDef::vcpus()`, `Disk::set_cache(CacheMode::None)`, `Interface::source()` read and write specific nodes. Enums for libvirt's fixed values, with an `Other(String)` fallback so unknown values survive too.
 - The XML tab and the forms edit the same tree, so they can't drift. Switching tabs just re-serialises.
 - New-VM builders (doc 02 §4) produce trees from libosinfo recommendations plus wizard choices.
 - A **coverage tool** (a dev-only binary) reads libvirt's RelaxNG schemas and lists which elements have typed accessors and a form, as doc 02 asks.
+
+**Why our own tree (M0 spike, 2026-12-21).** We ran 3,095 XML files from the libvirt and virt-manager test suites through each option:
+
+| Option | Files unchanged after parse and write |
+|---|---|
+| `xot` 0.31 | 0. Rewrites `'` quotes as `"`, which libvirt never uses in its output. |
+| `xmltree` 0.12 | 0. Also drops whitespace between elements. |
+| Own tree on `quick-xml` 0.43 | **2,993.** The other 102 aren't well-formed XML (diff fragments and deliberately broken files) and are rejected. |
+
+Each node keeps its original text, and editing an element rewrites only that part of its own tag. In a sample of the files, all 8,543 single-attribute edits changed only the value being edited. The prototype was about 40 lines, so this is a small piece of code to own.
 
 **Applying edits.** The hardware editor works on a copy. On Apply, `vc-xml` diffs the copy against the current definition and `vc-libvirt` decides per change: hot-plug (`attach`/`detach`/`update_device` with `LIVE|CONFIG`), live tunable (`set_vcpus`, `set_memory`), or config-only (`define` the new inactive XML, which shows up as a pending change). The result is an `ApplyReport` the UI turns into the amber banner from doc 03.
 
