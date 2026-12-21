@@ -96,7 +96,7 @@ When the repository is created:
 
 1. Add `LICENSE` with the full GPL-3.0 text, and `license = "GPL-3.0-or-later"` in every `Cargo.toml`.
 2. Follow the [REUSE](https://reuse.software/) layout: an SPDX header in each source file (`SPDX-License-Identifier: GPL-3.0-or-later`) and a `LICENSES/` folder. `reuse lint` checks it in CI.
-3. Add `cargo-deny` with an allow-list (MIT, Apache-2.0, BSD-2/3-Clause, ISC, Zlib, Unicode-3.0, MPL-2.0, LGPL-2.1-or-later, LGPL-3.0-or-later, GPL-2.0-or-later, GPL-3.0-or-later). CI fails if a crate with any other license sneaks in.
+3. Add `cargo-deny` with an allow-list (MIT, Apache-2.0, BSD-2/3-Clause, ISC, Zlib, Unicode-3.0, MPL-2.0, LGPL-2.1-or-later, LGPL-3.0-or-later, GPL-2.0-or-later, GPL-3.0-or-later). CI fails if a crate with any other license sneaks in. One crate has its own exception: `target-lexicon` (Apache-2.0 WITH LLVM-exception), which gtk4-rs uses only while building.
 4. Contributors: use a DCO ("Signed-off-by" line), not a CLA. It's the norm for GNOME and libvirt projects.
 5. Metainfo file: `<project_license>GPL-3.0-or-later</project_license>`, and `<metadata_license>CC0-1.0</metadata_license>` as AppStream requires.
 
