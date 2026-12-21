@@ -6,7 +6,7 @@
 
 This document turns the **P1 (Phase 1)** rows of doc 02 into an ordered list of milestones. Each milestone says what it builds, which crates it touches, which mockups it implements, how it is tested, and when it counts as done. The last section maps every P1 row in doc 02 to its milestone, so nothing falls through.
 
-**M0 is done (2026-12-21).** The next milestone is M1, and it starts only when you say so.
+**M0 is done (2026-12-21).** The next milestone is M1.
 
 ---
 
@@ -63,7 +63,7 @@ These come from docs 01, 04 and 05 and apply to all milestones, so they are not 
 
 **Done 2026-12-21.** The answers are in doc 04 §11. No milestone had to be split or moved.
 
-The short experiments from doc 04 §11. They are the only code allowed before the plan is approved, and they are thrown away afterwards (only their findings are kept).
+The short experiments from doc 04 §11. Their code was thrown away afterwards, and only the findings were kept.
 
 | Spike | Question | Feeds |
 |---|---|---|

@@ -5,7 +5,6 @@ Instructions for AI agents (and humans) working on Virtual Commando, a Linux des
 ## Before you start
 
 - Read the **Status** section of [README.md](README.md) to see where the project is.
-- **Don't start a milestone until the owner says to.** The README status shows which one is next.
 - Work follows the milestones in [the Phase 1 roadmap](planning/06-P1-roadmap.md). Read the current milestone and its exit criteria first.
 - Check the open issues for bugs that affect what you're about to change.
 
