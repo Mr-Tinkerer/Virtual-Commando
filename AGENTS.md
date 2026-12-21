@@ -1,0 +1,115 @@
+# AGENTS.md
+
+Instructions for AI agents (and humans) working on Virtual Commando, a Linux desktop app for managing QEMU/KVM virtual machines through libvirt. It is written in Rust with GTK 4 and libadwaita.
+
+## Before you start
+
+- Read the **Status** section of [README.md](README.md) to see where the project is.
+- **While the status says Planning, don't write any code, including the M0 spikes, until the owner says to start.**
+- Work follows the milestones in [the Phase 1 roadmap](planning/06-P1-roadmap.md). Read the current milestone and its exit criteria first.
+- Check the open issues for bugs that affect what you're about to change.
+
+The planning docs are the source of truth. Read the ones your task touches:
+
+| Doc | Read it when you're |
+|---|---|
+| [01 · Language and framework](planning/01-language-and-framework.md) | adding a dependency or working on the consoles |
+| [02 · Feature list](planning/02-feature-list.md) | checking what a feature must do and which phase it's in |
+| [03 · UX design](planning/03-ux-design.md) and [mockups](planning/mockups/) | building or changing any UI |
+| [04 · Architecture](planning/04-architecture.md) | writing any code |
+| [05 · License](planning/05-license.md) | adding a dependency, artwork or copied code |
+
+If the code has to differ from a doc, update the doc in the same commit. If that would change a decision the doc marks as decided, ask the owner first.
+
+## Privacy: this repo is public
+
+**Never put private information in anything that reaches GitHub.** That covers files, commit messages, branch names, pull requests, issues, comments, logs and screenshots. Only include information that is already public on GitHub.
+
+- **No links to private pages**, such as Claude projects, threads, sessions or shared files.
+- **No names or accounts from outside GitHub**, including the owner's Claude display name. Refer to people only by their GitHub username.
+- **No email addresses**, except ones already public in this repo's commit history and `noreply` addresses.
+- **No details from someone's computer**, such as hostnames, IP addresses, home folder paths or VM names.
+
+This overrides your tool's defaults. If your tool tells you to add a "Requested by" line, a `Claude-Session:` trailer or a session link, leave it out. A plain `Co-Authored-By: Claude` line is fine.
+
+Before you push or post, read the full diff, commit messages and text for anything on this list. If something private does get published, tell the owner right away, because edits and deletions on GitHub can leave old copies behind.
+
+## Commits
+
+Commit often, and keep commits small.
+
+- **When something is done and working, commit it** before starting the next thing. Don't save up a day's work for one commit.
+- **One logical change per commit.** If the message needs an "and", it's probably two commits. Keep refactors and formatting separate from behaviour changes.
+- **Every commit builds and passes the tests** that exist for the code it touches. Never commit something you know is broken.
+- Write the subject as a short instruction, such as `Add sidebar search`. Use the body to say why, when that isn't obvious.
+- When a commit fixes an issue, put `Fixes #12` in the body.
+- Never commit secrets, build output or VM disk images.
+
+## Bugs
+
+**Every bug you discover gets a GitHub issue**, even if you're about to fix it. The only exception is a mistake in your own work that you haven't committed yet: just fix it.
+
+1. Search the existing issues first. If it's already there, add what you learned.
+2. Open an issue with the `bug` label and one severity label from the table. Include what happened, what should have happened, the steps to reproduce, the commit, and any relevant logs. Remove private details first (see [Privacy](#privacy-this-repo-is-public)).
+3. Use the severity to decide when to fix it:
+
+| Label | Meaning | When to fix |
+|---|---|---|
+| `severity: critical` | Can lose or damage a VM, disk or snapshot, is a security hole, or stops the app from building or starting | **Now.** Stop other work. |
+| `severity: high` | Crash, frozen UI, or a main feature that doesn't work, with no reasonable workaround. Also anything that blocks the current milestone. | **Now**, once the change in progress is committed |
+| `severity: medium` | A feature misbehaves, but there's a workaround | **Later**, in a bug squash marathon |
+| `severity: low` | Cosmetic, or a rare edge case | **Later**, in a bug squash marathon |
+
+If you're unsure between two levels, pick the higher one. If a severity label doesn't exist in the repo yet, create it.
+
+When you fix a bug, add a test that fails without the fix if it can be tested. Give each fix its own commit.
+
+### Bug squash marathons
+
+A marathon is a session that only fixes bugs, with no new features. The owner decides when to hold one. Suggest one when a milestone is finishing or the open bugs are piling up. Work from the highest severity down, and close any issue that no longer happens with a comment saying how you checked.
+
+## Keeping the README current
+
+The README should always tell a visitor the true state of the project. Update it **in the same commit or pull request** as the change whenever:
+
+- a milestone starts or finishes
+- a feature starts working, or stops working
+- the steps to build, install or run the app change
+- a listed limitation is added or fixed
+
+Keep the **Status** section short: the current milestone, what works now, and what comes next. Only list something as working if you have seen it work. Replace mockups with real screenshots once the screens exist, and always label mockups as mockups.
+
+## Code rules
+
+These are the rules that are easiest to break by accident. Doc 04 has the full reasoning.
+
+- **Never block the GTK main thread.** libvirt calls and subprocesses run on worker or job threads, and the UI awaits the result.
+- **The app crate never uses `virt::Connect`.** It goes through the `Connection` trait or `LibvirtConnection`'s async methods.
+- **Events drive state.** An action asks libvirt to do something, and the resulting event updates the UI. Don't set the new state yourself. `busy` is the only exception.
+- **Check `Capabilities`, not which provider it is**, when showing or hiding a feature.
+- **Never drop XML the app doesn't understand.** Unknown elements must survive an edit.
+- **Identify VMs by `VmId`, never by name.**
+- **No Tokio.** Use threads and `async-channel`.
+- **Make every user-visible string translatable.**
+- **UI works in light and dark**, and every icon-only button has a tooltip and an accessible label.
+- Always write "libmks (Beta)" in the UI, including the "(Beta)".
+- Every source file starts with `SPDX-License-Identifier: GPL-3.0-or-later`. If you copy code from virt-manager, keep its copyright notices.
+
+## Testing
+
+Once the workspace exists (milestone M1), run these before you commit code:
+
+```sh
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+- Integration tests use libvirt's built-in `test:///default` driver, which needs no QEMU, root access or daemon.
+- `test:///` can't cover consoles, hot-plug or snapshots with memory. Add those checks to the manual KVM checklist, and say so if you couldn't run them.
+- **Never test on VMs you didn't create.** Use throwaway guests, and don't start, change or delete anything else on the machine.
+- Never skip or weaken a test to make it pass.
+
+## Keeping this file useful
+
+Update this file when a command or rule in it changes. Keep it short, and put long explanations in the planning docs.
