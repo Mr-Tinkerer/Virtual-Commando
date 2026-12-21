@@ -109,7 +109,7 @@ Checked against the libmks (Beta) source (main branch, last commit 2026-09-09, v
 - **Preferences > Console > Default backend for local VMs:** `SPICE (compatible)` (default) or `libmks (Beta)`.
 - **VM Settings > Display > Console backend:** `Use default`, `SPICE` or `libmks (Beta)`. This overrides the global setting for one VM.
 - Remote connections always use SPICE, and the option is shown greyed out with a note explaining why.
-- The switch changes the VM's libvirt `<graphics>` device (`type='dbus'` vs `type='spice'`), so it applies the next time the VM starts. If the VM is running, the setting shows "Applies after the VM restarts" and offers a Restart button. (To check during design: if libvirt lets both devices exist at once, we enable both so switching is instant.)
+- Turning on libmks (Beta) adds a `<graphics type='dbus'>` device next to the VM's SPICE one, so it applies the next time the VM starts. If the VM is running, the setting shows "Applies after the VM restarts" and offers a Restart button. **Checked in M0 (2026-12-21): both devices work at the same time,** so after that restart, switching either way is instant (doc 04 §7.2).
 - When a user tries a feature libmks (Beta) lacks (USB redirection, drag-and-drop file copy, smartcard), the UI tells them and offers a one-click "Switch this VM to SPICE".
 
 ## Sources

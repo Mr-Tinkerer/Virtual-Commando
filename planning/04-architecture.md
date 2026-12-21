@@ -405,20 +405,39 @@ The app reads `capabilities` to show or hide menu items. That is how "USB redire
 
 ### 7.2 Opening a console
 
-**Default for now: SPICE for every VM, local and remote.** New VMs get `<graphics type='spice'/>`. A user can opt a local VM into libmks (Beta) in Preferences › Console or VM Settings › Display, which switches the VM to `<graphics type='dbus' p2p='yes'/>`. Every UI label for that backend reads "libmks (Beta)".
+**Default for now: SPICE for every VM, local and remote.** New VMs get `<graphics type='spice'/>`. A user can opt a local VM into libmks (Beta) in Preferences › Console or VM Settings › Display, which adds `<graphics type='dbus' p2p='yes'/>` to the VM. Every UI label for that backend reads "libmks (Beta)".
 
 | Backend | How it gets a connection to QEMU (libvirt provider) |
 |---|---|
 | **libmks (Beta) (local)** | The VM's graphics device is `<graphics type='dbus' p2p='yes'/>`. `vc-libvirt` calls `virDomainOpenGraphicsFD` and returns `ConsoleSource::Fd`; `vc-console` wraps it in a `gio::DBusConnection`, and hands it to libmks (Beta). This works for both `qemu:///system` and `qemu:///session`, without the app needing access to QEMU's own sockets. libvirt documents `p2p` as "peer-to-peer connections, established through virDomainOpenGraphics() APIs" (since 8.4). |
-| **SPICE (local)** | Also `virDomainOpenGraphicsFD`, then the FD goes to `spice-client-glib` through `spice_session_open_fd`. This is how virt-manager does local SPICE. |
+| **SPICE (local)** | Also `virDomainOpenGraphicsFD`, once per SPICE channel. Each FD goes to `spice-client-glib` through the channel's `open-fd` signal. This is how virt-manager does local SPICE. |
 | **SPICE (remote, P2)** | Read the SPICE port from the live XML, open an SSH tunnel to it (`ssh -W` over the same host the libvirt URI uses), and hand the tunnel's FD to spice-client-glib. Same approach as virt-manager. |
+
+**libmks (Beta) checked in M0 (2026-12-21, commit `103803f`):** it connects through `virDomainOpenGraphicsFD` on `qemu:///system` and shows the VM. What M12 needs to know:
+
+- Call `dex_init()` before `mks_init()`, or libmks aborts.
+- **Only one D-Bus client at a time.** Opening a second connection closes the first, so a VM's tab, fullscreen and detached window must share one widget.
+- **It needs a newer system than the rest of the app:** GTK 4.20 and libdex 1.2, including libdex's `gdbus_codegen_extension`, which Ubuntu 26.10's package leaves out. That makes it an **optional build feature**, off on Debian 13 (see 10.1).
+- `gir` can generate the bindings: the introspection data builds with `-Dintrospection=enabled`.
+
+**A VM can have both consoles at once.** With `spice` and `dbus` graphics on one VM, in either order, both windows showed the same screen at the same time. So turning on libmks (Beta) adds the D-Bus device next to SPICE and doesn't replace it. That first change needs a VM restart, and switching is instant from then on. VMs that never use libmks (Beta) stay SPICE-only. Two things to check in M12: both devices with OpenGL turned on, and clipboard sharing, because the two consoles use different guest channels for it.
 
 ### 7.3 Writing `SpiceConsole`
 
 - Use the existing **`spice-client-glib` Rust bindings** (crate `spice-client-glib` 0.8.0, MIT, by Marc-André Lureau, who also maintains spice-gtk). This avoids writing our own bindings.
 - Draw frames from the display channel: GL/dmabuf frames become `gdk::DmabufTexture`, software frames become `gdk::MemoryTexture`, both drawn in `snapshot()`. Forward keyboard and pointer events through `SpiceInputsChannel`.
-- Before writing it from scratch, look at **rdw**, Marc-André Lureau's GTK4 "remote display widget" project, which has a SPICE backend built on these same bindings. I couldn't check its current state from here (gitlab.gnome.org is blocked in this environment), so treat it as a reference to evaluate, not a decision.
 - Also worth knowing: the **`qemu-display`** crate (0.3.0, MIT, updated 2026-12-21) is a pure-Rust client for QEMU's D-Bus display. It's a fallback if libmks (Beta)'s API proves unstable before 1.0, at the cost of writing our own widget.
+
+**What the M0 spike showed (2026-12-21).** A bare GTK 4 window with a widget of about 70 lines showed a `qemu:///system` VM through `spice-client-glib` 0.8.0 and `virDomainOpenGraphicsFD`, and typed into its firmware menu.
+
+- **Build it from scratch. rdw is not an option:** its author removed the rdw-based widget from `qemu-display` on 2026-12-17, calling it "experimental" and "no longer maintained". It was never published on crates.io.
+- **The bindings cover** the display (including dmabuf frames), inputs, cursor, clipboard and guest resize.
+- **The bindings don't cover** dragging files into the guest (`file_copy_async`) or the GStreamer video overlay. Neither is needed for P1.
+- **Redraw once per frame, not once per event.** The guest sent 460 updates while we drew 19 frames. Copying a full 1280×800 frame took about 1.5 ms in a debug build, so 4K needs partial updates (`gdk::MemoryTextureBuilder`).
+- **GTK gives us hardware keycodes, and SPICE wants PC scancodes.** We need a full keycode table; `keycodemapdb`, which QEMU and spice-gtk use, is the source.
+- **Size:** as expected, so M6 stays one milestone.
+
+**Not tested yet,** because the test machine had no GPU, KVM or desktop guest: dmabuf frames, guest cursors, clipboard, guest resize and Wayland. They're on M6's manual KVM checklist.
 
 ### 7.4 Serial and text consoles
 
