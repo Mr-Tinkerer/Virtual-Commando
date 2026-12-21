@@ -164,10 +164,12 @@ pub trait Connection: Send + Sync {
 - **One update stream, one reader.** `async_channel` hands each message to only one receiver, so the app's event consumer is the single reader of `updates()` and fans changes out to the view-models.
 - **Reaching provider-only methods.** `Connection` has an `as_any(&self) -> &dyn Any` method, so a provider's own `ProviderUi` can downcast to its concrete type (for example `LibvirtConnection`) for calls that aren't in the generic traits.
 - **Optional areas are separate traits** returned as `Option`. A provider without storage pools returns `None` and the Storage page simply doesn't appear for that connection.
-- **Shared types:** `VmId` (opaque and provider-scoped: a UUID for libvirt, node + VMID for Proxmox), `VmSummary` (name, display name, state, OS, icon, IPs), `PowerAction`, `SnapshotInfo`, `StatsSample`, `ModelUpdate`, `JobSpec`, `ConsoleSource`, `Capabilities`.
+- **Shared types:** `VmId` (opaque and provider-scoped: a UUID for libvirt, the VMID for Proxmox, which is unique in a cluster; the node isn't part of the ID, because it changes when a VM migrates), `VmSummary` (name, display name, state, OS, icon, IPs), `PowerAction`, `SnapshotInfo`, `StatsSample`, `ModelUpdate`, `JobSpec`, `ConsoleSource`, `Capabilities`.
 - **Provider-specific config is opaque to the core.** `VmSummary` carries a `ProviderData` (`Arc<dyn Any + Send + Sync>`). Only the provider's own crate and its own settings editor downcast it (for libvirt, to `DomainDef` from `vc-xml`). This is what lets a new provider be added without touching the core's types.
 - **Threading is the provider's business**, as long as it follows the contract: no blocking on the caller, results as futures, changes as `ModelUpdate`s. libvirt uses worker threads and its event thread (section 4). A REST provider like Proxmox would use a blocking HTTP client (for example `ureq`) on worker threads, keeping the no-Tokio rule.
 - **Providers without live events poll.** Proxmox has no event stream, so its connection polls the cluster resource list every few seconds and emits the same `ModelUpdate`s. The UI can't tell the difference, apart from the `live_events` capability, which the connection row can show as "updates every 5 s".
+- **`power()` finishes when the provider knows the result.** Proxmox answers a power request with a task ID straight away, and "already running" only shows up when that task ends. So its provider waits for the task on a worker before resolving the future.
+- **The auth broker handles more than passwords.** Proxmox servers use a self-signed certificate by default, so the broker also needs a "trust this certificate?" request.
 - **App metadata** (icon, folder, favourite, notes) goes through `Connection::set_app_metadata`. libvirt stores it in the domain's `<metadata>` (5.3). A provider with nowhere to store it falls back to a local file under `$XDG_DATA_HOME/virtual-commando/metadata/`, keyed by connection and `VmId`.
 
 ### 3.4 Capabilities
@@ -192,12 +194,19 @@ The provider tells `vc-console` how to reach the screen. The console widgets don
 
 ```rust
 pub enum ConsoleSource {
-    Fd { fd: OwnedFd, protocol: ConsoleProtocol },                 // libvirt: virDomainOpenGraphicsFD
-    Spice { host: String, port: u16, tls_port: Option<u16>,
-            password: Option<String>, proxy: Option<Url>, ca: Option<Vec<u8>> },  // Proxmox spiceproxy ticket
+    // libvirt: each call to `open` runs virDomainOpenGraphicsFD on a worker and returns a new FD
+    Fd { open: Arc<dyn Fn() -> BoxFuture<'static, Result<OwnedFd, VcError>> + Send + Sync>, protocol: ConsoleProtocol },
+    Spice { host: String, port: Option<u16>, tls_port: Option<u16>,
+            password: Option<String>, proxy: Option<Url>, ca: Option<Vec<u8>>,
+            cert_subject: Option<String> },                        // Proxmox spiceproxy ticket
     Vnc { host: String, port: u16, password: Option<String> },    // future: needs a GTK4 VNC backend
 }
 ```
+
+**What the M0 spikes changed here (2026-12-21):**
+
+- **`Fd` holds a function that opens FDs, not one FD.** SPICE uses a separate connection for each channel. A plain console opened four (main, display, cursor, inputs), and spice-client-glib asks for each one through its `open-fd` signal. Audio and USB channels add more. libmks (Beta) needs only one.
+- **`Spice` gained `cert_subject`, and `port` became optional.** Proxmox sends only a TLS port. Its `host` is a ticket and not a real hostname, so the certificate has to be checked against the `host-subject` it returns. Without that, the TLS connection fails.
 
 `SpiceConsole` already covers both the libvirt FD case and Proxmox's SPICE-with-proxy case. VNC would need a third `ConsoleView` subclass, because gtk-vnc's widget is GTK3, the same problem we have with spice-gtk's widget. Serial consoles get a matching `SerialSource` (libvirt stream, or a WebSocket for Proxmox's terminal proxy).
 
