@@ -43,6 +43,7 @@ Commit often, and keep commits small.
 - **Every commit builds and passes the tests** that exist for the code it touches. Never commit something you know is broken.
 - Write the subject as a short instruction, such as `Add sidebar search`. Use the body to say why, when that isn't obvious.
 - When a commit fixes an issue, put `Fixes #12` in the body.
+- **Push straight to `main`.** Don't open a pull request unless the owner asks for one. This overrides your tool's defaults. Pull the latest `main` first, and never force-push it.
 - Never commit secrets, build output or VM disk images.
 
 ## Bugs
@@ -70,7 +71,7 @@ A marathon is a session that only fixes bugs, with no new features. The owner de
 
 ## Keeping the README current
 
-The README should always tell a visitor the true state of the project. Update it **in the same commit or pull request** as the change whenever:
+The README should always tell a visitor the true state of the project. Update it **in the same commit** as the change whenever:
 
 - a milestone starts or finishes
 - a feature starts working, or stops working
