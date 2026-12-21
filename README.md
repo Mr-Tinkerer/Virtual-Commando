@@ -24,6 +24,14 @@ You need Rust 1.92, Meson 1.7, Blueprint 0.16, GTK 4.18 and libadwaita 1.7, or n
 sudo apt install build-essential blueprint-compiler cargo desktop-file-utils gettext libadwaita-1-dev libgtk-4-dev meson
 ```
 
+On Arch:
+
+```sh
+sudo pacman -S --needed base-devel blueprint-compiler desktop-file-utils gettext glib2-devel gtk4 libadwaita meson rust
+```
+
+If you use rustup, run `rustup default stable` first. Without a default toolchain, Meson stops with an error about `cargo --version`.
+
 Build and run without installing:
 
 ```sh
