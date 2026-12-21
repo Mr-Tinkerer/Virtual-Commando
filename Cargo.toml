@@ -26,6 +26,8 @@ virtual-commando-libvirt = { path = "crates/vc-libvirt" }
 virtual-commando-console = { path = "crates/vc-console" }
 
 adw = { package = "libadwaita", version = "0.9", features = ["v1_7"] }
+async-channel = "2.5"
+futures = { version = "0.3", default-features = false, features = ["executor"] }
 gettext-rs = { version = "0.9", features = ["gettext-system"] }
 gtk = { package = "gtk4", version = "0.11", features = ["v4_18"] }
 tracing = "0.1"

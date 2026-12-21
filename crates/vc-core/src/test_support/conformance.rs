@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+//! Checks that every provider keeps the promises of the contract, so that the
+//! app does not need to know which one it is talking to.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use async_channel::Receiver;
+
+use super::{TIMEOUT, block_on, recv_within};
+use crate::{
+    AuthBroker, Connection, ConsoleKind, ErrorKind, ModelUpdate, PowerAction, Provider, Uri, VmId,
+    VmState, VmSummary,
+};
+
+/// Runs every check. The host must have at least one VM, and the suite starts,
+/// stops and pauses the first one it finds, so never point it at real VMs.
+///
+/// # Panics
+///
+/// When the provider breaks the contract.
+pub fn check(provider: &dyn Provider, uri: &Uri) {
+    assert!(
+        provider.schemes().contains(&uri.scheme()),
+        "the provider does not list its own scheme"
+    );
+    let connection =
+        block_on(provider.connect(uri, AuthBroker::unattended())).expect("could not connect");
+    assert_eq!(connection.provider(), provider.id());
+    assert_eq!(connection.uri(), uri);
+
+    let mut model = Model::new(&connection);
+    model.sync();
+    let vm = model
+        .vms
+        .keys()
+        .next()
+        .expect("the host needs at least one VM")
+        .clone();
+
+    check_power(&connection, &mut model, &vm);
+    check_unsupported(&connection, &vm);
+    check_missing_vm(&connection);
+
+    // A reconnect must not announce VMs again that are already known, which
+    // `Model` checks.
+    let before: Vec<_> = model.vms.keys().cloned().collect();
+    block_on(connection.reconnect()).expect("could not reconnect");
+    model.sync();
+    assert_eq!(before, model.vms.keys().cloned().collect::<Vec<_>>());
+}
+
+/// Follows the update stream the way the app does, and checks that it makes
+/// sense on the way.
+pub struct Model {
+    updates: Receiver<ModelUpdate>,
+    pub vms: BTreeMap<VmId, VmSummary>,
+}
+
+impl Model {
+    pub fn new(connection: &Arc<dyn Connection>) -> Self {
+        Self {
+            updates: connection.updates(),
+            vms: BTreeMap::new(),
+        }
+    }
+
+    /// Reads updates until one makes `done` true.
+    pub fn wait_for(&mut self, what: &str, mut done: impl FnMut(&Self, &ModelUpdate) -> bool) {
+        loop {
+            let update = recv_within(&self.updates, TIMEOUT)
+                .unwrap_or_else(|| panic!("no update for: {what}"));
+            self.apply(&update);
+            if done(self, &update) {
+                return;
+            }
+        }
+    }
+
+    pub fn sync(&mut self) {
+        self.wait_for("the full list", |_, update| {
+            matches!(update, ModelUpdate::Synced)
+        });
+    }
+
+    pub fn wait_for_state(&mut self, id: &VmId, state: VmState) {
+        if self.vms[id].state != state {
+            self.wait_for(&format!("{id} becoming {state:?}"), |model, _| {
+                model.vms.get(id).is_some_and(|vm| vm.state == state)
+            });
+        }
+    }
+
+    fn apply(&mut self, update: &ModelUpdate) {
+        match update {
+            ModelUpdate::Added(vm) => {
+                assert!(!vm.name.is_empty(), "{} has no name", vm.id);
+                let old = self.vms.insert(vm.id.clone(), vm.clone());
+                assert!(old.is_none(), "{} was added twice", vm.id);
+            }
+            ModelUpdate::Changed(vm) => {
+                let old = self.vms.insert(vm.id.clone(), vm.clone());
+                assert!(old.is_some(), "{} changed before it was added", vm.id);
+            }
+            ModelUpdate::Removed(id) => {
+                assert!(self.vms.remove(id).is_some(), "{id} was never added");
+            }
+            ModelUpdate::ConnectionLost(error) => {
+                panic!("the connection was lost: {}", error.full_text())
+            }
+            ModelUpdate::ObjectsChanged(_) | ModelUpdate::Synced => {}
+        }
+    }
+}
+
+fn check_power(connection: &Arc<dyn Connection>, model: &mut Model, vm: &VmId) {
+    let can = |action| connection.capabilities().can(action);
+    let power = |action| block_on(connection.power(vm, action));
+
+    if can(PowerAction::ForceOff) && model.vms[vm].state.is_active() {
+        power(PowerAction::ForceOff).expect("could not force off");
+        model.wait_for_state(vm, VmState::Off);
+    }
+    if !can(PowerAction::Start) || model.vms[vm].state.is_active() {
+        return;
+    }
+    if can(PowerAction::Pause) {
+        let error = power(PowerAction::Pause).expect_err("paused a VM that is off");
+        assert_eq!(error.kind(), ErrorKind::InvalidState, "{error:?}");
+    }
+    power(PowerAction::Start).expect("could not start");
+    model.wait_for_state(vm, VmState::Running);
+    let error = power(PowerAction::Start).expect_err("started a running VM");
+    assert_eq!(error.kind(), ErrorKind::InvalidState, "{error:?}");
+
+    if can(PowerAction::Pause) && can(PowerAction::Resume) {
+        power(PowerAction::Pause).expect("could not pause");
+        model.wait_for_state(vm, VmState::Paused);
+        power(PowerAction::Resume).expect("could not resume");
+        model.wait_for_state(vm, VmState::Running);
+    }
+    if can(PowerAction::Save) && can(PowerAction::DiscardSavedState) {
+        power(PowerAction::Save).expect("could not save");
+        model.wait_for("the saved state", |model, _| {
+            let vm = &model.vms[vm];
+            vm.state == VmState::Off && vm.has_saved_state
+        });
+        power(PowerAction::DiscardSavedState).expect("could not discard the saved state");
+        model.wait_for("the saved state going away", |model, _| {
+            !model.vms[vm].has_saved_state
+        });
+        power(PowerAction::Start).expect("could not start again");
+        model.wait_for_state(vm, VmState::Running);
+    }
+    // Whether the guest reacts is up to the guest.
+    for action in [
+        PowerAction::ForceReset,
+        PowerAction::Reboot,
+        PowerAction::ShutDown,
+    ] {
+        if can(action)
+            && let Err(error) = power(action)
+        {
+            assert_ne!(
+                error.kind(),
+                ErrorKind::Unsupported,
+                "{action:?}: {error:?}"
+            );
+        }
+    }
+}
+
+/// Anything the capabilities leave out must fail with a clear error.
+fn check_unsupported(connection: &Arc<dyn Connection>, vm: &VmId) {
+    let capabilities = connection.capabilities();
+    for action in PowerAction::ALL {
+        if !capabilities.can(action) {
+            let error = block_on(connection.power(vm, action)).expect_err("not in capabilities");
+            assert_eq!(error.kind(), ErrorKind::Unsupported, "{action:?}");
+        }
+    }
+    for kind in [ConsoleKind::Spice, ConsoleKind::DBus, ConsoleKind::Vnc] {
+        if !capabilities.consoles.contains(&kind) {
+            let error =
+                block_on(connection.console_source(vm, kind)).expect_err("not in capabilities");
+            assert_eq!(error.kind(), ErrorKind::Unsupported, "{kind:?}");
+        }
+    }
+}
+
+fn check_missing_vm(connection: &Arc<dyn Connection>) {
+    let missing = VmId::new("6b0d3c2e-0000-4000-8000-000000000000");
+    let capabilities = connection.capabilities();
+    if let Some(&action) = capabilities.power.first() {
+        let error = block_on(connection.power(&missing, action)).expect_err("no such VM");
+        assert_eq!(error.kind(), ErrorKind::NotFound, "{error:?}");
+    }
+    if let Some(&kind) = capabilities.consoles.first() {
+        let error = block_on(connection.console_source(&missing, kind)).expect_err("no such VM");
+        assert_eq!(error.kind(), ErrorKind::NotFound, "{error:?}");
+    }
+}

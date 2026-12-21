@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Virtual Commando contributors
 crates/vc-app/resources/window.blp
+crates/vc-core/src/error.rs
+crates/vc-core/src/registry.rs
+crates/vc-core/src/uri.rs
 data/io.github.Mr_Tinkerer.VirtualCommando.desktop.in
 data/io.github.Mr_Tinkerer.VirtualCommando.metainfo.xml.in

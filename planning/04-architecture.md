@@ -138,7 +138,7 @@ Rules:
 `vc-core` defines the contract and the shared types, and knows nothing about libvirt.
 
 ```rust
-// Illustrative only: the shape of the API, not code to write yet.
+// Built in M2. The comments in crates/vc-core/src/provider.rs have the exact promises.
 pub trait Provider: Send + Sync {
     fn id(&self) -> ProviderId;                  // "libvirt", "pve"
     fn display_name(&self) -> &str;              // "libvirt · QEMU/KVM", "Proxmox VE"
@@ -147,20 +147,26 @@ pub trait Provider: Send + Sync {
 }
 
 pub trait Connection: Send + Sync {
-    fn capabilities(&self) -> &Capabilities;
+    fn provider(&self) -> ProviderId;
+    fn uri(&self) -> &Uri;
+    fn capabilities(&self) -> Arc<Capabilities>;                 // can change on reconnect
     fn updates(&self) -> async_channel::Receiver<ModelUpdate>;   // same stream for every provider
+    fn reconnect(&self) -> BoxFuture<'static, Result<(), VcError>>;
     fn power(&self, vm: &VmId, action: PowerAction) -> BoxFuture<'static, Result<(), VcError>>;
     fn console_source(&self, vm: &VmId, kind: ConsoleKind) -> BoxFuture<'static, Result<ConsoleSource, VcError>>;
-    fn snapshots(&self) -> Option<&dyn SnapshotOps>;       // None = provider has no snapshots
-    fn storage(&self)   -> Option<&dyn StorageOps>;
-    fn networks(&self)  -> Option<&dyn NetworkOps>;
-    fn migration(&self) -> Option<&dyn MigrationOps>;
-    fn start_job(&self, spec: JobSpec) -> JobHandle;
-    // …stats, app metadata, rename, clone, delete
+    fn as_any(&self) -> &dyn Any;
+
+    // Added by the milestone that first needs them:
+    // fn snapshots(&self) -> Option<&dyn SnapshotOps>;       // None = provider has no snapshots
+    // fn storage(&self)   -> Option<&dyn StorageOps>;
+    // fn networks(&self)  -> Option<&dyn NetworkOps>;
+    // fn migration(&self) -> Option<&dyn MigrationOps>;
+    // …starting jobs, stats, app metadata, rename, clone, delete
 }
 ```
 
-- **Futures are boxed** (`BoxFuture`, or the `async-trait` crate) so connections can live behind `Arc<dyn Connection>`. Plain `async fn` in traits isn't usable through `dyn` yet.
+- **The update stream** starts with an `Added` for each VM and a `Synced`, so the UI knows when the list is complete. After `ConnectionLost`, `reconnect()` keeps the same connection object and sends only what changed in between, then another `Synced`. View-models survive a reconnect.
+- **Futures are boxed** (`BoxFuture`) so connections can live behind `Arc<dyn Connection>`. Plain `async fn` in traits isn't usable through `dyn` yet.
 - **One update stream, one reader.** `async_channel` hands each message to only one receiver, so the app's event consumer is the single reader of `updates()` and fans changes out to the view-models.
 - **Reaching provider-only methods.** `Connection` has an `as_any(&self) -> &dyn Any` method, so a provider's own `ProviderUi` can downcast to its concrete type (for example `LibvirtConnection`) for calls that aren't in the generic traits.
 - **Optional areas are separate traits** returned as `Option`. A provider without storage pools returns `None` and the Storage page simply doesn't appear for that connection.
@@ -195,11 +201,11 @@ The provider tells `vc-console` how to reach the screen. The console widgets don
 ```rust
 pub enum ConsoleSource {
     // libvirt: each call to `open` runs virDomainOpenGraphicsFD on a worker and returns a new FD
-    Fd { open: Arc<dyn Fn() -> BoxFuture<'static, Result<OwnedFd, VcError>> + Send + Sync>, protocol: ConsoleProtocol },
+    Fd { open: Arc<dyn Fn() -> BoxFuture<'static, Result<OwnedFd, VcError>> + Send + Sync>, kind: ConsoleKind },
     Spice { host: String, port: Option<u16>, tls_port: Option<u16>,
-            password: Option<String>, proxy: Option<Url>, ca: Option<Vec<u8>>,
+            password: Option<Secret>, proxy: Option<String>, ca: Option<Vec<u8>>,
             cert_subject: Option<String> },                        // Proxmox spiceproxy ticket
-    Vnc { host: String, port: u16, password: Option<String> },    // future: needs a GTK4 VNC backend
+    Vnc { host: String, port: u16, password: Option<Secret> },    // future: needs a GTK4 VNC backend
 }
 ```
 
