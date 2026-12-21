@@ -466,7 +466,7 @@ The provider returns a `SerialSource` (3.5): for libvirt, `vc-libvirt` opens `vi
 - **Logging:** `tracing`, with logs to the journal when run as a desktop app and to stderr in a terminal. A hidden "Debug log" page in the event log panel later.
 - **Translations:** `gettext-rs`, set up from the first commit so strings never need retrofitting.
 - **Provider in messages:** error dialogs and toasts from a non-default provider name it ("Proxmox VE refused the request").
-- **Versions:** target libvirt 12.x (doc 02). Check `virConnectGetLibVersion` at connect time and hide features the host's libvirt can't do, rather than failing when they're used.
+- **Versions:** target libvirt 12.x (doc 02), with 11.3 as the minimum (10.1). Check `virConnectGetLibVersion` at connect time and hide features the host's libvirt can't do, rather than failing when they're used.
 - **Single instance:** `adw::Application` with D-Bus activation, so opening a `.ova` from the file manager sends it to the running window.
 
 ---
@@ -478,12 +478,31 @@ The provider returns a `SerialSource` (3.5): for libvirt, `vc-libvirt` opens `vi
 | Distro | Package | Notes |
 |---|---|---|
 | Fedora / RHEL-family | RPM spec, COPR repository for testing | Fedora is a natural first target: newest libvirt, libmks (Beta) likely packaged soonest. |
-| Debian / Ubuntu | `.deb` via a PPA or our own apt repo | Ubuntu LTS may lag on GTK/libadwaita versions, which sets our minimum versions. |
+| Debian / Ubuntu | `.deb` via a PPA or our own apt repo | Debian 13 sets our minimum versions (below). Ubuntu support starts at 26.04 LTS. |
 | Arch | `PKGBUILD` in the AUR | |
 
 Build with Meson (which calls Cargo), so packagers get the usual `meson setup && meson install`. Vendor Rust crates in release tarballs (`cargo vendor`) because distro builders run offline. libmks (Beta) is pinned to a known-good commit (doc 01) and built as a Meson subproject until distros ship 1.0.
 
-**Before choosing minimum versions**, check what each target distro ships for GTK 4, libadwaita, libvirt, spice-gtk, VTE and GtkSourceView. That table decides which distro releases we can support.
+**Minimum versions (checked 2026-12-21).** Debian 13 is the oldest supported distro, so it sets the minimums.
+
+| Library | **Minimum** | Debian 13 | Ubuntu 26.04 LTS | Fedora 44 | Fedora 45 | Arch |
+|---|---|---|---|---|---|---|
+| GTK 4 | **4.18** | 4.18.6 | 4.22.4 | 4.22.5 | 4.24.2 | 4.24.2 |
+| libadwaita | **1.7** | 1.7.6 | 1.9.1 | 1.9.4 | 1.10.0 | 1.10.0 |
+| libvirt | **11.3** | 11.3.0 | 12.0.0 | 12.0.0 | 12.6.0 | 12.10.0 |
+| spice-gtk | **0.42** | 0.42 | 0.42 | 0.42 | 0.43 | 0.42 |
+| GtkSourceView 5 | **5.16** | 5.16.0 | 5.18.0 | 5.20.0 | 5.22.0 | 5.22.0 |
+| libosinfo | **1.12** | 1.12.0 | 1.12.0 | 1.12.0 | 1.12.0 | 1.12.0 |
+| VTE (GTK 4) | **0.80** | 0.80.1 | 0.84.0 | 0.84.1 | 0.84.1 | 0.84.3 |
+| Blueprint compiler (build only) | **0.16** | 0.16.0 | 0.19.0 | not checked | not checked | not checked |
+| Rust (build only) | **1.92** | 1.85.1, too old | 1.93.1 | 1.100.1 | 1.100.1 | rolling |
+| *libmks (Beta) needs:* GTK 4.20 | optional | no | yes | yes | yes | yes |
+| *libmks (Beta) needs:* libdex 1.2 | optional | no | 1.1.0, bundle it | 1.1.0, bundle it | 1.2.0 | 1.2.1 |
+
+- **Ubuntu 24.04 LTS isn't supported.** It has GTK 4.14, libadwaita 1.5 and libvirt 10.0.
+- **Rust 1.92 is what gtk4-rs 0.11 requires.** Our Debian 13 package has to be built with a newer Rust from rustup.
+- **libmks (Beta) is left out of the Debian 13 package.** Bundling libdex needs GLib 2.87 or newer, and libmks needs GTK 4.20.
+- **Tested:** the event and SPICE spikes also compile against GTK 4.18, libadwaita 1.7 and libvirt 11.0 (Ubuntu 25.04, the closest match to Debian 13 we could reach), and the event test passes there.
 
 ### 10.2 License
 

@@ -4,7 +4,7 @@
 **Status:** Draft for review
 **Date:** 2026-12-20
 **Depends on:** [01 · Language and framework](01-language-and-framework.md) (Rust + GTK4 + libadwaita)
-**Target:** libvirt 12.x with the QEMU/KVM driver
+**Target:** libvirt 12.x with the QEMU/KVM driver (minimum 11.3, see doc 04 §10.1)
 
 ## How to read this
 
