@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+mod application;
+mod config;
+mod logging;
+mod settings;
+mod window;
+
+use gettextrs::{LocaleCategory, bind_textdomain_codeset, bindtextdomain, setlocale, textdomain};
+use gtk::{gio, glib, prelude::*};
+
+fn main() -> glib::ExitCode {
+    logging::init();
+    init_translations();
+
+    if let Err(error) = load_resources() {
+        tracing::error!("Could not load the app's resources: {error}");
+        return glib::ExitCode::FAILURE;
+    }
+    if !settings::schema_is_installed() {
+        tracing::error!(
+            "The settings schema {} is not installed. To run without installing, use `meson devenv`.",
+            config::APP_ID
+        );
+        return glib::ExitCode::FAILURE;
+    }
+
+    application::VcApplication::new().run()
+}
+
+/// Falls back to untranslated text if anything goes wrong.
+fn init_translations() {
+    // SAFETY: called at the start of main, before any other thread exists.
+    #[allow(unsafe_code)]
+    unsafe {
+        setlocale(LocaleCategory::LcAll, "");
+    }
+    let result = bindtextdomain(config::GETTEXT_PACKAGE, config::LOCALE_DIR)
+        .and_then(|_| bind_textdomain_codeset(config::GETTEXT_PACKAGE, "UTF-8"))
+        .and_then(|_| textdomain(config::GETTEXT_PACKAGE));
+    if let Err(error) = result {
+        tracing::warn!("Translations are not available: {error}");
+    }
+}
+
+fn load_resources() -> Result<(), glib::Error> {
+    let path = config::resource_file();
+    tracing::debug!("Loading resources from {}", path.display());
+    gio::resources_register(&gio::Resource::load(path)?);
+    Ok(())
+}

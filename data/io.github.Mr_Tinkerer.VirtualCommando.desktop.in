@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+[Desktop Entry]
+Type=Application
+Name=Virtual Commando
+GenericName=Virtual Machine Manager
+Comment=Manage QEMU/KVM virtual machines
+Exec=virtual-commando
+Icon=io.github.Mr_Tinkerer.VirtualCommando
+Terminal=false
+Categories=GTK;System;Emulator;
+# Translators: Search terms to find this application. Do NOT translate or localize the semicolons! The list MUST also end with a semicolon!
+Keywords=virtualization;vm;libvirt;qemu;kvm;
+StartupNotify=true
+DBusActivatable=true

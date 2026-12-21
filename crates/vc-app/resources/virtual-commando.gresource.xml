@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-FileCopyrightText: 2026 Virtual Commando contributors -->
+<gresources>
+  <gresource prefix="/io/github/Mr_Tinkerer/VirtualCommando">
+    <file>window.ui</file>
+  </gresource>
+</gresources>

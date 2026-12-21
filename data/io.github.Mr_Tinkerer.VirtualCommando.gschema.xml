@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-FileCopyrightText: 2026 Virtual Commando contributors -->
+<schemalist gettext-domain="virtual-commando">
+  <schema id="io.github.Mr_Tinkerer.VirtualCommando" path="/io/github/Mr_Tinkerer/VirtualCommando/">
+    <key name="window-width" type="i">
+      <default>1280</default>
+      <summary>Window width</summary>
+    </key>
+    <key name="window-height" type="i">
+      <default>800</default>
+      <summary>Window height</summary>
+    </key>
+    <key name="window-maximized" type="b">
+      <default>false</default>
+      <summary>Whether the window is maximized</summary>
+    </key>
+  </schema>
+</schemalist>

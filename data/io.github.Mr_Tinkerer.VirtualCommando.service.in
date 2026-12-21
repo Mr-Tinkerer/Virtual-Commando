@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+[D-BUS Service]
+Name=io.github.Mr_Tinkerer.VirtualCommando
+Exec=@bindir@/virtual-commando --gapplication-service

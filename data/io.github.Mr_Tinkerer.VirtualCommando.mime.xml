@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-FileCopyrightText: 2026 Virtual Commando contributors -->
+<!-- The .desktop file claims this type once the app can import bundles (M11). -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-virtual-commando-bundle">
+    <comment>Virtual Commando VM bundle</comment>
+    <glob pattern="*.vcvm.tar"/>
+    <glob pattern="*.vcvm.tar.zst"/>
+  </mime-type>
+</mime-info>

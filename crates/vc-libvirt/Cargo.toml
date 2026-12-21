@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+[package]
+name = "virtual-commando-libvirt"
+description = "libvirt provider for Virtual Commando"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+virtual-commando-core.workspace = true
+virtual-commando-xml.workspace = true
+
+[lints]
+workspace = true
