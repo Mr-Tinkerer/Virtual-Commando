@@ -47,7 +47,9 @@ mod imp {
                 .build();
 
             if settings::settings_will_be_lost() {
-                tracing::warn!("GSettings has no permanent storage, so settings will be lost on exit");
+                tracing::warn!(
+                    "GSettings has no permanent storage, so settings will be lost on exit"
+                );
                 self.settings_banner.set_revealed(true);
             }
         }
