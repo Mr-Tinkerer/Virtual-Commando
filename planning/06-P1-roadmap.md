@@ -6,7 +6,7 @@
 
 This document turns the **P1 (Phase 1)** rows of doc 02 into an ordered list of milestones. Each milestone says what it builds, which crates it touches, which mockups it implements, how it is tested, and when it counts as done. The last section maps every P1 row in doc 02 to its milestone, so nothing falls through.
 
-**M0 and M1 are done (2026-12-21).** The next milestone is M2.
+**M0, M1 and M2 are done (2026-12-21).** The next milestones are M3 and M4, which can run side by side.
 
 ---
 
@@ -16,7 +16,7 @@ This document turns the **P1 (Phase 1)** rows of doc 02 into an ordered list of 
 |---|---|---|---|---|
 | **M0** ✓ | Spikes | throwaway | M | Risky questions answered, docs 01/04 updated |
 | **M1** ✓ | Repository, build and CI | all (empty) | S | Empty window builds as RPM, .deb and Arch package |
-| **M2** | Core contract and libvirt provider (read side) | `vc-core`, `vc-libvirt` | L | Headless tests list VMs and receive events from `test:///` |
+| **M2** ✓ | Core contract and libvirt provider (read side) | `vc-core`, `vc-libvirt` | L | Headless tests list VMs and receive events from `test:///` |
 | **M3** | XML model and apply engine | `vc-xml`, `vc-libvirt` | L | Edits round-trip and apply as hot-plug or pending change, headless |
 | **M4** | App shell and library | `vc-app` | L | Sidebar, Home, tabs, Details (read-only), first-run checks |
 | **M5** | Lifecycle, power and jobs | `vc-core`, `vc-libvirt`, `vc-app` | M | Start/stop/suspend/delete/rename from the UI, Jobs card |
@@ -99,6 +99,15 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 **Exit:** a clean checkout builds with `meson setup && meson compile`, all three packages install on their distro and open an empty window, and every CI gate is green.
 
 ### M2 · Core contract and libvirt provider (read side)
+
+**Done 2026-12-21.** What later milestones need to know:
+
+- The app doesn't use the provider yet. M4 registers `LibvirtProvider` in `main()` and reads `updates()`.
+- All power actions and `console_source` already work in `vc-libvirt`, checked on `qemu:///system` with software emulation. M5 and M6 add the UI.
+- `vc-xml` can only read, and only the few fields the VM list needs. M3 replaces its tree.
+- `VmSummary` has no icon, folder, IP addresses or pending changes yet. M3, M4 and M5 add them. The optional parts of `Connection`, such as snapshots, come with their milestones (doc 04 §3.3).
+- The scripted QEMU checks are in `crates/vc-libvirt/tests/qemu.rs`. Not tested yet: real KVM, a remote host with a password, and a host that stops responding.
+- On Ubuntu, QEMU's SPICE support is in a separate package, `qemu-system-modules-spice`. Without it, libvirt reports no SPICE and refuses such VMs. M6 has to explain that, and the `.deb` should recommend it.
 
 **Builds:** the provider boundary from doc 04 §3 and the read half of the libvirt provider from §4.
 
