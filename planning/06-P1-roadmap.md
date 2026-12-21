@@ -6,7 +6,7 @@
 
 This document turns the **P1 (Phase 1)** rows of doc 02 into an ordered list of milestones. Each milestone says what it builds, which crates it touches, which mockups it implements, how it is tested, and when it counts as done. The last section maps every P1 row in doc 02 to its milestone, so nothing falls through.
 
-**M0 is done (2026-12-21).** The next milestone is M1.
+**M0 and M1 are done (2026-12-21).** The next milestone is M2.
 
 ---
 
@@ -15,7 +15,7 @@ This document turns the **P1 (Phase 1)** rows of doc 02 into an ordered list of 
 | # | Milestone | Main crates | Size | Usable result |
 |---|---|---|---|---|
 | **M0** ✓ | Spikes | throwaway | M | Risky questions answered, docs 01/04 updated |
-| **M1** | Repository, build and CI | all (empty) | S | Empty window builds as RPM, .deb and Arch package |
+| **M1** ✓ | Repository, build and CI | all (empty) | S | Empty window builds as RPM, .deb and Arch package |
 | **M2** | Core contract and libvirt provider (read side) | `vc-core`, `vc-libvirt` | L | Headless tests list VMs and receive events from `test:///` |
 | **M3** | XML model and apply engine | `vc-xml`, `vc-libvirt` | L | Edits round-trip and apply as hot-plug or pending change, headless |
 | **M4** | App shell and library | `vc-app` | L | Sidebar, Home, tabs, Details (read-only), first-run checks |
@@ -78,6 +78,13 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 **Exit:** each answer recorded in doc 01 or doc 04 (§6 tree crate, §10.1 minimum-version table, doc 01's dual-graphics check). If spike 2 shows `SpiceConsole` is much bigger than expected, M6 is split before work starts. If spike 3 fails, see the libmks (Beta) note in M12.
 
 ### M1 · Repository, build and CI
+
+**Done 2026-12-21.** What later milestones need to know:
+
+- `packaging/build.sh` builds each package offline, installs it in a clean container and runs `build-aux/smoke-test.sh`, which opens the app. CI runs it for all four distros.
+- `bindings/` holds only a README until M9 and M12 generate the crates.
+- There are no `test:///` tests yet, because there is no libvirt code. M2 adds them and the libvirt dependency to CI and the packages.
+- The native bundle's MIME type is installed for `*.vcvm.tar` and `*.vcvm.tar.zst`. M11 can still change those names, and then adds the type to the `.desktop` file.
 
 **Builds:** the workspace from doc 04 §2 with empty crates, so every later milestone only adds code.
 
