@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+version = 1
+
+[[annotations]]
+path = [
+    ".gitignore",
+    "AGENTS.md",
+    "CONTRIBUTING.md",
+    "README.md",
+    "Cargo.lock",
+    "planning/**",
+]
+SPDX-FileCopyrightText = "2026 Virtual Commando contributors"
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
+# From Simple Icons. The logos are trademarks of their projects, are used only
+# to identify each OS, and are not covered by this project's license.
+[[annotations]]
+path = "planning/mockups/src/logos/*.svg"
+precedence = "override"
+SPDX-FileCopyrightText = "Simple Icons contributors"
+SPDX-License-Identifier = "CC0-1.0"
