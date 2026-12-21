@@ -93,17 +93,19 @@ These are the rules that are easiest to break by accident. Doc 04 has the full r
 - **Make every user-visible string translatable.**
 - **UI works in light and dark**, and every icon-only button has a tooltip and an accessible label.
 - Always write "libmks (Beta)" in the UI, including the "(Beta)".
-- Every source file starts with `SPDX-License-Identifier: GPL-3.0-or-later`. If you copy code from virt-manager, keep its copyright notices.
+- Every source file starts with `SPDX-License-Identifier: GPL-3.0-or-later` and the copyright line from [CONTRIBUTING.md](CONTRIBUTING.md#license). If you copy code from virt-manager, keep its copyright notices.
 
 ## Testing
 
-Once the workspace exists (milestone M1), run these before you commit code:
+Run these before you commit code:
 
 ```sh
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
+
+The [README](README.md#building) has the steps to build and run the app. CI also runs `cargo deny check`, `cargo audit` and `reuse lint`, and builds and opens the app from each distro's package. Check that CI passes after you push.
 
 - Integration tests use libvirt's built-in `test:///default` driver, which needs no QEMU, root access or daemon.
 - `test:///` can't cover consoles, hot-plug or snapshots with memory. Add those checks to the manual KVM checklist, and say so if you couldn't run them.
