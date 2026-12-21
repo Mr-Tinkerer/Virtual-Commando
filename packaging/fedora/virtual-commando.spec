@@ -43,14 +43,14 @@ export CARGO_NET_OFFLINE=true
 export CARGO_NET_OFFLINE=true
 %{?set_build_flags}
 %meson_install
-%find_lang %{name} || touch %{name}.lang
+# Add %%find_lang once po/LINGUAS lists a language. RPM rejects an empty list.
 
 %check
 export CARGO_NET_OFFLINE=true
 %{?set_build_flags}
 %meson_test
 
-%files -f %{name}.lang
+%files
 %license LICENSE
 %doc README.md
 %{_bindir}/virtual-commando
