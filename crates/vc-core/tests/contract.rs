@@ -23,14 +23,14 @@ fn full_fake_provider_conforms() {
     let provider = FakeProvider::new(FakeProvider::full_capabilities());
     provider.connection().add_vm("alpine", VmState::Off);
     provider.connection().add_vm("debian", VmState::Running);
-    conformance::check(&provider, &uri("fake://host"));
+    conformance::check(&provider, &uri("fake://host"), "alpine");
 }
 
 #[test]
 fn fake_provider_without_capabilities_conforms() {
     let provider = FakeProvider::new(Capabilities::default());
     provider.connection().add_vm("alpine", VmState::Off);
-    conformance::check(&provider, &uri("fake://host"));
+    conformance::check(&provider, &uri("fake://host"), "alpine");
 }
 
 #[test]

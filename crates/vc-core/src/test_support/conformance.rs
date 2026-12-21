@@ -15,13 +15,13 @@ use crate::{
     VmState, VmSummary,
 };
 
-/// Runs every check. The host must have at least one VM, and the suite starts,
-/// stops and pauses the first one it finds, so never point it at real VMs.
+/// Runs every check. It starts, stops and pauses the VM called `vm_name`, and
+/// leaves the others alone. That VM must exist and have no saved state.
 ///
 /// # Panics
 ///
 /// When the provider breaks the contract.
-pub fn check(provider: &dyn Provider, uri: &Uri) {
+pub fn check(provider: &dyn Provider, uri: &Uri, vm_name: &str) {
     assert!(
         provider.schemes().contains(&uri.scheme()),
         "the provider does not list its own scheme"
@@ -35,9 +35,10 @@ pub fn check(provider: &dyn Provider, uri: &Uri) {
     model.sync();
     let vm = model
         .vms
-        .keys()
-        .next()
-        .expect("the host needs at least one VM")
+        .values()
+        .find(|vm| vm.name == vm_name)
+        .expect("the test VM is not in the list")
+        .id
         .clone();
 
     check_power(&connection, &mut model, &vm);
