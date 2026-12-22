@@ -124,6 +124,7 @@ struct HostState {
     files: BTreeMap<VmId, DeletePlan>,
     addresses: BTreeMap<VmId, GuestAddresses>,
     deleted: Vec<VmFile>,
+    ignores_shut_down: bool,
 }
 
 struct Host {
@@ -278,6 +279,11 @@ impl FakeConnection {
         *self.capabilities.lock().unwrap() = Arc::new(capabilities);
     }
 
+    /// Like a guest without ACPI.
+    pub fn ignore_shut_down(&self, ignore: bool) {
+        self.host.lock().ignores_shut_down = ignore;
+    }
+
     pub fn lose_connection(&self) {
         self.host.lock().connected = false;
         self.host
@@ -297,6 +303,9 @@ impl FakeConnection {
             return Err(VcError::unsupported());
         }
         let vm = self.check_vm(id)?;
+        if action == PowerAction::ShutDown && self.host.lock().ignores_shut_down {
+            return Ok(());
+        }
         let (allowed, state, saved) = match action {
             PowerAction::Start => (!vm.state.is_active(), VmState::Running, false),
             PowerAction::ShutDown | PowerAction::ForceOff => {

@@ -19,6 +19,7 @@ mod os;
 mod preferences;
 mod providers;
 mod rename_dialog;
+mod restart;
 mod settings;
 mod shortcuts;
 mod sidebar;

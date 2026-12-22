@@ -38,10 +38,10 @@ use virtual_commando_xml::{
 use self::changes::{Group, Undo};
 use self::form::Form;
 use super::devices::{self, Description};
-use crate::errors;
 use crate::library::{VcVm, watch};
 use crate::main_view::VcMainView;
 use crate::widgets::VcXmlView;
+use crate::{errors, restart, vm_actions};
 
 /// One line in the list on the left.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -108,6 +108,8 @@ mod imp {
         pub mode: TemplateChild<adw::ToggleGroup>,
         #[template_child]
         pub apply_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub restart_button: TemplateChild<gtk::Button>,
         #[template_child]
         pub revert_button: TemplateChild<gtk::Button>,
         #[template_child]
@@ -235,6 +237,9 @@ impl VcHardwareEditor {
             editor.spawn(|editor| async move {
                 editor.apply().await;
             });
+        });
+        on_click(&imp.restart_button, |editor| {
+            editor.spawn(|editor| async move { editor.apply_and_restart().await });
         });
         on_click(&imp.shut_down_button, |editor| {
             editor.spawn(|editor| async move { editor.shut_down().await });
@@ -414,6 +419,7 @@ impl VcHardwareEditor {
         }
         if old == *imp.state.borrow() {
             // Only its name or what the app does with it.
+            self.update_buttons();
             if let Some(form) = imp.current_form.borrow().clone() {
                 form.sync(self);
             }
@@ -517,6 +523,13 @@ impl VcHardwareEditor {
             .set_sensitive(changed && !has_errors && idle);
         imp.revert_button
             .set_sensitive((changed || has_errors) && idle);
+        // Only the main window can show how it goes.
+        let can_restart = self.is_running() && self.main_view().is_some();
+        imp.restart_button.set_visible(can_restart);
+        let waits = !imp.waits.borrow().is_empty();
+        imp.restart_button.set_sensitive(
+            (changed || waits) && !has_errors && idle && vm_actions::is_ready(self.vm()),
+        );
         imp.shut_down_button.set_sensitive(!has_errors && idle);
         // Another page would lose what is wrong here.
         imp.list.set_sensitive(!has_errors && idle);
@@ -1040,6 +1053,16 @@ impl VcHardwareEditor {
                 self.toast(&gettext("The guest was asked to shut down"));
             }
             Err(error) => errors::show(self, &error),
+        }
+    }
+
+    async fn apply_and_restart(&self) {
+        if self.has_changes() && !self.apply().await {
+            return;
+        }
+        if let Some(view) = self.main_view() {
+            restart::restart(&view, self.vm());
+            self.force_close();
         }
     }
 

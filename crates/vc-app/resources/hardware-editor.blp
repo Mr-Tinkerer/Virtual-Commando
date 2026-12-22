@@ -96,6 +96,14 @@ template $VcHardwareEditor: Adw.Dialog {
             }
 
             [end]
+            Button restart_button {
+              label: _("Apply & Re_boot");
+              use-underline: true;
+              visible: false;
+              tooltip-text: _("Apply everything, shut the virtual machine down and start it again");
+            }
+
+            [end]
             Button revert_button {
               label: _("Re_vert");
               use-underline: true;

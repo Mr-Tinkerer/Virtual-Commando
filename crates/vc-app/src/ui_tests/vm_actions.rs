@@ -11,7 +11,7 @@ use virtual_commando_core::{
 use super::*;
 use crate::library::{Status, VcVm};
 use crate::rename_dialog::VcRenameDialog;
-use crate::vm_actions;
+use crate::{restart, vm_actions};
 
 /// An app with one VM, whose tab is open.
 fn app_with_vm(state: VmState, capabilities: Capabilities) -> (App, VcVm) {
@@ -408,4 +408,51 @@ fn vms_move_between_folders() {
     assert!(dialog.is_response_enabled("create"));
     answer(&app, "create");
     wait_until(|| folder().as_deref() == Some("Lab"));
+}
+
+#[gtk::test]
+fn a_restart_shuts_down_and_starts_again() {
+    let (app, vm) = app_with_vm(VmState::Running, FakeProvider::full_capabilities());
+    let jobs = app.library.jobs().jobs().clone();
+    let was_off = std::rc::Rc::new(std::cell::Cell::new(false));
+    vm.connect_closure(
+        "changed",
+        false,
+        glib::closure_local!(
+            #[strong]
+            was_off,
+            move |vm: VcVm| was_off.set(was_off.get() || vm.status() == Status::Off)
+        ),
+    );
+    restart::restart(&app.view, &vm);
+    assert_eq!(jobs.n_items(), 1);
+    assert!(!vm_actions::is_ready(&vm));
+    wait_until(|| jobs.n_items() == 0);
+    assert!(was_off.get());
+    assert_eq!(vm.status(), Status::Running);
+    assert!(app.dialog().is_none());
+}
+
+#[gtk::test]
+fn a_restart_asks_when_the_guest_does_not_listen() {
+    let (app, vm) = app_with_vm(VmState::Running, FakeProvider::full_capabilities());
+    let jobs = app.library.jobs().jobs().clone();
+    app.host.ignore_shut_down(true);
+    let restart = || restart::restart_with(&app.view, &vm, Duration::from_millis(100));
+    let is_asked = || app.dialog().is_some();
+    restart();
+    wait_until(is_asked);
+    answer(&app, "wait");
+    wait_until(is_asked);
+    assert_eq!(vm.status(), Status::Running);
+    answer(&app, "force");
+    wait_until(|| jobs.n_items() == 0);
+    assert_eq!(vm.status(), Status::Running);
+
+    // The guest makes it before the user answers.
+    restart();
+    wait_until(is_asked);
+    app.host.change_vm(&vm.id(), |vm| vm.state = VmState::Off);
+    wait_until(|| jobs.n_items() == 0 && !is_asked());
+    assert_eq!(vm.status(), Status::Running);
 }

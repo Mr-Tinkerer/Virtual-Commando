@@ -46,6 +46,7 @@ crates/vc-app/src/providers/libvirt/editor/storage.rs
 crates/vc-app/src/providers/libvirt/editor/xml.rs
 crates/vc-app/src/providers/libvirt/mod.rs
 crates/vc-app/src/rename_dialog.rs
+crates/vc-app/src/restart.rs
 crates/vc-app/src/shortcuts.rs
 crates/vc-app/src/sidebar_row.rs
 crates/vc-app/src/tab.rs
