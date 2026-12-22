@@ -27,6 +27,7 @@ pub enum Key {
     Setting(&'static str, &'static [&'static str]),
     Device(DeviceRef, &'static [&'static str]),
     BootOrder,
+    Vcpus,
     /// The new size of the disk at this place.
     DiskSize(DeviceRef),
 }

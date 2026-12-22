@@ -167,7 +167,7 @@ pub fn boot(form: &Rc<Form>, editor: &VcHardwareEditor) {
     let (order, others) = editor
         .read(|edit| {
             let order = edit.definition.boot_order();
-            let others = edit.definition.devices_with_places();
+            let others = edit.definition.device_refs();
             let others = others
                 .filter(|(place, device)| can_boot(device) && !order.contains(place))
                 .map(|(place, _)| place)

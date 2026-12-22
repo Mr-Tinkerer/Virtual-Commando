@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Virtual Commando contributors
 
-use std::collections::HashMap;
 use std::fmt;
 
 use crate::app_data::AppData;
@@ -180,17 +179,6 @@ impl DomainDef {
             .find("devices")
             .into_iter()
             .flat_map(Element::elements)
-    }
-
-    /// Every device with its place.
-    pub fn devices_with_places(&self) -> impl Iterator<Item = (DeviceRef, &Element)> {
-        let mut counts = HashMap::new();
-        self.devices().map(move |device| {
-            let count = counts.entry(device.name()).or_insert(0);
-            let place = DeviceRef::new(device.name(), *count);
-            *count += 1;
-            (place, device)
-        })
     }
 
     pub fn device(&self, device: &DeviceRef) -> Option<&Element> {
@@ -413,14 +401,15 @@ impl DomainDef {
             ordered.sort_by_key(|(order, _)| *order);
             return ordered.into_iter().map(|(_, device)| device).collect();
         }
-        // The older way only names kinds of devices.
+        // The older way only names kinds of devices, and libvirt takes the
+        // first of each.
         let os = self.element().find("os");
         os.into_iter()
             .flat_map(|os| os.all("boot"))
             .filter_map(|boot| boot.attribute("dev").map(BootClass::from))
-            .flat_map(|class| {
+            .filter_map(|class| {
                 self.device_refs()
-                    .filter(move |(_, element)| boot_class(element).as_ref() == Some(&class))
+                    .find(|(_, element)| boot_class(element).as_ref() == Some(&class))
                     .map(|(device, _)| device)
             })
             .collect()
@@ -444,7 +433,8 @@ impl DomainDef {
         }
     }
 
-    pub(crate) fn device_refs(&self) -> impl Iterator<Item = (DeviceRef, &Element)> {
+    /// Every device with its place.
+    pub fn device_refs(&self) -> impl Iterator<Item = (DeviceRef, &Element)> {
         let mut counts = std::collections::HashMap::new();
         self.devices().map(move |element| {
             let count = counts.entry(element.name()).or_insert(0);
@@ -1056,7 +1046,7 @@ mod tests {
     fn the_boot_order_moves_to_the_devices() {
         let mut domain = domain(
             "<os><boot dev='cdrom'/><boot dev='hd'/></os><devices>\
-             <disk device='disk'/><disk device='cdrom'/><interface/></devices>",
+             <disk device='disk'/><disk device='cdrom'/><disk device='disk'/><interface/></devices>",
         );
         let [disk, cdrom] = [0, 1].map(|index| DeviceRef::new("disk", index));
         let nic = DeviceRef::new("interface", 0);

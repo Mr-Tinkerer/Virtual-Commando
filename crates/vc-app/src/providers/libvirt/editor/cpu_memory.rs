@@ -33,7 +33,7 @@ pub fn cpu(form: &Rc<Form>, editor: &VcHardwareEditor) {
     form.number(
         &gettext("vCPUs"),
         &help,
-        Key::Setting("vcpu", &[""]),
+        Key::Vcpus,
         (1, limit, 1),
         |edit| edit.definition.vcpus().into(),
         |edit, count| {

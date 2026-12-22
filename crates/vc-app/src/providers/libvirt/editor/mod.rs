@@ -707,9 +707,29 @@ impl VcHardwareEditor {
                 Mark::None
             };
         }
+        if matches!(key, form::Key::Vcpus) {
+            return self.vcpu_mark(&definition);
+        }
         if key.is_in(&self.imp().waits.borrow(), &definition) {
             Mark::Waits
         } else if key.is_in(&self.imp().unsaved.borrow(), &definition) {
+            Mark::Changed
+        } else {
+            Mark::None
+        }
+    }
+
+    /// The number is part of the same text as the maximum.
+    fn vcpu_mark(&self, definition: &DomainDef) -> Mark {
+        let count = definition.vcpus();
+        let state = self.imp().state.borrow();
+        let running = state.as_ref().and_then(|state| state.running.as_ref());
+        let waits = self.imp().waits.borrow();
+        let vcpu = form::Key::Setting("vcpu", &[""]);
+        if running.is_some_and(|running| running.vcpus() != count) && vcpu.is_in(&waits, definition)
+        {
+            Mark::Waits
+        } else if self.read(|edit| edit.original().vcpus()) != Some(count) {
             Mark::Changed
         } else {
             Mark::None
@@ -1076,12 +1096,6 @@ fn list_items(domain: &DomainDef) -> Vec<(Page, Description)> {
         title,
         summary,
     };
-    let order: Vec<_> = domain
-        .boot_order()
-        .iter()
-        .filter_map(|device| domain.device(device).and_then(devices::describe))
-        .map(|device| device.title)
-        .collect();
     let mut items = vec![
         (
             Page::Overview,
@@ -1093,15 +1107,7 @@ fn list_items(domain: &DomainDef) -> Vec<(Page, Description)> {
         ),
         (
             Page::Boot,
-            text(
-                "system-run-symbolic",
-                gettext("Boot Order"),
-                if order.is_empty() {
-                    gettext("Not set")
-                } else {
-                    order.join(", ")
-                },
-            ),
+            text("system-run-symbolic", gettext("Boot Order"), String::new()),
         ),
         (Page::Cpu, devices::processor(domain)),
         (
@@ -1111,7 +1117,7 @@ fn list_items(domain: &DomainDef) -> Vec<(Page, Description)> {
         ),
     ];
     let first_device = items.len();
-    for (place, device) in domain.devices_with_places() {
+    for (place, device) in domain.device_refs() {
         if let Some(description) = devices::describe(device) {
             items.push((Page::Device(place), description));
         }
@@ -1124,6 +1130,23 @@ fn list_items(domain: &DomainDef) -> Vec<(Page, Description)> {
             let number = same(&titles[..=position]);
             item.title = format!("{} {number}", item.title);
         }
+    }
+    let order: Vec<_> = domain
+        .boot_order()
+        .into_iter()
+        .filter_map(|device| {
+            let page = Page::Device(device);
+            items.iter().find(|(other, _)| *other == page)
+        })
+        .map(|(_, item)| item.title.clone())
+        .collect();
+    let boot = items.iter_mut().find(|(page, _)| *page == Page::Boot);
+    if let Some((_, boot)) = boot {
+        boot.summary = if order.is_empty() {
+            gettext("Not set")
+        } else {
+            order.join(", ")
+        };
     }
     items
 }

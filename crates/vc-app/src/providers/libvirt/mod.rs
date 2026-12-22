@@ -46,7 +46,7 @@ fn hardware(domain: &DomainDef) -> Vec<HardwareRow> {
     rows.extend(devices::memory(domain).map(|memory| row("memory", memory)));
     let mut others = Vec::new();
     for (place, device) in domain
-        .devices_with_places()
+        .device_refs()
         .filter(|(_, device)| devices::is_important(device))
     {
         let drives = matches!(device.name(), "disk" | "interface");
