@@ -40,7 +40,11 @@ blueprints = custom_target(
 app_resources = gnome.compile_resources(
   'virtual-commando',
   'virtual-commando.gresource.xml',
-  source_dir: [meson.current_build_dir(), meson.current_source_dir()],
+  source_dir: [
+    meson.current_build_dir(),
+    meson.current_source_dir(),
+    meson.project_source_root() / 'data/icons/hicolor/scalable/apps',
+  ],
   dependencies: blueprints,
   gresource_bundle: true,
   install: true,

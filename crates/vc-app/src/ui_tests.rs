@@ -51,6 +51,8 @@ pub fn schema_dir() -> &'static Path {
             .arg(&dir)
             .arg("--sourcedir")
             .arg(&resources)
+            .arg("--sourcedir")
+            .arg(source.join("../../data/icons/hicolor/scalable/apps"))
             .arg("--target")
             .arg(dir.join("test.gresource"))
             .arg(resources.join("virtual-commando.gresource.xml")));
@@ -82,6 +84,7 @@ fn set_up() {
     ONCE.call_once(|| {
         look::ignore_other_themes();
         adw::init().unwrap();
+        look::use_own_icons();
         let resources = gio::Resource::load(schema_dir().join("test.gresource")).unwrap();
         gio::resources_register(&resources);
         // The rest of what `adw::Application` does with them.
@@ -242,6 +245,9 @@ fn every_icon_exists() {
                 missing.push(format!("{icon} in {}", file.display()));
             }
         }
+    }
+    if !theme.has_icon(config::APP_ID) {
+        missing.push(config::APP_ID.into());
     }
     assert!(found > 20, "only found {found} icons");
     assert!(missing.is_empty(), "{missing:#?}");

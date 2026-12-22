@@ -164,7 +164,7 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 - **IP addresses** have no row on Details yet. M5 adds it with the addresses.
 - **Left for later:** OS logos (every VM has a letter tile, or a window for Windows), "Keep running in the background", the `tag:` filter, and passwords for remote hosts (all P2 or without a milestone). Connections can only be added in GSettings, under `connections`.
 - **The Ask Before switches** in Preferences are saved, but nothing asks yet. M5 and M9 use them.
-- **Checked on a real libvirt** with software emulation: define, start, pause, stop, undefine and a libvirt restart. **Not tested yet:** real KVM, the polkit password dialog of the fixes, Niri and KDE Plasma, and a screen reader.
+- **Checked on a real libvirt** with software emulation: define, start, pause, stop, undefine and a libvirt restart. The owner checked the pages on Arch Linux with KVM and Niri. **Not tested yet:** the polkit password dialog of the fixes, KDE Plasma, and a screen reader.
 
 **Builds:** the main window from doc 03 §2 on top of M2. Mockups: 01, 01-dark, 01b, 01c, 01d, 03 (read-only parts), 11, 13 (General page).
 

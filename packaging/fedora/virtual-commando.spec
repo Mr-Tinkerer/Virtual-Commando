@@ -21,6 +21,7 @@ BuildRequires:  /usr/bin/appstreamcli
 BuildRequires:  pkgconfig(gtk4) >= 4.18
 BuildRequires:  pkgconfig(libadwaita-1) >= 1.7
 BuildRequires:  pkgconfig(libvirt) >= 11.3
+Requires:       adwaita-icon-theme
 Requires:       dconf
 Requires:       hicolor-icon-theme
 

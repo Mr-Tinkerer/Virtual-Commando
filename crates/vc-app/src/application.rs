@@ -10,7 +10,7 @@ use virtual_commando_core::{ProviderRegistry, Uri};
 
 use crate::library::Library;
 use crate::main_view::VcMainView;
-use crate::{config, providers, settings, shortcuts, window};
+use crate::{config, look, providers, settings, shortcuts, window};
 
 mod imp {
     use super::*;
@@ -33,6 +33,7 @@ mod imp {
     impl ApplicationImpl for VcApplication {
         fn startup(&self) {
             self.parent_startup();
+            look::use_own_icons();
             let app = self.obj();
             app.add_action_entries([gio::ActionEntry::builder("quit")
                 .activate(|app: &super::VcApplication, _, _| app.quit_from_windows())

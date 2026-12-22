@@ -22,6 +22,7 @@ Homepage: https://github.com/Mr-Tinkerer/virtual-commando
 Package: virtual-commando
 Architecture: any
 Depends:
+ adwaita-icon-theme,
  dconf-gsettings-backend | gsettings-backend,
  ${misc:Depends},
  ${shlibs:Depends},

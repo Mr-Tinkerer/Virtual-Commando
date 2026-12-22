@@ -13,3 +13,11 @@ pub fn ignore_other_themes() {
         std::env::remove_var("GTK_THEME");
     }
 }
+
+/// Other icon themes lack some of our icons, or have them in colour. Call it
+/// once GTK has started.
+pub fn use_own_icons() {
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_gtk_icon_theme_name(Some("Adwaita"));
+    }
+}
