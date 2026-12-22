@@ -290,7 +290,7 @@ Generic calls go through the `Connection` trait (3.3). Libvirt-only calls are in
 ```rust
 // Illustrative only: the shape of the API, not code to write yet.
 impl LibvirtConnection {
-    pub async fn domain_xml(&self, id: &VmId, flags: XmlFlags) -> Result<DomainDef, VcError>;
+    pub async fn edit(&self, id: &VmId) -> Result<DomainEdit, VcError>;
     pub async fn apply_changes(&self, id: &VmId, edit: DomainEdit) -> Result<ApplyReport, VcError>;
     pub async fn define_network(&self, def: NetworkDef) -> Result<(), VcError>;
     // …pools, volumes, nwfilters, secrets, node devices
@@ -327,7 +327,7 @@ glib::spawn_future_local(async move {
 
 **One thread per connection owns the list.** It collects events, has the workers read the VMs in parallel, and sends the updates in order. Networks, pools, node devices and secrets have no model yet, so their events send `ModelUpdate::ObjectsChanged(kind)`, which tells a page to read them again.
 
-**Pending changes come for free.** libvirt already stores "changes after shutdown" as the inactive definition. If `GetXMLDesc(INACTIVE)` differs from the live XML on anything except runtime-only parts, the VM has pending changes, and the diff is exactly what the "Pending changes" sheet (mockup 06d) shows.
+**Pending changes come for free.** libvirt already stores "changes after shutdown" as the inactive definition. If `GetXMLDesc(INACTIVE)` differs from the live XML on anything except runtime-only parts (`pending_changes` in `vc-xml` has the list), the VM has pending changes, and the diff is exactly what the "Pending changes" sheet (mockup 06d) shows.
 
 ### 4.5 Connections, auth and reconnect
 
@@ -349,7 +349,7 @@ Two layers, with a strict one-way flow.
 
 ### 5.1 Core state (in the provider crates, plain Rust)
 
-Each provider connection keeps its own cache and sends generic `VmSummary` updates. For libvirt the cache holds `DomainState { uuid, name, title, run_state, reason, persistent, autostart, has_managed_save, live: DomainDef, inactive: DomainDef, app_meta, agent_connected, … }`, and the same for networks, pools, volumes, snapshots. It emits `ModelUpdate::{Added, Changed, Removed}` messages. Snapshot trees are read on demand (when the Snapshots tab opens) and refreshed on snapshot-related events.
+Each provider connection keeps its own cache and sends generic `VmSummary` updates. For libvirt the cache holds `DomainState { uuid, name, title, run_state, reason, persistent, autostart, has_managed_save, live: DomainDef, inactive: DomainDef, pending, agent_connected, … }`, and the same for networks, pools, volumes, snapshots. It emits `ModelUpdate::{Added, Changed, Removed}` messages. Snapshot trees are read on demand (when the Snapshots tab opens) and refreshed on snapshot-related events.
 
 ### 5.2 View-models (in the app, GObjects)
 
@@ -388,7 +388,7 @@ This model belongs to the libvirt provider; other providers bring their own conf
 - Typed wrappers such as `DomainDef::vcpus()`, `Disk::set_cache(CacheMode::None)`, `Interface::source()` read and write specific nodes. Enums for libvirt's fixed values, with an `Other(String)` fallback so unknown values survive too.
 - The XML tab and the forms edit the same tree, so they can't drift. Switching tabs just re-serialises.
 - New-VM builders (doc 02 §4) produce trees from libosinfo recommendations plus wizard choices.
-- A **coverage tool** (a dev-only binary) reads libvirt's RelaxNG schemas and lists which elements have typed accessors and a form, as doc 02 asks.
+- A **coverage tool** (`cargo run -p virtual-commando-xml --example coverage`) reads libvirt's RelaxNG schemas and lists which elements have typed accessors, as doc 02 asks. Its test also catches accessors for paths that libvirt doesn't know.
 
 **Why our own tree (M0 spike, 2026-12-21).** We ran 3,095 XML files from the libvirt and virt-manager test suites through each option:
 
@@ -400,7 +400,24 @@ This model belongs to the libvirt provider; other providers bring their own conf
 
 Each node keeps its original text, and editing an element rewrites only that part of its own tag. In a sample of the files, all 8,543 single-attribute edits changed only the value being edited. The prototype was about 40 lines, so this is a small piece of code to own.
 
-**Applying edits.** The hardware editor works on a copy. On Apply, `vc-xml` diffs the copy against the current definition and `vc-libvirt` decides per change: hot-plug (`attach`/`detach`/`update_device` with `LIVE|CONFIG`), live tunable (`set_vcpus`, `set_memory`), or config-only (`define` the new inactive XML, which shows up as a pending change). The result is an `ApplyReport` the UI turns into the amber banner from doc 03.
+**Applying edits (built in M3).** The hardware editor works on a copy of the definition, a `DomainEdit`. On Apply, `vc-libvirt`:
+
+1. Reads the stored definition again. If another program changed it in the meantime, the edits are merged into the new one. If both changed the same thing, Apply fails and says what it was.
+2. Stores the new inactive definition with libvirt's schema check. If libvirt refuses it, nothing has changed.
+3. If the VM is running, makes each change there too where that is possible: hot-plug (`attach`/`detach`/`update_device`), live tunables (`set_vcpus`, `set_memory`) or metadata. What is not possible, or fails, stays a pending change.
+
+The result is an `ApplyReport` the UI turns into the amber banner from doc 03. Storing first replaces the earlier plan of one call with `LIVE|CONFIG` per change: libvirt checks all the changes together, and a failed hot-plug never loses an edit.
+
+If only the title, the description or `<metadata>` changed, step 2 uses `virDomainSetMetadata`, so that moving a VM to a folder doesn't rewrite its definition.
+
+**Learned in M3 (2026-12-22):**
+
+- **Read the definition with `VIR_DOMAIN_XML_SECURE` before storing it again.** Without that flag, display passwords are missing, and storing the definition would delete them.
+- **libvirt picks PCI addresses separately** for the stored definition and the running VM, so addresses never count as pending changes. PCI controllers don't either, because libvirt adds them as needed.
+- **A running VM's `<cpu>` lists every feature.** To see whether the setting changed, compare with the `VIR_DOMAIN_XML_MIGRATABLE` form, which still has the original.
+- **Changing the firmware has to remove `<loader>` and `<nvram>`.** libvirt stores the image it picked, and would keep using it.
+- **libvirt doesn't add everything a disk needs.** Its default SCSI controller is an old model, and NVMe controllers need a serial number, so `DomainDef::add_disk` adds both.
+- **`virDomainSetMetadata` adds the namespace prefix itself,** and refuses XML that already has one.
 
 ---
 

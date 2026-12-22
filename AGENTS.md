@@ -108,7 +108,8 @@ cargo test --workspace
 The [README](README.md#building) has the steps to build and run the app. CI also runs `cargo deny check`, `cargo audit` and `reuse lint`, and builds and opens the app from each distro's package. Check that CI passes after you push.
 
 - Integration tests use libvirt's built-in `test:///default` driver, which needs no QEMU, root access or daemon.
-- With libvirt and QEMU installed, `cargo test -p virtual-commando-libvirt --test qemu -- --ignored --test-threads=1` checks the real thing on `qemu:///session`, using a small VM of its own. One of its tests waits for you to restart libvirt.
+- With libvirt and QEMU installed, `cargo test -p virtual-commando-libvirt --test qemu -- --ignored --test-threads=1` checks the real thing on `qemu:///session`, using a small VM of its own. It needs the UEFI images, `swtpm`, `virtiofsd` and `passt` too. One of its tests waits for you to restart libvirt.
+- `VC_XML_CORPUS=<folder> cargo test -p virtual-commando-xml --test golden` checks that every XML file in a folder, such as libvirt's source code, survives being read and written.
 - After changing unsafe code, run `build-aux/check-memory.sh asan` and `build-aux/check-memory.sh miri`. A nightly CI job runs them too.
 - `test:///` can't cover consoles, hot-plug or snapshots with memory. Add those checks to the manual KVM checklist, and say so if you couldn't run them.
 - **Never test on VMs you didn't create.** Use throwaway guests, and don't start, change or delete anything else on the machine.

@@ -6,7 +6,7 @@
 
 This document turns the **P1 (Phase 1)** rows of doc 02 into an ordered list of milestones. Each milestone says what it builds, which crates it touches, which mockups it implements, how it is tested, and when it counts as done. The last section maps every P1 row in doc 02 to its milestone, so nothing falls through.
 
-**M0, M1 and M2 are done (2026-12-21).** The next milestones are M3 and M4, which can run side by side.
+**M0, M1 and M2 (2026-12-21) and M3 (2026-12-22) are done.** M4 is next.
 
 ---
 
@@ -17,7 +17,7 @@ This document turns the **P1 (Phase 1)** rows of doc 02 into an ordered list of 
 | **M0** ✓ | Spikes | throwaway | M | Risky questions answered, docs 01/04 updated |
 | **M1** ✓ | Repository, build and CI | all (empty) | S | Empty window builds as RPM, .deb and Arch package |
 | **M2** ✓ | Core contract and libvirt provider (read side) | `vc-core`, `vc-libvirt` | L | Headless tests list VMs and receive events from `test:///` |
-| **M3** | XML model and apply engine | `vc-xml`, `vc-libvirt` | L | Edits round-trip and apply as hot-plug or pending change, headless |
+| **M3** ✓ | XML model and apply engine | `vc-xml`, `vc-libvirt` | L | Edits round-trip and apply as hot-plug or pending change, headless |
 | **M4** | App shell and library | `vc-app` | L | Sidebar, Home, tabs, Details (read-only), first-run checks |
 | **M5** | Lifecycle, power and jobs | `vc-core`, `vc-libvirt`, `vc-app` | M | Start/stop/suspend/delete/rename from the UI, Jobs card |
 | **M6** | SPICE console | `vc-console`, `vc-app` | XL | VMs run in a tab, fullscreen, input capture |
@@ -104,8 +104,7 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 
 - The app doesn't use the provider yet. M4 registers `LibvirtProvider` in `main()` and reads `updates()`.
 - All power actions and `console_source` already work in `vc-libvirt`, checked on `qemu:///system` with software emulation. M5 and M6 add the UI.
-- `vc-xml` can only read, and only the few fields the VM list needs. M3 replaces its tree.
-- `VmSummary` has no icon, folder, IP addresses or pending changes yet. M3, M4 and M5 add them. The optional parts of `Connection`, such as snapshots, come with their milestones (doc 04 §3.3).
+- `VmSummary` has no IP addresses yet. M5 adds them. The optional parts of `Connection`, such as snapshots, come with their milestones (doc 04 §3.3).
 - The scripted QEMU checks are in `crates/vc-libvirt/tests/qemu.rs`. Not tested yet: real KVM, a remote host with a password, and a host that stops responding.
 - On Ubuntu, QEMU's SPICE support is in a separate package, `qemu-system-modules-spice`. Without it, libvirt reports no SPICE and refuses such VMs. M6 has to explain that, and the `.deb` should recommend it.
 
@@ -128,13 +127,26 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 
 ### M3 · XML model and apply engine
 
+**Done 2026-12-22.** What later milestones need to know:
+
+- **Editing a VM:** `LibvirtConnection::edit(id)` returns a `DomainEdit`. Change its `definition` with the accessors, then pass it to `apply_changes`. The `ApplyReport` says for each change whether it is done, waits for the guest, or waits for the next start, and why. M4's favourite, folder and notes can use the same two calls, which then leave the rest of the definition alone.
+- **The Pending Changes popover** (M7) reads `DomainState::pending`. `VmSummary::pending_changes` is the short version for the generic UI. Undoing a row is an edit like any other.
+- **Some accessors belong to the whole VM and not to a device,** because more has to change with them: `DomainDef::add_disk`, `set_disk_bus`, `set_boot_order` and `set_firmware`.
+- **Renaming is not an edit.** `apply_changes` refuses a new name or UUID. M5 uses `virDomainRename`.
+- **`DomainEdit::keep_until_shutdown`** is for the "now or after shutdown" question when removing a device. `DomainEdit::grow_disk` resizes a disk and never shrinks one.
+- **NVMe disks need libvirt 11.5,** which is newer than our minimum. M7 has to offer only the buses that `virConnectGetDomainCapabilities` lists.
+- **Changing the firmware leaves the old NVRAM file behind.** M7's Reset NVRAM has to run with it.
+- `cargo run -p virtual-commando-xml --example coverage` lists which parts of libvirt's schemas have accessors: 166 of 3,635 for now.
+- **Hot-plugging was checked on a real QEMU, but with software emulation and no operating system in the VM.** Not tested yet: a guest that lets go of a PCI device, USB passthrough of a real device, and anything on real KVM.
+- **GNOME Boxes only makes VMs with KVM,** so its golden file is a definition that it edited, and not one that it created.
+
 **Builds:** `vc-xml` (doc 04 §6) and the apply half of `vc-libvirt`. Can run in parallel with M4 and M5.
 
 - The tree crate chosen in spike 5, wrapped in our `Document` type that keeps unknown elements, attributes, comments and order.
 - Typed accessors for every P1 area (the M7 and M8 forms only call these): domain identity (`name`, `title`, `description`, UUID, `<metadata>`), `<os>` firmware auto-selection and loader/NVRAM, boot order, vCPUs and CPU mode, memory and max memory, disks and CD-ROMs (bus, source, format), interfaces (network, bridge, user/passt, model, MAC, link state), video, USB `<hostdev>`, TPM, RNG, channels (qemu-ga, spice vdagent), `<filesystem>` virtiofs/9p, `<graphics>` (SPICE, D-Bus), plus network, pool, volume and snapshot documents. Enums with `Other(String)` for unknown values.
 - Our `<vc:app>` metadata element (namespace `https://github.com/Mr-Tinkerer/virtual-commando/xmlns/1`): icon, folder, favourite, notes, pending rename, console backend override.
 - Structural diff between two documents, grouped by device, giving old → new values (this feeds the Pending Changes popover, mockup 06d).
-- `vc-libvirt` apply engine: `apply_changes(id, DomainEdit) -> ApplyReport`, deciding per change between hot-plug (`attach`/`detach`/`update_device` with `LIVE|CONFIG`), live tunables (`set_vcpus`, `set_memory`, `block_resize`, media change), and config-only (`define` of the new inactive XML). Pending changes detected by diffing live vs. `INACTIVE` XML ignoring runtime-only parts (doc 04 §4.4).
+- `vc-libvirt` apply engine: `apply_changes(id, DomainEdit) -> ApplyReport`, deciding per change between hot-plug (`attach`/`detach`/`update_device`), live tunables (`set_vcpus`, `set_memory`, `block_resize`, media change), and config-only (`define` of the new inactive XML). Pending changes detected by diffing live vs. `INACTIVE` XML ignoring runtime-only parts (doc 04 §4.4).
 - Dev-only coverage tool: reads libvirt's RelaxNG schemas and lists which elements have accessors (doc 02's coverage checklist). It starts mostly red; that's expected.
 
 **Tests:** golden-file round-trips (real XML from virt-manager, GNOME Boxes, virsh), `proptest` random edits, apply-engine tests on `test:///` for the config-only path. Hot-plug paths go on the manual KVM suite.

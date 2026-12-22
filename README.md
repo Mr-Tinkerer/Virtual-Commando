@@ -11,10 +11,10 @@ A Linux desktop app for managing QEMU/KVM virtual machines through libvirt. It a
 
 ## Status
 
-**The libvirt connection (milestone M2) is finished, but nothing in the app uses it yet.** The app still opens an empty window, so it isn't useful to install.
+**The libvirt connection and the settings model (milestones M2 and M3) are finished, but nothing in the app uses them yet.** The app still opens an empty window, so it isn't useful to install.
 
-- **Done:** the design docs, mockups, Phase 1 roadmap, [M0 experiments](planning/04-architecture.md#11-spikes-to-run-before-the-first-real-milestone), M1 (the build, automatic checks, and packages for Debian 13, Ubuntu 26.04, Fedora and Arch), and M2: the code that connects to libvirt, lists VMs, receives live updates and runs power actions.
-- **Next:** [M3](planning/06-P1-roadmap.md#m3--xml-model-and-apply-engine), which edits VM settings, and [M4](planning/06-P1-roadmap.md#m4--app-shell-and-library), which shows your VMs in the window.
+- **Done:** the design docs, mockups, Phase 1 roadmap, [M0 experiments](planning/04-architecture.md#11-spikes-to-run-before-the-first-real-milestone), M1 (the build, automatic checks, and packages for Debian 13, Ubuntu 26.04, Fedora and Arch), M2 (the code that connects to libvirt, lists VMs, receives live updates and runs power actions), and M3 (the code that edits VM settings, and applies them to stopped and running VMs).
+- **Next:** [M4](planning/06-P1-roadmap.md#m4--app-shell-and-library), which shows your VMs in the window.
 
 ## Building
 
