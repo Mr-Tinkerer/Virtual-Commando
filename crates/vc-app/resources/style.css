@@ -70,6 +70,7 @@
   font-size: 28px;
   -gtk-icon-size: 36px;
 }
+.os-tile.busy > .tile { opacity: 0.5; }
 .os-tile > .color-0 { background: #1c71d8; }
 .os-tile > .color-1 { background: #26856d; }
 .os-tile > .color-2 { background: #2b7a3d; }

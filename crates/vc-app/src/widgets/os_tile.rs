@@ -69,6 +69,11 @@ impl VcOsTile {
     pub fn set_vm(&self, vm: &VcVm) {
         let imp = self.imp();
         imp.vm.set(Some(vm));
+        if vm.busy().is_some() {
+            self.add_css_class("busy");
+        } else {
+            self.remove_css_class("busy");
+        }
         let is_windows = vm.with(|vm| vm.os.as_deref().is_some_and(os::is_windows));
         let color = if is_windows {
             imp.image.set_icon_name(Some("vc-window-symbolic"));
