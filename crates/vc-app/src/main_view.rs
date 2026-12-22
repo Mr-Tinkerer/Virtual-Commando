@@ -290,6 +290,11 @@ impl VcMainView {
 
     fn set_up_tabs(&self) {
         let imp = self.imp();
+        imp.root.connect_visible_child_notify(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_| view.update_header()
+        ));
         imp.tab_view.connect_selected_page_notify(glib::clone!(
             #[weak(rename_to = view)]
             self,
@@ -434,8 +439,10 @@ impl VcMainView {
             .set_title_widget(Some(&tab.title_widget(is_narrow)));
         imp.header_start.set_child(tab.start_widget().as_ref());
         imp.header_end.set_child(tab.end_widget().as_ref());
+        // The shortcuts must not reach a VM behind the welcome page.
+        let is_shown = imp.root.visible_child_name().as_deref() == Some("library");
         let vm = match tab.node() {
-            Node::Vm(vm) => Some(vm),
+            Node::Vm(vm) if is_shown => Some(vm),
             _ => None,
         };
         imp.vm_menu.set_visible(vm.is_some());
@@ -448,7 +455,7 @@ impl VcMainView {
             let has_view = vm_page.as_ref().is_some_and(|page| page.has_view(name));
             self.enable(&format!("show-{name}"), has_view);
         }
-        let has_settings = tab.vm().is_some_and(|vm| settings_ui(&vm).is_some());
+        let has_settings = is_shown && tab.vm().is_some_and(|vm| settings_ui(&vm).is_some());
         self.enable("vm-settings", has_settings);
         self.enable("close-tab", !matches!(tab.node(), Node::Home));
 

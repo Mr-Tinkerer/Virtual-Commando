@@ -456,3 +456,14 @@ fn a_restart_asks_when_the_guest_does_not_listen() {
     wait_until(|| jobs.n_items() == 0 && !is_asked());
     assert_eq!(vm.status(), Status::Running);
 }
+
+#[gtk::test]
+fn shortcuts_do_not_reach_a_vm_behind_the_welcome_page() {
+    let (app, _vm) = app_with_vm(VmState::Running, FakeProvider::full_capabilities());
+    let has_vm = || app.view.imp().vm_actions.borrow().is_some();
+    assert!(has_vm());
+    app.view.imp().root.set_visible_child_name("first-run");
+    assert!(!has_vm());
+    app.view.imp().root.set_visible_child_name("library");
+    assert!(has_vm());
+}
