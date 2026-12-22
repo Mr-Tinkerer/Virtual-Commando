@@ -10,8 +10,9 @@ use std::sync::OnceLock;
 use adw::subclass::prelude::*;
 use gtk::{CompositeTemplate, glib, prelude::*};
 
-use crate::library::{LibraryTree, Node, Query, VcTreeItem};
+use crate::library::{JobStore, LibraryTree, Node, Query, VcTreeItem};
 use crate::sidebar_row::VcSidebarRow;
+use crate::widgets::VcJobsCard;
 
 mod imp {
     use super::*;
@@ -27,6 +28,8 @@ mod imp {
         pub stack: TemplateChild<gtk::Stack>,
         #[template_child]
         pub list: TemplateChild<gtk::ListView>,
+        #[template_child]
+        pub jobs: TemplateChild<VcJobsCard>,
         pub tree: OnceCell<Rc<LibraryTree>>,
         pub selection: OnceCell<gtk::SingleSelection>,
         /// While the selection follows the current tab and not the user.
@@ -43,6 +46,7 @@ mod imp {
         type ParentType = adw::Bin;
 
         fn class_init(klass: &mut Self::Class) {
+            VcJobsCard::ensure_type();
             klass.bind_template();
         }
 
@@ -77,6 +81,11 @@ glib::wrapper! {
 impl VcSidebar {
     pub fn header(&self) -> adw::HeaderBar {
         self.imp().header.get()
+    }
+
+    /// Called once, right after it was created.
+    pub fn set_jobs(&self, jobs: Rc<JobStore>) {
+        self.imp().jobs.set_store(jobs);
     }
 
     /// Called once, right after it was created.

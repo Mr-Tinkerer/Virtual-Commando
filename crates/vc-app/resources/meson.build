@@ -5,6 +5,8 @@ blueprint_names = [
   'action-tile',
   'first-run',
   'host-card',
+  'job-row',
+  'jobs-card',
   'library-page',
   'main-view',
   'meter',

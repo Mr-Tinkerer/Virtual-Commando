@@ -6,6 +6,8 @@
     <file>action-tile.ui</file>
     <file>first-run.ui</file>
     <file>host-card.ui</file>
+    <file>job-row.ui</file>
+    <file>jobs-card.ui</file>
     <file>library-page.ui</file>
     <file>main-view.ui</file>
     <file>meter.ui</file>

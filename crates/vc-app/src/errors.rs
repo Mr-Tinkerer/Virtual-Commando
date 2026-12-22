@@ -12,12 +12,17 @@ use crate::providers;
 
 /// Does nothing when the user cancelled it, because they know.
 pub fn show(parent: &impl IsA<gtk::Widget>, error: &VcError) {
+    show_with_heading(parent, &gettext("Something Went Wrong"), error);
+}
+
+/// `heading` says what did not work.
+pub fn show_with_heading(parent: &impl IsA<gtk::Widget>, heading: &str, error: &VcError) {
     if error.kind() == ErrorKind::Cancelled {
         return;
     }
     tracing::warn!("Showing an error: {}", error.full_text());
     let dialog = adw::AlertDialog::builder()
-        .heading(gettext("Something Went Wrong"))
+        .heading(heading)
         .body(error.summary())
         .build();
     if let Some(detail) = error.detail() {

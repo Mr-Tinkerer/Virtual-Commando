@@ -2,6 +2,8 @@
 # SPDX-FileCopyrightText: 2026 Virtual Commando contributors
 crates/vc-app/resources/first-run.blp
 crates/vc-app/resources/host-card.blp
+crates/vc-app/resources/job-row.blp
+crates/vc-app/resources/jobs-card.blp
 crates/vc-app/resources/library-page.blp
 crates/vc-app/resources/main-view.blp
 crates/vc-app/resources/preferences.blp
@@ -15,6 +17,7 @@ crates/vc-app/src/format.rs
 crates/vc-app/src/labels.rs
 crates/vc-app/src/library/activity.rs
 crates/vc-app/src/library/connection.rs
+crates/vc-app/src/library/job.rs
 crates/vc-app/src/library/status.rs
 crates/vc-app/src/library_page.rs
 crates/vc-app/src/library_page/table.rs
@@ -26,6 +29,8 @@ crates/vc-app/src/sidebar_row.rs
 crates/vc-app/src/tab.rs
 crates/vc-app/src/vm_details.rs
 crates/vc-app/src/widgets/host_card.rs
+crates/vc-app/src/widgets/job_row.rs
+crates/vc-app/src/widgets/jobs_card.rs
 crates/vc-core/src/error.rs
 crates/vc-core/src/registry.rs
 crates/vc-core/src/uri.rs

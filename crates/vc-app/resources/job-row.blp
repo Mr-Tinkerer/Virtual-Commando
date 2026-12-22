@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+using Gtk 4.0;
+using Adw 1;
+
+template $VcJobRow: Adw.Bin {
+  child: Box {
+    orientation: vertical;
+    spacing: 8;
+    margin-start: 6;
+    margin-end: 6;
+    margin-top: 6;
+    margin-bottom: 6;
+
+    Box {
+      spacing: 8;
+
+      Adw.Spinner {}
+
+      Label title {
+        xalign: 0;
+        hexpand: true;
+        wrap: true;
+        wrap-mode: word_char;
+
+        styles [
+          "heading",
+        ]
+      }
+
+      Label percent {
+        styles [
+          "dimmed",
+          "numeric",
+        ]
+      }
+
+      Button cancel {
+        icon-name: "window-close-symbolic";
+        tooltip-text: _("Cancel");
+        valign: center;
+
+        styles [
+          "flat",
+          "circular",
+        ]
+      }
+    }
+
+    ProgressBar bar {}
+
+    Label status {
+      xalign: 0;
+      wrap: true;
+
+      styles [
+        "caption",
+        "dimmed",
+      ]
+    }
+
+    Box steps {
+      orientation: vertical;
+      spacing: 8;
+    }
+  };
+}

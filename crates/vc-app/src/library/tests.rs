@@ -8,8 +8,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gtk::glib;
+use virtual_commando_core::job::{self, JobSpec, JobStep};
 use virtual_commando_core::test_support::{FakeConnection, FakeProvider};
-use virtual_commando_core::{Capabilities, ProviderRegistry, Uri, VmState};
+use virtual_commando_core::{Capabilities, ProviderRegistry, Uri, VcError, VmState};
 
 use super::*;
 
@@ -230,6 +231,64 @@ fn an_unknown_address_fails_without_trying_again() {
         assert_eq!(other.state(), ConnectionState::Failed);
         assert!(other.error().is_some());
         assert_eq!(test.library.iter().count(), 2);
+    });
+}
+
+#[test]
+fn a_job_keeps_its_vm_busy() {
+    with_fake(FakeProvider::full_capabilities(), |test| {
+        let id = test.host.add_vm("web", VmState::Off);
+        test.open();
+        let vm = test.connection.vm(&id).unwrap();
+        let store = Rc::clone(test.library.jobs());
+        let results = Rc::new(std::cell::RefCell::new(Vec::new()));
+        store.connect_finished(glib::clone!(
+            #[strong]
+            results,
+            move |job, result| {
+                let text = job.done_text().to_owned();
+                results.borrow_mut().push((text, result.is_ok()));
+            }
+        ));
+        let start = |done: &str| {
+            let (handle, context) = job::channel(JobSpec {
+                title: "Copying web".into(),
+                done: done.into(),
+                can_cancel: true,
+            });
+            (store.add(handle, Some((&vm, "Copying…".into()))), context)
+        };
+
+        let (job, context) = start("Copied");
+        assert_eq!(vm.status_text(), "Copying…");
+        assert_eq!((job.fraction(), job.status()), (None, String::new()));
+        context.plan(vec![JobStep::default(); 4]);
+        context.step(1);
+        test.settle();
+        assert_eq!(job.fraction(), Some(0.25));
+        assert_eq!(job.status(), "Step 2 of 4");
+        let states: Vec<_> = job.steps().into_iter().map(|(_, state)| state).collect();
+        assert_eq!(
+            states[..3],
+            [StepState::Done, StepState::Running, StepState::Waiting]
+        );
+
+        let (other, other_context) = start("Never");
+        other.cancel();
+        assert!(!other.can_cancel());
+        assert!(other_context.cancel_token().is_cancelled());
+        other_context.finish(Err(VcError::cancelled()));
+        test.settle();
+        assert_eq!(items::<VcJob>(store.jobs()), [job]);
+        // The first job is still working on it.
+        assert!(vm.busy().is_some());
+
+        context.finish(Ok(()));
+        test.settle();
+        assert_eq!(vm.status_text(), "Shut off");
+        assert_eq!(store.jobs().n_items(), 0);
+        let results = results.borrow().clone();
+        assert_eq!(results, [("Never".into(), false), ("Copied".into(), true)]);
     });
 }
 

@@ -59,6 +59,14 @@ pub fn new(app: &gtk::Application, view: &VcMainView) -> gtk::Window {
     ));
     settings.connect_changed(Some("system-title-bar"), move |_, _| update_title_bar());
 
+    window.connect_close_request(glib::clone!(
+        #[weak]
+        view,
+        #[upgrade_or]
+        glib::Propagation::Proceed,
+        move |window| view.ask_before_closing(window.upcast_ref()).into()
+    ));
+
     view.add_actions_to(&window);
     view.update_header();
     window.upcast()

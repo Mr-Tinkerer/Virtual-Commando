@@ -9,15 +9,16 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
-use gettextrs::gettext;
+use gettextrs::{gettext, ngettext};
 use gtk::{CompositeTemplate, gio, glib};
+use virtual_commando_core::{ErrorKind, VcError};
 
 use crate::first_run::VcFirstRun;
-use crate::library::{ConnectionState, Library, LibraryTree, Node, VcVm, items, watch};
+use crate::library::{ConnectionState, Library, LibraryTree, Node, VcJob, VcVm, items, watch};
 use crate::preferences::VcPreferences;
 use crate::sidebar::VcSidebar;
 use crate::tab::VcTab;
-use crate::{config, settings, shortcuts};
+use crate::{config, errors, settings, shortcuts};
 
 mod imp {
     use super::*;
@@ -90,6 +91,12 @@ impl VcMainView {
         let imp = view.imp();
         let _ = imp.library.set(Rc::clone(&library));
         imp.sidebar.set_tree(LibraryTree::new(Rc::clone(&library)));
+        imp.sidebar.set_jobs(Rc::clone(library.jobs()));
+        library.jobs().connect_finished(glib::clone!(
+            #[weak]
+            view,
+            move |job, result| view.job_finished(job, result)
+        ));
         imp.sidebar.connect_open(glib::clone!(
             #[weak]
             view,
@@ -188,6 +195,72 @@ impl VcMainView {
     pub fn show_toast(&self, text: &str) {
         let toast = adw::Toast::builder().title(text).use_markup(false).build();
         self.imp().toasts.add_toast(toast);
+    }
+
+    /// Tells how a job ended, on the desktop if the user is in another app.
+    fn job_finished(&self, job: &VcJob, result: &Result<(), VcError>) {
+        let window = self.root().and_downcast::<gtk::Window>();
+        let is_active = window.as_ref().is_some_and(gtk::Window::is_active);
+        let text = match result {
+            Ok(()) => job.done_text().to_owned(),
+            // The user knows.
+            Err(error) if error.kind() == ErrorKind::Cancelled => return,
+            Err(error) => {
+                errors::show_with_heading(
+                    self,
+                    &gettext("“{job}” Failed").replace("{job}", job.title()),
+                    error,
+                );
+                error.summary().to_owned()
+            }
+        };
+        if result.is_ok() {
+            self.show_toast(&text);
+        }
+        if !is_active && let Some(app) = window.and_then(|window| window.application()) {
+            let notification = gio::Notification::new(&match result {
+                Ok(()) => gettext("Job Finished"),
+                Err(_) => gettext("“{job}” Failed").replace("{job}", job.title()),
+            });
+            notification.set_body(Some(&text));
+            // Clicking it brings the window to the front.
+            app.send_notification(None, &notification);
+        }
+    }
+
+    /// Asks before closing the window while jobs run, because they would stop
+    /// halfway. Returns whether it asked.
+    pub fn ask_before_closing(&self, window: &gtk::Window) -> bool {
+        let jobs = self.library().jobs().jobs().n_items();
+        if jobs == 0 || !settings::app().boolean("ask-close-with-jobs") {
+            return false;
+        }
+        let dialog = adw::AlertDialog::builder()
+            .heading(gettext("Quit While Jobs Are Running?"))
+            .body(
+                ngettext(
+                    "{n} job is still running, and would stop halfway.",
+                    "{n} jobs are still running, and would stop halfway.",
+                    jobs,
+                )
+                .replace("{n}", &jobs.to_string()),
+            )
+            .close_response("stay")
+            .default_response("stay")
+            .build();
+        dialog.add_response("stay", &gettext("_Keep Running"));
+        dialog.add_response("quit", &gettext("_Quit Anyway"));
+        dialog.set_response_appearance("quit", adw::ResponseAppearance::Destructive);
+        dialog.connect_response(
+            Some("quit"),
+            glib::clone!(
+                #[weak]
+                window,
+                move |_, _| window.destroy()
+            ),
+        );
+        dialog.present(Some(self));
+        true
     }
 
     /// A system title bar has its own.

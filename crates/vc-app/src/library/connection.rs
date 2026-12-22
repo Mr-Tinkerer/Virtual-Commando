@@ -184,6 +184,12 @@ impl VcConnection {
             .unwrap_or_default()
     }
 
+    /// The open connection, for calls to the host. `None` before the first
+    /// success.
+    pub fn provider(&self) -> Option<Arc<dyn Connection>> {
+        self.imp().connection.borrow().clone()
+    }
+
     /// `None` before the first success.
     pub fn provider_id(&self) -> Option<ProviderId> {
         let connection = self.imp().connection.borrow();

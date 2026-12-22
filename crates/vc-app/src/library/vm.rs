@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Virtual Commando contributors
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::OnceLock;
 
 use gtk::subclass::prelude::*;
@@ -19,6 +19,9 @@ mod imp {
         pub(super) summary: RefCell<Option<VmSummary>>,
         /// Weak, because the connection owns its VMs.
         pub(super) connection: glib::WeakRef<VcConnection>,
+        /// What the app is doing with it, newest last.
+        pub(super) busy: RefCell<Vec<(u32, String)>>,
+        pub(super) next_busy: Cell<u32>,
     }
 
     #[glib::object_subclass]
@@ -90,6 +93,31 @@ impl VcVm {
         self.with(|vm| vm.os.as_deref().map_or_else(os::unknown, os::name))
     }
 
+    /// What the app is doing with it, such as "Starting…". Nothing else can be
+    /// done with it meanwhile.
+    pub fn busy(&self) -> Option<String> {
+        let busy = self.imp().busy.borrow();
+        busy.last().map(|(_, text)| text.clone())
+    }
+
+    /// Shows a spinner on it until the result is dropped.
+    pub fn mark_busy(&self, text: String) -> BusyGuard {
+        let imp = self.imp();
+        let id = imp.next_busy.get();
+        imp.next_busy.set(id + 1);
+        imp.busy.borrow_mut().push((id, text));
+        self.emit_by_name::<()>("changed", &[]);
+        BusyGuard {
+            vm: self.downgrade(),
+            id,
+        }
+    }
+
+    /// Its state, or what the app is doing with it.
+    pub fn status_text(&self) -> String {
+        self.busy().unwrap_or_else(|| self.status().text())
+    }
+
     /// Such as "4 vCPUs · 8 GiB · Debian 13".
     pub fn hardware_line(&self) -> String {
         let (vcpus, memory) = self.with(|vm| (vm.vcpus, vm.memory));
@@ -102,5 +130,21 @@ impl VcVm {
         .flatten()
         .collect::<Vec<_>>()
         .join(" · ")
+    }
+}
+
+/// Keeps a VM busy, see `VcVm::mark_busy`.
+#[must_use]
+pub struct BusyGuard {
+    vm: glib::WeakRef<VcVm>,
+    id: u32,
+}
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        if let Some(vm) = self.vm.upgrade() {
+            vm.imp().busy.borrow_mut().retain(|(id, _)| *id != self.id);
+            vm.emit_by_name::<()>("changed", &[]);
+        }
     }
 }

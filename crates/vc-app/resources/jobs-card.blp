@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+using Gtk 4.0;
+using Adw 1;
+
+template $VcJobsCard: Adw.Bin {
+  visible: false;
+
+  child: MenuButton button {
+    direction: right;
+    tooltip-text: _("Show All Jobs");
+    margin-start: 8;
+    margin-end: 8;
+    margin-top: 8;
+    margin-bottom: 8;
+
+    styles [
+      "jobs-card",
+    ]
+
+    child: Box {
+      orientation: vertical;
+      spacing: 6;
+
+      Box {
+        spacing: 8;
+
+        Adw.Spinner {}
+
+        Label title {
+          xalign: 0;
+          hexpand: true;
+          ellipsize: end;
+
+          styles [
+            "heading",
+          ]
+        }
+
+        Label percent {
+          styles [
+            "dimmed",
+            "numeric",
+          ]
+        }
+      }
+
+      ProgressBar bar {}
+
+      Label status {
+        xalign: 0;
+        ellipsize: end;
+
+        styles [
+          "caption",
+          "dimmed",
+        ]
+      }
+    };
+
+    popover: Popover {
+      child: Box {
+        orientation: vertical;
+        spacing: 6;
+
+        Label {
+          label: _("Jobs");
+          xalign: 0;
+          margin-start: 6;
+          margin-top: 6;
+
+          styles [
+            "heading",
+          ]
+        }
+
+        ScrolledWindow {
+          hscrollbar-policy: never;
+          propagate-natural-height: true;
+          max-content-height: 480;
+
+          child: ListBox list {
+            selection-mode: none;
+            width-request: 340;
+
+            styles [
+              "jobs-list",
+            ]
+
+            accessibility {
+              label: _("Jobs");
+            }
+          };
+        }
+      };
+    };
+  };
+}

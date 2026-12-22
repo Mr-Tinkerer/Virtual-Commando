@@ -13,8 +13,9 @@ use std::time::{Duration, Instant};
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gio, glib};
+use virtual_commando_core::job::{self, JobSpec, JobStep};
 use virtual_commando_core::test_support::{FakeConnection, FakeProvider};
-use virtual_commando_core::{Capabilities, ProviderRegistry, Uri, VmId, VmState};
+use virtual_commando_core::{Capabilities, ProviderRegistry, Uri, VcError, VmId, VmState};
 
 use crate::library::{ConnectionState, Library, Node, VcConnection, items};
 use crate::main_view::VcMainView;
@@ -112,6 +113,7 @@ thread_local! {
 }
 
 struct App {
+    library: Rc<Library>,
     host: Arc<FakeConnection>,
     connection: VcConnection,
     view: VcMainView,
@@ -127,10 +129,11 @@ impl App {
         registry.register(Arc::new(provider));
         let library = Rc::new(Library::new(registry));
         let connection = library.add(Uri::parse(URI).unwrap());
-        let view = VcMainView::new(library);
+        let view = VcMainView::new(Rc::clone(&library));
         let window = APPLICATION.with(|app| window::new(app, &view));
         window.present();
         Self {
+            library,
             host,
             connection,
             view,
@@ -504,6 +507,51 @@ fn a_tab_stops_loading_when_it_shows_something_else() {
     app.view.open(Node::Networks(app.connection.clone()), false);
     assert_eq!(app.view.imp().tab_view.selected_page(), Some(page.clone()));
     assert!(!page.is_loading());
+}
+
+#[gtk::test]
+fn jobs_show_in_the_sidebar() {
+    set_up();
+    let app = App::new(FakeProvider::full_capabilities());
+    app.start();
+    let card = app.view.imp().sidebar.imp().jobs.get();
+    assert!(!card.is_mapped());
+    let (handle, context) = job::channel(JobSpec {
+        title: "Copying web".into(),
+        done: "web was copied".into(),
+        can_cancel: true,
+    });
+    let step = |title: &str| JobStep {
+        title: title.into(),
+        detail: String::new(),
+    };
+    context.plan(vec![step("First disk"), step("Second disk")]);
+    context.step(1);
+    app.library.jobs().add(handle, None);
+    wait_until(|| has_text(&card, "Step 2 of 2"));
+    assert!(has_text(&card, "Copying web"));
+    assert!(has_text(&card, "50%"));
+    card.imp().button.popup();
+    wait_until(|| has_text(&card, "Second disk"));
+
+    context.finish(Ok(()));
+    wait_until(|| has_text(&app.view, "web was copied"));
+    assert!(!card.is_mapped());
+
+    let (handle, context) = job::channel(JobSpec {
+        title: "Copying mail".into(),
+        done: String::new(),
+        can_cancel: true,
+    });
+    app.library.jobs().add(handle, None);
+    // It asks, and stays open.
+    app.window.close();
+    wait_until(|| has_text(&app.view.root().unwrap(), "Quit While Jobs Are Running?"));
+    let window = app.window.downcast_ref::<adw::ApplicationWindow>();
+    let dialog = window.unwrap().visible_dialog();
+    dialog.expect("the question").force_close();
+    context.finish(Err(VcError::vm_not_found()));
+    wait_until(|| has_text(&app.view.root().unwrap(), "“Copying mail” Failed"));
 }
 
 #[gtk::test]

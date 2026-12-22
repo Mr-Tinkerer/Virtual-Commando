@@ -5,6 +5,8 @@
 
 mod action_tile;
 mod host_card;
+mod job_row;
+mod jobs_card;
 mod meter;
 mod os_tile;
 mod vm_card;
@@ -13,6 +15,8 @@ use gtk::{gdk, glib, prelude::*};
 
 pub use action_tile::VcActionTile;
 pub use host_card::VcHostCard;
+pub use job_row::VcJobRow;
+pub use jobs_card::VcJobsCard;
 pub use meter::VcMeter;
 pub use os_tile::VcOsTile;
 pub use vm_card::VcVmCard;

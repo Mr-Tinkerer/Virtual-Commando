@@ -119,3 +119,15 @@
 .notes {
   padding: 12px;
 }
+
+.jobs-card > button {
+  padding: 10px 12px;
+  font-weight: normal;
+}
+.jobs-list {
+  background: none;
+}
+.jobs-list > row {
+  padding: 0;
+  border-radius: 9px;
+}

@@ -7,6 +7,7 @@
 
 mod activity;
 mod connection;
+mod job;
 mod search;
 mod status;
 #[cfg(test)]
@@ -21,6 +22,7 @@ use virtual_commando_core::{ProviderRegistry, Uri};
 
 pub use activity::{ActivityLog, VcActivity};
 pub use connection::{ConnectionState, VcConnection};
+pub use job::{JobStore, StepState, VcJob};
 pub use search::Query;
 pub use status::Status;
 pub use tree::{LibraryTree, Node, VcTreeItem, sort_key, sort_vms};
@@ -31,6 +33,7 @@ pub struct Library {
     registry: Rc<ProviderRegistry>,
     connections: gio::ListStore,
     activity: Rc<ActivityLog>,
+    jobs: Rc<JobStore>,
 }
 
 impl Library {
@@ -39,6 +42,7 @@ impl Library {
             registry: Rc::new(registry),
             connections: gio::ListStore::new::<VcConnection>(),
             activity: Rc::default(),
+            jobs: Rc::default(),
         }
     }
 
@@ -49,6 +53,10 @@ impl Library {
 
     pub fn activity(&self) -> &ActivityLog {
         &self.activity
+    }
+
+    pub fn jobs(&self) -> &Rc<JobStore> {
+        &self.jobs
     }
 
     pub fn connection(&self, uri: &str) -> Option<VcConnection> {
