@@ -29,3 +29,25 @@ pub use snapshot::{SnapshotDef, SnapshotDisk, SnapshotLocation};
 pub use storage::{PoolDef, PoolType, VolumeDef, VolumeType};
 pub use tree::{Document, Element, XmlError};
 pub use value::Value;
+
+/// Everything in libvirt's XML that has typed accessors.
+pub const COVERAGE: &[Coverage] = &[
+    DomainDef::COVERAGE,
+    Disk::COVERAGE,
+    Controller::COVERAGE,
+    Interface::COVERAGE,
+    Video::COVERAGE,
+    Graphics::COVERAGE,
+    HostDevice::COVERAGE,
+    Tpm::COVERAGE,
+    Rng::COVERAGE,
+    Channel::COVERAGE,
+    Filesystem::COVERAGE,
+    NetworkDef::COVERAGE,
+    NetworkAddress::COVERAGE,
+    DhcpHost::COVERAGE,
+    PoolDef::COVERAGE,
+    VolumeDef::COVERAGE,
+    SnapshotDef::COVERAGE,
+    SnapshotDisk::COVERAGE,
+];

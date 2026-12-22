@@ -17,5 +17,9 @@ quick-xml.workspace = true
 [dev-dependencies]
 proptest.workspace = true
 
+[[example]]
+name = "coverage"
+test = true
+
 [lints]
 workspace = true
