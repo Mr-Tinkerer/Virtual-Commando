@@ -22,3 +22,9 @@ path = "planning/mockups/src/logos/*.svg"
 precedence = "override"
 SPDX-FileCopyrightText = "Simple Icons contributors"
 SPDX-License-Identifier = "CC0-1.0"
+
+# Written by virt-install and libvirt for test VMs, to check the XML model.
+[[annotations]]
+path = "crates/vc-xml/tests/golden/**"
+SPDX-FileCopyrightText = "2026 Virtual Commando contributors"
+SPDX-License-Identifier = "GPL-3.0-or-later"

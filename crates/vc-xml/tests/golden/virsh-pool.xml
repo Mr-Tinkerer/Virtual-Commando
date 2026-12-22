@@ -1,0 +1,17 @@
+<pool type='dir'>
+  <name>images</name>
+  <uuid>7758fb57-46a7-4a44-82ab-88c23a90c3c9</uuid>
+  <capacity unit='bytes'>270553174016</capacity>
+  <allocation unit='bytes'>12371632128</allocation>
+  <available unit='bytes'>258181541888</available>
+  <source>
+  </source>
+  <target>
+    <path>/var/lib/libvirt/images</path>
+    <permissions>
+      <mode>0711</mode>
+      <owner>0</owner>
+      <group>0</group>
+    </permissions>
+  </target>
+</pool>

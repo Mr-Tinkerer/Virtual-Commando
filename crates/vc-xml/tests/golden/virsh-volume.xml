@@ -1,0 +1,25 @@
+<volume type='file'>
+  <name>linux.qcow2</name>
+  <key>/var/lib/libvirt/images/linux.qcow2</key>
+  <capacity unit='bytes'>2147483648</capacity>
+  <allocation unit='bytes'>6578176</allocation>
+  <physical unit='bytes'>6750350</physical>
+  <target>
+    <path>/var/lib/libvirt/images/linux.qcow2</path>
+    <format type='qcow2'/>
+    <permissions>
+      <mode>0644</mode>
+      <owner>0</owner>
+      <group>0</group>
+    </permissions>
+    <timestamps>
+      <atime>1797902054.247657889</atime>
+      <mtime>1797902040.699657084</mtime>
+      <ctime>1797902040.699657084</ctime>
+      <btime>0</btime>
+    </timestamps>
+    <compat>1.1</compat>
+    <clusterSize unit='B'>65536</clusterSize>
+    <features/>
+  </target>
+</volume>
