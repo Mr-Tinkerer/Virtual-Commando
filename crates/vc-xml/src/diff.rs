@@ -1,0 +1,746 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+//! Finds what is different between two definitions of the same VM.
+
+use std::collections::{BTreeSet, HashMap};
+
+use crate::device::DEVICE_ORDER;
+use crate::domain::{DOMAIN_ORDER, DeviceRef, DomainDef};
+use crate::tree::Element;
+use crate::value::read_size;
+
+/// The part of a definition that a change is in.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Item {
+    /// A part that is not a device, such as `memory` or `os`. An attribute of
+    /// the definition itself starts with `@`.
+    Setting(String),
+    /// The part of `<metadata>` with this namespace.
+    Metadata(String),
+    /// Without `old`, it was added. Without `new`, it was removed.
+    Device {
+        old: Option<DeviceRef>,
+        new: Option<DeviceRef>,
+    },
+}
+
+/// One value that is different. `None` means that it is not there. An element
+/// that is only there or not, such as `<readonly/>`, has the value "".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ValueChange {
+    /// Relative to the item, as in `Element::get`. Where there are more
+    /// elements of the same name, the path says which: `feature[acpi]@policy`.
+    pub path: String,
+    pub old: Option<String>,
+    pub new: Option<String>,
+}
+
+/// Everything that is different about one item. Sizes are always in KiB.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    pub item: Item,
+    pub values: Vec<ValueChange>,
+}
+
+impl Change {
+    /// The device tag, such as `disk`, when this is about a device.
+    pub fn device_tag(&self) -> Option<&str> {
+        match &self.item {
+            Item::Device { old, new } => old.as_ref().or(new.as_ref()).map(|d| d.tag.as_str()),
+            _ => None,
+        }
+    }
+
+    pub fn is_added_device(&self) -> bool {
+        matches!(self.item, Item::Device { old: None, .. })
+    }
+
+    pub fn is_removed_device(&self) -> bool {
+        matches!(self.item, Item::Device { new: None, .. })
+    }
+
+    /// Whether every changed path starts with one of `paths`.
+    pub fn only_touches(&self, paths: &[&str]) -> bool {
+        self.values
+            .iter()
+            .all(|value| paths.iter().any(|path| is_under(&value.path, path)))
+    }
+}
+
+/// Whether `path` is `parent` or something inside it.
+fn is_under(path: &str, parent: &str) -> bool {
+    path.strip_prefix(parent)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '@', '[']))
+}
+
+/// What changes from `old` to `new`. Comments, whitespace and the order of
+/// elements do not count.
+pub fn diff(old: &DomainDef, new: &DomainDef) -> Vec<Change> {
+    let mut changes = Vec::new();
+    let mut add = |item, values: Vec<ValueChange>| {
+        if !values.is_empty() {
+            changes.push(Change { item, values });
+        }
+    };
+    for name in setting_names(old, new) {
+        let values = compare(&setting_values(old, &name), &setting_values(new, &name));
+        add(Item::Setting(name), values);
+    }
+    let namespaces: BTreeSet<_> = [old, new]
+        .into_iter()
+        .flat_map(DomainDef::metadata_namespaces)
+        .collect();
+    for namespace in namespaces {
+        let values = |domain: &DomainDef| domain.metadata(namespace).map_or(vec![], flatten);
+        let values = compare(&values(old), &values(new));
+        add(Item::Metadata(namespace.into()), values);
+    }
+    for (old_device, new_device) in match_devices(old, new) {
+        let values = |domain: &DomainDef, device: &Option<DeviceRef>| {
+            let element = device.as_ref().and_then(|device| domain.device(device));
+            element.map_or(vec![], flatten)
+        };
+        let values = compare(&values(old, &old_device), &values(new, &new_device));
+        let item = Item::Device {
+            old: old_device,
+            new: new_device,
+        };
+        add(item, values);
+    }
+    changes
+}
+
+/// The settings of a running VM that will be different when it next starts.
+///
+/// `live` and `inactive` are what libvirt returns for them. What libvirt only
+/// fills in while the VM runs does not count.
+pub fn pending_changes(live: &DomainDef, inactive: &DomainDef) -> Vec<Change> {
+    let mut changes = diff(live, inactive);
+    changes.retain_mut(|change| {
+        match &change.item {
+            Item::Setting(name) => {
+                change
+                    .values
+                    .retain(|value| !is_runtime_setting(name, value));
+            }
+            Item::Metadata(_) => {}
+            Item::Device { old, new } => {
+                let device = |domain: &DomainDef, device: &Option<DeviceRef>| {
+                    device
+                        .as_ref()
+                        .and_then(|device| domain.device(device))
+                        .cloned()
+                };
+                let (live, inactive) = (device(live, old), device(inactive, new));
+                let either = live.as_ref().or(inactive.as_ref());
+                // libvirt adds the PCI ports that it needs.
+                if either.is_some_and(|device| {
+                    device.name() == "controller" && device.attribute("type") == Some("pci")
+                }) {
+                    return false;
+                }
+                if let (Some(live), Some(_)) = (&live, &inactive) {
+                    change.values.retain(|value| !is_runtime_value(live, value));
+                }
+            }
+        }
+        !change.values.is_empty()
+    });
+    changes
+}
+
+fn is_runtime_setting(name: &str, value: &ValueChange) -> bool {
+    match name {
+        // What the guest has at the moment. It changes right away.
+        "@id" | "currentMemory" => true,
+        "resource" | "seclabel" | "iothreadids" => value.new.is_none(),
+        _ => false,
+    }
+}
+
+fn is_runtime_value(live: &Element, value: &ValueChange) -> bool {
+    let path = value.path.as_str();
+    // Hot-plugging picks the address separately from the definition.
+    if is_under(path, "address") {
+        return true;
+    }
+    if path == "alias@name" {
+        let ours = |name: &Option<String>| name.as_ref().is_some_and(|n| n.starts_with("ua-"));
+        return !ours(&value.old) && !ours(&value.new);
+    }
+    let auto_port = live.attribute("autoport") == Some("yes") || value.new.as_deref() == Some("-1");
+    if live.name() == "graphics" && matches!(path, "@port" | "@tlsPort" | "@websocket") {
+        return auto_port;
+    }
+    // The rest is about values that only the running VM has.
+    if value.new.is_some() {
+        // libvirt leaves the format out for an empty drive.
+        return live.name() == "disk" && path == "driver@type" && live.find("source").is_none();
+    }
+    let paths: &[&str] = match live.name() {
+        "disk" => &["source@index", "backingStore", "mirror", "target@tray"],
+        "interface" => match live.attribute("type") {
+            Some("network") => &[
+                "source@portid",
+                "source@bridge",
+                "source@dev",
+                "source@mode",
+                "target@dev",
+                "virtualport",
+                "vlan",
+                "mtu",
+            ],
+            _ => &["target@dev", "mtu"],
+        },
+        "serial" | "parallel" | "console" | "channel" => {
+            &["@tty", "source@path", "source@mode", "target@state"]
+        }
+        "graphics" => &["@listen", "listen@address", "listen@socket"],
+        "tpm" => &["backend/profile"],
+        "hostdev" if live.attribute("type") == Some("usb") => &["source/address"],
+        "filesystem" => &["binary@path"],
+        _ => &[],
+    };
+    paths.iter().any(|runtime| is_under(path, runtime))
+}
+
+/// Two people changed the same thing. Has what the other one changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Conflict(pub Vec<Change>);
+
+/// Makes the changes from `base` to `edited` in `current`, which may have
+/// changed since `base` was read.
+pub fn merge(
+    base: &DomainDef,
+    edited: &DomainDef,
+    current: &DomainDef,
+) -> Result<DomainDef, Conflict> {
+    let theirs = diff(base, current);
+    if theirs.is_empty() {
+        return Ok(edited.clone());
+    }
+    let ours = diff(base, edited);
+    let added = |changes: &[Change], domain: &DomainDef| -> Vec<Option<String>> {
+        changes
+            .iter()
+            .filter_map(|change| match &change.item {
+                Item::Device {
+                    old: None,
+                    new: Some(device),
+                } => domain.device(device).map(device_key),
+                _ => None,
+            })
+            .collect()
+    };
+    let our_keys = added(&ours, edited);
+    let conflicts: Vec<_> = theirs
+        .iter()
+        .filter(|change| match &change.item {
+            Item::Device {
+                old: None,
+                new: Some(device),
+            } => {
+                let key = current.device(device).and_then(device_key);
+                key.is_some() && our_keys.contains(&key)
+            }
+            Item::Device { old, .. } => ours
+                .iter()
+                .any(|ours| matches!(&ours.item, Item::Device { old: other, .. } if other == old)),
+            item => ours.iter().any(|ours| ours.item == *item),
+        })
+        .cloned()
+        .collect();
+    if !conflicts.is_empty() {
+        return Err(Conflict(conflicts));
+    }
+
+    let mut result = current.clone();
+    let places: HashMap<DeviceRef, DeviceRef> = match_devices(base, current)
+        .into_iter()
+        .filter_map(|(base, current)| Some((base?, current?)))
+        .collect();
+    let mut removed = Vec::new();
+    let mut new_devices = Vec::new();
+    for change in &ours {
+        match &change.item {
+            Item::Setting(name) => copy_setting(edited, &mut result, name),
+            Item::Metadata(namespace) => {
+                result.set_metadata(namespace, edited.metadata(namespace).cloned());
+            }
+            Item::Device { old, new } => {
+                let place = old.as_ref().and_then(|old| places.get(old));
+                let new = new.as_ref().and_then(|new| edited.device(new)).cloned();
+                match (place, new) {
+                    (Some(place), Some(new)) => {
+                        if let Some(element) = result.device_mut(place) {
+                            *element = new;
+                        }
+                    }
+                    (Some(place), None) => removed.push(place.clone()),
+                    (None, Some(new)) => new_devices.push(new),
+                    (None, None) => {}
+                }
+            }
+        }
+    }
+    // From the end, so that the other places stay right.
+    removed.sort_by_key(|device| std::cmp::Reverse(device.index));
+    for device in &removed {
+        result.remove_device(device);
+    }
+    for device in new_devices {
+        result.add_device(device);
+    }
+    Ok(result)
+}
+
+fn copy_setting(from: &DomainDef, to: &mut DomainDef, name: &str) {
+    if let Some(attribute) = name.strip_prefix('@') {
+        let value = from.element().attribute(attribute).map(str::to_owned);
+        to.element_mut().set(name, value.as_deref());
+        return;
+    }
+    let new: Vec<_> = from.element().all(name).cloned().collect();
+    let root = to.element_mut();
+    if let ([new], 1) = (new.as_slice(), root.all(name).count()) {
+        root.replace(name, new.clone(), DOMAIN_ORDER);
+        return;
+    }
+    root.remove_all(|child| child.name() == name);
+    for element in new {
+        root.insert_in_order(element, DOMAIN_ORDER);
+    }
+}
+
+/// In the order of the definitions.
+fn setting_names(old: &DomainDef, new: &DomainDef) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for domain in [old, new] {
+        let root = domain.element();
+        let attributes = root.attributes().map(|(name, _)| format!("@{name}"));
+        let elements = root
+            .elements()
+            .map(|child| child.name().to_owned())
+            .filter(|name| name != "devices" && name != "metadata");
+        for name in attributes.chain(elements) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
+
+type Values = Vec<(String, String)>;
+
+fn setting_values(domain: &DomainDef, name: &str) -> Values {
+    let root = domain.element();
+    if let Some(attribute) = name.strip_prefix('@') {
+        return root
+            .attribute(attribute)
+            .map(|value| (String::new(), value.to_owned()))
+            .into_iter()
+            .collect();
+    }
+    let mut values = Values::new();
+    for (index, element) in root.all(name).enumerate() {
+        let mut path = String::new();
+        if index > 0 {
+            path = format!("[{}]", index + 1);
+        }
+        flatten_into(element, &path, &mut values);
+    }
+    values
+}
+
+fn compare(old: &Values, new: &Values) -> Vec<ValueChange> {
+    let find = |values: &Values, path: &str| {
+        let found = values.iter().find(|(other, _)| other == path);
+        found.map(|(_, value)| value.clone())
+    };
+    let removed_or_changed = old.iter().map(|(path, value)| ValueChange {
+        path: path.clone(),
+        old: Some(value.clone()),
+        new: find(new, path),
+    });
+    let added = new
+        .iter()
+        .filter(|(path, _)| find(old, path).is_none())
+        .map(|(path, value)| ValueChange {
+            path: path.clone(),
+            old: None,
+            new: Some(value.clone()),
+        });
+    removed_or_changed
+        .chain(added)
+        .filter(|value| value.old != value.new)
+        .collect()
+}
+
+/// Every attribute and text with its path.
+fn flatten(element: &Element) -> Values {
+    let mut values = Values::new();
+    flatten_into(element, "", &mut values);
+    values
+}
+
+fn flatten_into(element: &Element, path: &str, values: &mut Values) {
+    let before = values.len();
+    let size = matches!(element.name(), "memory" | "currentMemory" | "maxMemory")
+        .then(|| read_size(element, "KiB"))
+        .flatten();
+    for (name, value) in element.attributes() {
+        if size.is_none() || name != "unit" {
+            values.push((format!("{path}@{name}"), value.into()));
+        }
+    }
+    if let Some(size) = size {
+        values.push((path.into(), format!("{} KiB", size.div_ceil(1024))));
+    } else if !element.text().trim().is_empty() {
+        values.push((path.into(), element.text().into()));
+    }
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for child in element.elements() {
+        let mut step = child.name().to_owned();
+        let key = match child.name() {
+            "feature" | "timer" => child.attribute("name"),
+            "cell" => child.attribute("id"),
+            _ => None,
+        };
+        if let Some(key) = key {
+            step += &format!("[{key}]");
+        }
+        let count = counts.entry(step.clone()).or_insert(0);
+        *count += 1;
+        if *count > 1 {
+            step += &format!("[{count}]");
+        }
+        let separator = if path.is_empty() || path.ends_with('/') {
+            ""
+        } else {
+            "/"
+        };
+        flatten_into(child, &format!("{path}{separator}{step}"), values);
+    }
+    if values.len() == before {
+        values.push((path.into(), String::new()));
+    }
+}
+
+/// The same device in two definitions. One side is missing when it is only in
+/// the other.
+pub type Pair = (Option<DeviceRef>, Option<DeviceRef>);
+
+/// Finds out which device in `new` is which in `old`.
+pub fn match_devices(old: &DomainDef, new: &DomainDef) -> Vec<Pair> {
+    let mut tags: Vec<&str> = DEVICE_ORDER.to_vec();
+    for device in old.devices().chain(new.devices()) {
+        if !tags.contains(&device.name()) {
+            tags.push(device.name());
+        }
+    }
+    tags.into_iter()
+        .flat_map(|tag| match_tag(old, new, tag))
+        .collect()
+}
+
+fn match_tag(old: &DomainDef, new: &DomainDef, tag: &str) -> Vec<Pair> {
+    let list = |domain: &DomainDef| -> Vec<Element> {
+        let devices = domain.devices().filter(|device| device.name() == tag);
+        devices.cloned().collect()
+    };
+    let (old, new) = (list(old), list(new));
+    let mut matches: Vec<Option<usize>> = vec![None; old.len()];
+    let mut taken = vec![false; new.len()];
+    // From the surest sign to the weakest.
+    let signs: [fn(&Element) -> Option<String>; 3] = [device_key, second_key, |device| {
+        Some(format!("{:?}", flatten(device)))
+    }];
+    for sign in signs {
+        for (old, place) in old.iter().zip(&mut matches) {
+            let (None, Some(key)) = (&place, sign(old)) else {
+                continue;
+            };
+            let same = new
+                .iter()
+                .enumerate()
+                .find(|(index, new)| !taken[*index] && sign(new).as_ref() == Some(&key));
+            if let Some((index, _)) = same {
+                *place = Some(index);
+                taken[index] = true;
+            }
+        }
+    }
+    // Most VMs have one graphics card. A different one is a change to it.
+    let mut left_old = matches.iter_mut().filter(|place| place.is_none());
+    let mut left_new = (0..new.len()).filter(|index| !taken[*index]);
+    if let (Some(place), None, Some(index), None) = (
+        left_old.next(),
+        left_old.next(),
+        left_new.next(),
+        left_new.next(),
+    ) && !comes_in_numbers(tag)
+    {
+        *place = Some(index);
+        taken[index] = true;
+    }
+    let device = |index| DeviceRef::new(tag, index);
+    let mut pairs: Vec<Pair> = matches
+        .iter()
+        .enumerate()
+        .map(|(old, new)| (Some(device(old)), new.map(device)))
+        .collect();
+    pairs.extend(
+        (0..new.len())
+            .filter(|index| !taken[*index])
+            .map(|index| (None, Some(device(index)))),
+    );
+    pairs
+}
+
+/// Whether two different ones are two devices, and not a change to one.
+fn comes_in_numbers(tag: &str) -> bool {
+    matches!(
+        tag,
+        "disk"
+            | "controller"
+            | "interface"
+            | "filesystem"
+            | "channel"
+            | "hostdev"
+            | "redirdev"
+            | "input"
+            | "serial"
+            | "parallel"
+            | "shmem"
+            | "memory"
+    )
+}
+
+/// What identifies a device in its VM, if anything does.
+fn device_key(device: &Element) -> Option<String> {
+    let get = |path| device.get(path).map(str::to_owned);
+    match device.name() {
+        "disk" => get("target@dev"),
+        "interface" => get("mac@address").map(|mac| mac.to_ascii_lowercase()),
+        "filesystem" => get("target@dir"),
+        "channel" => get("target@name"),
+        "graphics" => get("@type"),
+        "controller" => Some(format!("{} {}", get("@type")?, get("@index")?)),
+        "serial" | "parallel" | "console" => get("target@port"),
+        "input" => Some(format!("{} {}", get("@type")?, get("@bus")?)),
+        "hostdev" => {
+            let source = device.find("source")?;
+            if let (Some(vendor), Some(product)) =
+                (source.get("vendor@id"), source.get("product@id"))
+            {
+                return Some(format!("{vendor} {product}"));
+            }
+            Some(source.find("address")?.to_string())
+        }
+        _ => None,
+    }
+}
+
+fn second_key(device: &Element) -> Option<String> {
+    match device.name() {
+        "disk" => {
+            let source = device.find("source")?;
+            let names = ["file", "dev", "volume", "name"];
+            names
+                .iter()
+                .find_map(|name| source.attribute(name))
+                .map(str::to_owned)
+        }
+        "hostdev" | "controller" | "filesystem" | "channel" => None,
+        _ => {
+            let address = flatten(device.find("address")?);
+            Some(format!("{address:?}"))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::device::{DiskBus, DiskSource, NicSource};
+    use crate::{AppData, Interface, NicModel};
+
+    const LIVE: &str = include_str!("../tests/golden/virsh-devices-live.xml");
+    const INACTIVE: &str = include_str!("../tests/golden/virsh-devices-inactive.xml");
+
+    fn inactive() -> DomainDef {
+        DomainDef::parse(INACTIVE).unwrap()
+    }
+
+    /// `item: path old → new` for every value.
+    fn describe(changes: &[Change]) -> Vec<String> {
+        changes
+            .iter()
+            .flat_map(|change| {
+                let item = match &change.item {
+                    Item::Setting(name) => name.clone(),
+                    Item::Metadata(_) => "metadata".into(),
+                    Item::Device { old, new } => {
+                        let device = old.as_ref().or(new.as_ref()).unwrap();
+                        format!("{} {}", device.tag, device.index)
+                    }
+                };
+                change.values.iter().map(move |value| {
+                    let text = |value: &Option<String>| value.clone().unwrap_or("-".into());
+                    let (old, new) = (text(&value.old), text(&value.new));
+                    format!("{item}: {} {old} → {new}", value.path)
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn values_are_compared_and_not_text() {
+        let old = "<domain type='kvm'><memory unit='GiB'>1</memory><!-- x -->\
+                   <features><acpi/></features><cpu><feature name='a' policy='require'/>\
+                   <feature name='b' policy='require'/></cpu></domain>";
+        let new = "<domain type=\"kvm\">\n <cpu><feature policy='require' name='b'/>\n</cpu>\
+                   <features><acpi/><apic/></features><memory>1048576</memory></domain>";
+        let [old, new] = [old, new].map(|xml| DomainDef::parse(xml).unwrap());
+        assert_eq!(
+            describe(&diff(&old, &new)),
+            [
+                "features: apic - → ",
+                "cpu: feature[a]@name a → -",
+                "cpu: feature[a]@policy require → -",
+            ]
+        );
+    }
+
+    #[test]
+    fn changes_are_grouped_by_device() {
+        let old = inactive();
+        let mut new = old.clone();
+        new.set_vcpus(2, 4);
+        new.interfaces_mut().next().unwrap().set_link_up(false);
+        let cdrom = DeviceRef::new("disk", 1);
+        new.set_disk_bus(&cdrom, DiskBus::Scsi);
+        new.remove_device(&DeviceRef::new("watchdog", 0));
+        let mut disks = new.disks_mut();
+        disks
+            .next()
+            .unwrap()
+            .set_source(Some(&DiskSource::File("/new.qcow2".into())));
+        drop(disks);
+        new.set_app_data(&AppData {
+            favourite: true,
+            ..AppData::default()
+        });
+        let changes = diff(&old, &new);
+        let text = describe(&changes);
+        for expected in [
+            "vcpu: @current 1 → 2",
+            "disk 0: source@file /var/lib/libvirt/images/data.qcow2 → /new.qcow2",
+            "disk 1: target@bus sata → scsi",
+            "interface 0: link@state - → down",
+            "metadata: vc:favourite - → ",
+            "watchdog 0: @model i6300esb → -",
+        ] {
+            assert!(
+                text.iter().any(|line| line == expected),
+                "{expected}: {text:#?}"
+            );
+        }
+        assert_eq!(changes.len(), 6, "{text:#?}");
+        assert!(changes.iter().any(Change::is_removed_device));
+    }
+
+    #[test]
+    fn a_new_mac_address_is_not_a_new_card() {
+        let old = inactive();
+        let mut new = old.clone();
+        let mut nics = new.interfaces_mut();
+        nics.next().unwrap().set_mac(Some("52:54:00:00:00:01"));
+        drop(nics);
+        let changes = diff(&old, &new);
+        assert_eq!(changes.len(), 1);
+        assert!(!changes[0].is_added_device() && !changes[0].is_removed_device());
+    }
+
+    #[test]
+    fn a_vm_that_just_started_has_nothing_pending() {
+        let pairs = [
+            (LIVE, INACTIVE),
+            (
+                include_str!("../tests/golden/virsh-linux-live.xml"),
+                include_str!("../tests/golden/virsh-linux-inactive.xml"),
+            ),
+            (
+                include_str!("../tests/golden/virsh-windows-live.xml"),
+                include_str!("../tests/golden/virsh-windows-inactive.xml"),
+            ),
+        ];
+        for (live, inactive) in pairs {
+            let [live, inactive] = [live, inactive].map(|xml| DomainDef::parse(xml).unwrap());
+            let mut changes = pending_changes(&live, &inactive);
+            // The provider asks libvirt for the processor in another way.
+            changes.retain(|change| change.item != Item::Setting("cpu".into()));
+            assert!(changes.is_empty(), "{:#?}", describe(&changes));
+        }
+    }
+
+    #[test]
+    fn real_changes_are_pending() {
+        let live = DomainDef::parse(LIVE).unwrap();
+        let mut inactive = inactive();
+        inactive.set_cpu(&crate::CpuModel::HostPassthrough);
+        let nic = Interface::new(&NicSource::Bridge("br0".into()), NicModel::Virtio);
+        inactive.add_device(nic.0);
+        inactive.set_title(Some("New"));
+        inactive.videos_mut().next().unwrap().set_heads(Some(4));
+        let changes = pending_changes(&live, &inactive);
+        let items: Vec<_> = changes
+            .iter()
+            .map(|change| match &change.item {
+                Item::Setting(name) => name.as_str(),
+                _ => change.device_tag().unwrap(),
+            })
+            .collect();
+        assert_eq!(items, ["cpu", "title", "interface", "video"]);
+    }
+
+    #[test]
+    fn edits_apply_on_top_of_other_changes() {
+        let base = inactive();
+        let mut edited = base.clone();
+        edited.set_vcpus(3, 4);
+        edited.remove_device(&DeviceRef::new("disk", 0));
+        edited.videos_mut().next().unwrap().set_heads(Some(2));
+        let mut current = base.clone();
+        assert_eq!(merge(&base, &edited, &current).unwrap(), edited);
+
+        current.set_title(Some("Theirs"));
+        let nic = Interface::new(&NicSource::Bridge("br0".into()), NicModel::Virtio);
+        current.add_device(nic.0);
+        let merged = merge(&base, &edited, &current).unwrap();
+        assert_eq!(merged.title(), Some("Theirs"));
+        assert_eq!(merged.interfaces().count(), 3);
+        assert_eq!((merged.vcpus(), merged.disks().count()), (3, 1));
+        assert_eq!(diff(&current, &merged).len(), 3);
+        assert_eq!(diff(&edited, &merged).len(), 2);
+    }
+
+    #[test]
+    fn changes_to_the_same_thing_conflict() {
+        let base = inactive();
+        let mut edited = base.clone();
+        edited.set_vcpus(3, 4);
+        let mut current = base.clone();
+        current.set_vcpus(2, 4);
+        let Conflict(changes) = merge(&base, &edited, &current).unwrap_err();
+        assert_eq!(describe(&changes), ["vcpu: @current 1 → 2"]);
+
+        let mut edited = base.clone();
+        edited.remove_device(&DeviceRef::new("disk", 0));
+        let mut current = base.clone();
+        current.disks_mut().next().unwrap().set_serial(Some("1"));
+        assert!(merge(&base, &edited, &current).is_err());
+    }
+}

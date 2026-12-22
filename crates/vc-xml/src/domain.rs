@@ -637,6 +637,18 @@ impl DomainDef {
             .position(|child| std::ptr::eq(child, ours))
     }
 
+    /// The namespaces in `<metadata>`.
+    pub(crate) fn metadata_namespaces(&self) -> Vec<&str> {
+        let root = self.element();
+        let Some(metadata) = root.find("metadata") else {
+            return Vec::new();
+        };
+        metadata
+            .elements()
+            .filter_map(|child| namespace_in(child, &[metadata, root]))
+            .collect()
+    }
+
     /// The `<metadata>` of `namespace` in the form that
     /// `virDomainSetMetadata` wants, which adds the prefix itself.
     pub fn plain_metadata(&self, namespace: &str) -> Option<String> {
