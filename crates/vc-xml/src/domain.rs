@@ -54,6 +54,8 @@ pub(crate) const DOMAIN_ORDER: &[&str] = &[
     "launchSecurity",
 ];
 
+const OS_ORDER: &[&str] = &["type", "firmware", "loader", "nvram"];
+
 const LIBOSINFO: &str = "http://libosinfo.org/xmlns/libvirt/domain/1.0";
 
 /// What starts the VM's operating system.
@@ -345,11 +347,12 @@ impl DomainDef {
     }
 
     /// Lets libvirt find the right firmware image. The VM gets new UEFI
-    /// settings when it next starts with `nvram` reset.
+    /// settings, because the old ones can have the wrong keys.
     pub fn set_firmware(&mut self, firmware: Firmware) {
         if self.firmware() == Some(firmware) {
             return;
         }
+        let new_nvram = self.nvram().and_then(next_file);
         let os = self.top_level("os");
         // libvirt stores the image it found here, and would keep using it.
         for name in ["firmware", "loader", "nvram"] {
@@ -368,9 +371,22 @@ impl DomainDef {
                 let choice = Element::new("firmware")
                     .with_child(feature("enrolled-keys"))
                     .with_child(feature("secure-boot"));
-                os.insert_in_order(choice, &["type", "firmware", "loader", "nvram"]);
+                os.insert_in_order(choice, OS_ORDER);
+                if let Some(path) = new_nvram {
+                    os.insert_in_order(Element::new("nvram").with("", &path), OS_ORDER);
+                }
             }
         }
+    }
+
+    /// Starts over with new UEFI settings, in a new file. The old file stays,
+    /// because only the host can delete it. Returns whether there is one.
+    pub fn reset_nvram(&mut self) -> bool {
+        let new = self.nvram().and_then(next_file);
+        if let Some(path) = &new {
+            self.set_nvram(Some(path));
+        }
+        new.is_some()
     }
 
     /// The devices it tries to start from, in order.
@@ -748,6 +764,21 @@ fn boot_class(device: &Element) -> Option<BootClass> {
     }
 }
 
+/// `web_VARS.fd` → `web_VARS-2.fd` → `web_VARS-3.fd`.
+fn next_file(path: &str) -> Option<String> {
+    let name = path.rfind('/')? + 1;
+    let (stem, extension) = match path[name..].rfind('.') {
+        Some(dot) if dot > 0 => path.split_at(name + dot),
+        _ => (path, ""),
+    };
+    let (base, number) = stem
+        .rsplit_once('-')
+        .and_then(|(base, number)| Some((base, number.parse::<u32>().ok()?)))
+        .filter(|(base, number)| base.len() > name && *number > 1)
+        .unwrap_or((stem, 1));
+    Some(format!("{base}-{}{extension}", number.checked_add(1)?))
+}
+
 fn bus_prefix(bus: &DiskBus) -> &'static str {
     match bus {
         DiskBus::Virtio | DiskBus::Other(_) => "vd",
@@ -805,6 +836,29 @@ mod tests {
     <graphics type='spice'><listen type='none'/></graphics>
   </devices>
 </domain>"#;
+
+    #[test]
+    fn new_uefi_settings_get_a_new_file() {
+        assert_eq!(next_file("/a/web_VARS.fd").unwrap(), "/a/web_VARS-2.fd");
+        assert_eq!(next_file("/a/web_VARS-2.fd").unwrap(), "/a/web_VARS-3.fd");
+        assert_eq!(next_file("/a.b/web-1").unwrap(), "/a.b/web-1-2");
+        assert_eq!(next_file("relative"), None);
+
+        let mut vm = domain(
+            "<os firmware='efi'><type>hvm</type><loader>/x.fd</loader>\
+             <nvram template='/t.fd'>/a/web_VARS.fd</nvram></os>",
+        );
+        assert!(vm.reset_nvram());
+        assert_eq!(vm.nvram(), Some("/a/web_VARS-2.fd"));
+        assert_eq!(vm.nvram_template(), Some("/t.fd"));
+        // The new firmware can need another template.
+        vm.set_firmware(Firmware::Uefi { secure_boot: true });
+        assert_eq!(vm.nvram(), Some("/a/web_VARS-3.fd"));
+        assert_eq!((vm.nvram_template(), vm.loader()), (None, None));
+        vm.set_firmware(Firmware::Bios);
+        assert_eq!(vm.nvram(), None);
+        assert!(!vm.reset_nvram());
+    }
 
     fn domain(inside: &str) -> DomainDef {
         DomainDef::parse(format!("<domain>\n  <name>a</name>\n{inside}</domain>")).unwrap()
@@ -961,7 +1015,10 @@ mod tests {
 
         domain.set_firmware(uefi);
         assert_eq!(domain.firmware(), Some(uefi));
-        assert_eq!((domain.loader(), domain.nvram()), (None, None));
+        assert_eq!(domain.loader(), None);
+        // The old file has keys that turn Secure Boot on.
+        assert_eq!(domain.nvram(), Some("/a_VARS-2.fd"));
+        assert_eq!(domain.nvram_template(), None);
         domain.set_firmware(Firmware::Bios);
         assert_eq!(
             domain.element().find("os").unwrap().to_string(),
