@@ -1,0 +1,121 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-FileCopyrightText: 2026 Virtual Commando contributors */
+
+/* Library tree. sidebar_row.rs draws the guide lines, and needs the indents
+ * to be 16px wide, and no gaps between the rows. */
+.library-tree {
+  padding: 0 6px 6px;
+}
+.library-tree > row {
+  margin: 0;
+  padding: 0 8px;
+  min-height: 34px;
+}
+.library-tree treeexpander {
+  border-spacing: 0;
+}
+.library-tree treeexpander > indent,
+.library-tree treeexpander > expander {
+  min-width: 16px;
+}
+.library-tree treeexpander > box {
+  margin-left: 6px;
+  padding: 5px 0;
+}
+.library-tree button {
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+}
+
+.status-dot {
+  min-width: 10px;
+  min-height: 10px;
+  border-radius: 99px;
+}
+.status-dot.running { background: var(--success-bg-color); }
+.status-dot.paused { background: var(--warning-bg-color); }
+.status-dot.suspended { background: var(--accent-bg-color); }
+.status-dot.crashed { background: var(--error-bg-color); }
+.status-dot.off {
+  min-width: 6px;
+  min-height: 6px;
+  border: 2px solid alpha(currentColor, 0.5);
+}
+
+.pill-label {
+  border-radius: 99px;
+  padding: 3px 10px;
+  font-size: smaller;
+  font-weight: bold;
+  background: alpha(currentColor, 0.1);
+}
+.pill-label.running { background: var(--success-bg-color); color: var(--success-fg-color); }
+.pill-label.paused { background: var(--warning-bg-color); color: var(--warning-fg-color); }
+.pill-label.suspended { background: var(--accent-bg-color); color: var(--accent-fg-color); }
+.pill-label.crashed { background: var(--error-bg-color); color: var(--error-fg-color); }
+
+/* The letter tile that stands for a VM. */
+.os-tile > .tile {
+  min-width: 24px;
+  min-height: 24px;
+  border-radius: 6px;
+  color: white;
+  font-weight: bold;
+}
+.os-tile.large > .tile {
+  min-width: 64px;
+  min-height: 64px;
+  border-radius: 14px;
+  font-size: 28px;
+  -gtk-icon-size: 36px;
+}
+.os-tile > .color-0 { background: #1c71d8; }
+.os-tile > .color-1 { background: #26856d; }
+.os-tile > .color-2 { background: #2b7a3d; }
+.os-tile > .color-3 { background: #9a6700; }
+.os-tile > .color-4 { background: #c64600; }
+.os-tile > .color-5 { background: #c01c28; }
+.os-tile > .color-6 { background: #813d9c; }
+.os-tile > .color-7 { background: #63574c; }
+
+.vm-card {
+  padding: 0;
+  font-weight: normal;
+}
+.vm-screen {
+  background: alpha(currentColor, 0.06);
+  border-radius: 12px 12px 0 0;
+}
+
+.vm-table {
+  background: var(--card-bg-color);
+}
+
+.group-line {
+  min-height: 1px;
+  background: var(--border-color);
+}
+
+.action-tile {
+  padding: 18px;
+  font-weight: normal;
+}
+.action-tile-icon {
+  padding: 10px;
+  border-radius: 10px;
+  color: var(--accent-color);
+  background: alpha(var(--accent-bg-color), 0.15);
+}
+
+.keycap {
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: smaller;
+  font-weight: bold;
+  background: alpha(currentColor, 0.1);
+}
+
+.notes {
+  padding: 12px;
+}

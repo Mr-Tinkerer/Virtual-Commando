@@ -361,8 +361,8 @@ Each provider connection keeps its own cache and sends generic `VmSummary` updat
 | `VcSnapshot` | name, description, created, is-current, has-memory, children | `gtk::TreeListModel` built on open |
 | `VcJob` | title, progress, state, can-cancel | app-wide store |
 
-- The sidebar is a `gtk::TreeListModel` over these stores, wrapped in `gtk::FilterListModel` (search) and `gtk::SortListModel`.
-- Widgets bind to properties (`bind_property`, `gtk::Expression`), so one `VcVm` update refreshes its sidebar row, home tile, tab title and details page together.
+- The sidebar is a `gtk::TreeListModel` over `LibraryTree`, which builds the rows from these stores, already sorted and searched. Folders exist only as text on their VMs, and a search has to keep the parents of what it finds, so GTK's `FilterListModel` and `SortListModel` don't fit. Rows keep their objects, so nothing flickers or loses its selection.
+- Widgets follow the `changed` signal of the view-model, so one `VcVm` update refreshes its sidebar row, home tile, tab title and details page together.
 - **Only the event consumer writes to view-models**, on the main thread. Actions never set state directly. The one exception is `busy`, a UI-only flag for spinners.
 - Stats history (for graphs) is a ring buffer per VM in the view-model, filled by the stats sampler's batches.
 
@@ -487,7 +487,7 @@ The provider returns a `SerialSource` (3.5): for libvirt, `vc-libvirt` opens `vi
 | **Event wrappers** | The `unsafe` code in `vc-libvirt::events` | Test-driver tests that start/stop/define domains and assert the right events arrive, run under Miri where possible and under AddressSanitizer in a nightly job (`build-aux/check-memory.sh`). |
 | **Things test:/// can't do** | Hot-plug, consoles, migration, real snapshots with memory, `virt-v2v` | A manual/nightly suite on a machine with KVM and `qemu:///session`, using a tiny Alpine image. `crates/vc-libvirt/tests/qemu.rs` has the scripted part, which defines its own small VM and is ignored by default. |
 | **Provider contract** | Every provider behaves the same through the traits | A shared conformance suite in `vc-core` (behind a `test-support` feature) that every provider crate runs: list, power, update stream, snapshots, capability honesty (anything reported as unsupported returns a clear error). libvirt runs it on `test:///`; a future Proxmox provider would run it against a mock HTTP server with recorded API responses. |
-| **UI** | View-models and actions | View-model tests with a `FakeProvider` (in `vc-core`'s `test-support`) that lets tests switch capabilities on and off to check hiding and greying-out. Widget smoke tests under a headless GTK backend (`GDK_BACKEND=broadway` or a virtual Wayland compositor) in CI. |
+| **UI** | View-models and actions | View-model tests with a `FakeProvider` (in `vc-core`'s `test-support`) that lets tests switch capabilities on and off to check hiding and greying-out. Widget tests on the same provider (`vc-app/src/ui_tests.rs`) run in CI on a virtual X display (`xvfb-run`). |
 | **Visual** | Screens match the mockups | Screenshot tests later, once screens settle. |
 | **Lint and safety** | | `clippy -D warnings`, `cargo deny` (licenses and advisories, see §10), `cargo audit`. |
 

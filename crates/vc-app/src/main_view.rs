@@ -1,0 +1,561 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+//! Everything inside the window: the sidebar, the tabs, and the header bar
+//! that follows the current tab.
+
+use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::Rc;
+
+use adw::prelude::*;
+use adw::subclass::prelude::*;
+use gettextrs::gettext;
+use gtk::{CompositeTemplate, gio, glib};
+
+use crate::first_run::VcFirstRun;
+use crate::library::{ConnectionState, Library, LibraryTree, Node, VcVm, items, watch};
+use crate::preferences::VcPreferences;
+use crate::sidebar::VcSidebar;
+use crate::tab::VcTab;
+use crate::{config, settings, shortcuts};
+
+mod imp {
+    use super::*;
+
+    #[derive(Default, CompositeTemplate)]
+    #[template(resource = "/io/github/Mr_Tinkerer/VirtualCommando/main-view.ui")]
+    pub struct VcMainView {
+        #[template_child]
+        pub toasts: TemplateChild<adw::ToastOverlay>,
+        #[template_child]
+        pub root: TemplateChild<gtk::Stack>,
+        #[template_child]
+        pub split_view: TemplateChild<adw::OverlaySplitView>,
+        #[template_child]
+        pub sidebar: TemplateChild<VcSidebar>,
+        #[template_child]
+        pub header: TemplateChild<adw::HeaderBar>,
+        #[template_child]
+        pub header_end: TemplateChild<adw::Bin>,
+        #[template_child]
+        pub settings_banner: TemplateChild<adw::Banner>,
+        #[template_child]
+        pub tab_view: TemplateChild<adw::TabView>,
+        #[template_child]
+        pub first_run: TemplateChild<VcFirstRun>,
+
+        pub library: OnceCell<Rc<Library>>,
+        pub actions: gio::SimpleActionGroup,
+        /// Tabs from last time whose VM or connection is not there yet.
+        pub waiting_tabs: RefCell<Vec<String>>,
+        /// All tabs from last time, for their order.
+        pub old_tabs: RefCell<Vec<String>>,
+        /// The tab to go to once it is there.
+        pub waiting_selection: RefCell<Option<String>>,
+        /// Until the tabs from last time are read, saving would lose them.
+        pub may_save_tabs: Cell<bool>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for VcMainView {
+        const NAME: &'static str = "VcMainView";
+        type Type = super::VcMainView;
+        type ParentType = adw::Bin;
+
+        fn class_init(klass: &mut Self::Class) {
+            VcFirstRun::ensure_type();
+            VcSidebar::ensure_type();
+            klass.bind_template();
+        }
+
+        fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
+            obj.init_template();
+        }
+    }
+
+    impl ObjectImpl for VcMainView {}
+    impl WidgetImpl for VcMainView {}
+    impl BinImpl for VcMainView {}
+}
+
+glib::wrapper! {
+    pub struct VcMainView(ObjectSubclass<imp::VcMainView>)
+        @extends adw::Bin, gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl VcMainView {
+    pub fn new(library: Rc<Library>) -> Self {
+        let view: Self = glib::Object::new();
+        let imp = view.imp();
+        let _ = imp.library.set(Rc::clone(&library));
+        imp.sidebar.set_tree(LibraryTree::new(Rc::clone(&library)));
+        imp.sidebar.connect_open(glib::clone!(
+            #[weak]
+            view,
+            move |item, own_tab| view.open(item.node().clone(), own_tab)
+        ));
+        imp.settings_banner
+            .set_revealed(settings::settings_will_be_lost());
+        view.set_up_tabs();
+        view.set_up_actions();
+        imp.first_run.connect_closure(
+            "continue",
+            false,
+            glib::closure_local!(
+                #[watch]
+                view,
+                move |_: VcFirstRun| view.leave_first_run()
+            ),
+        );
+        for connection in library.iter() {
+            for signal in ["changed", "vms-changed"] {
+                watch(&connection, signal, &view, Self::restore_tabs);
+            }
+        }
+        view.open(Node::Home, true);
+        view
+    }
+
+    fn library(&self) -> &Rc<Library> {
+        self.imp().library.get().expect("set by new()")
+    }
+
+    /// Opens the connections, after the first-run page if it is needed.
+    pub fn start(&self) {
+        let settings = settings::app();
+        if settings.boolean("reopen-tabs") {
+            let tabs = settings.strv("open-tabs");
+            let tabs: Vec<String> = tabs.iter().map(|tab| tab.as_str().into()).collect();
+            self.imp().old_tabs.replace(tabs.clone());
+            self.imp().waiting_tabs.replace(tabs);
+            let selected = settings.string("selected-tab");
+            if !selected.is_empty() {
+                self.imp().waiting_selection.replace(Some(selected.into()));
+            }
+        }
+        self.imp().may_save_tabs.set(true);
+        let uses_this_computer = self
+            .library()
+            .iter()
+            .any(|connection| connection.uri().starts_with("qemu:///"));
+        if !uses_this_computer {
+            self.connect();
+        } else if settings.boolean("first-run-done") {
+            self.connect();
+            glib::spawn_future_local(glib::clone!(
+                #[weak(rename_to = view)]
+                self,
+                async move {
+                    if !view.imp().first_run.check().await {
+                        view.imp().root.set_visible_child_name("first-run");
+                    }
+                }
+            ));
+        } else {
+            self.show_first_run();
+        }
+    }
+
+    fn show_first_run(&self) {
+        self.imp().root.set_visible_child_name("first-run");
+        glib::spawn_future_local(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            async move {
+                view.imp().first_run.check().await;
+            }
+        ));
+    }
+
+    fn leave_first_run(&self) {
+        if let Err(error) = settings::app().set_boolean("first-run-done", true) {
+            tracing::warn!("Could not save that the first run is done: {error}");
+        }
+        self.imp().root.set_visible_child_name("library");
+        self.connect();
+    }
+
+    fn connect(&self) {
+        if settings::app().boolean("auto-connect") {
+            for connection in self.library().iter() {
+                connection.open();
+            }
+        }
+        self.restore_tabs();
+    }
+
+    pub fn show_toast(&self, text: &str) {
+        let toast = adw::Toast::builder().title(text).use_markup(false).build();
+        self.imp().toasts.add_toast(toast);
+    }
+
+    /// A system title bar has its own.
+    pub fn set_window_buttons(&self, visible: bool) {
+        let imp = self.imp();
+        for header in [
+            imp.header.get(),
+            imp.sidebar.header(),
+            imp.first_run.header(),
+        ] {
+            header.set_show_start_title_buttons(visible);
+            header.set_show_end_title_buttons(visible);
+        }
+    }
+
+    // Tabs
+
+    fn set_up_tabs(&self) {
+        let imp = self.imp();
+        imp.tab_view.connect_selected_page_notify(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_| view.current_tab_changed()
+        ));
+        imp.tab_view.connect_close_page(|tab_view, page| {
+            // Home stays.
+            tab_view.close_page_finish(page, !page.is_pinned());
+            glib::Propagation::Stop
+        });
+        for signal in ["page-attached", "page-detached", "page-reordered"] {
+            watch(&*imp.tab_view, signal, self, Self::save_tabs);
+        }
+        imp.split_view.connect_collapsed_notify(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |split_view| {
+                split_view.set_show_sidebar(!split_view.is_collapsed());
+                view.update_header();
+            }
+        ));
+    }
+
+    fn tabs(&self) -> Vec<(adw::TabPage, VcTab)> {
+        items::<adw::TabPage>(&self.imp().tab_view.pages())
+            .into_iter()
+            .filter_map(|page| Some((page.clone(), page.child().downcast().ok()?)))
+            .collect()
+    }
+
+    fn current_tab(&self) -> Option<VcTab> {
+        self.imp()
+            .tab_view
+            .selected_page()
+            .and_then(|page| page.child().downcast().ok())
+    }
+
+    /// Goes to the tab of `node`. If there is none, `own_tab` decides between
+    /// a new tab and the one that is there for looking around.
+    pub fn open(&self, node: Node, own_tab: bool) {
+        let imp = self.imp();
+        if let Node::Connection(connection) = &node
+            && connection.state() == ConnectionState::Closed
+        {
+            connection.open();
+        }
+        let key = node.key();
+        let tabs = self.tabs();
+        let existing = tabs.iter().find(|(_, tab)| tab.key() == key);
+        let reusable = tabs.iter().find(|(_, tab)| !tab.is_kept());
+        let page = if let Some((page, _)) = existing {
+            page.clone()
+        } else if let Some((page, tab)) = reusable
+            && !own_tab
+        {
+            tab.show(self.library(), node);
+            self.save_tabs();
+            page.clone()
+        } else {
+            self.add_tab(node, None)
+        };
+        if own_tab && let Ok(tab) = page.child().downcast::<VcTab>() {
+            tab.keep();
+        }
+        // The user went somewhere, so do not pull them away later.
+        imp.waiting_selection.take();
+        imp.tab_view.set_selected_page(&page);
+        self.current_tab_changed();
+        if imp.split_view.is_collapsed() {
+            imp.split_view.set_show_sidebar(false);
+        }
+    }
+
+    /// Without a `position`, the tab goes to the end.
+    fn add_tab(&self, node: Node, position: Option<i32>) -> adw::TabPage {
+        let imp = self.imp();
+        let is_home = matches!(node, Node::Home);
+        let tab = VcTab::new(self.library(), node);
+        let page = if is_home {
+            imp.tab_view.append_pinned(&tab)
+        } else if let Some(position) = position {
+            imp.tab_view.insert(&tab, position)
+        } else {
+            imp.tab_view.append(&tab)
+        };
+        tab.decorate(&page);
+        let react = |signal: &str, react: fn(&Self, &VcTab)| {
+            tab.connect_closure(
+                signal,
+                false,
+                glib::closure_local!(
+                    #[watch(rename_to = view)]
+                    self,
+                    move |tab: VcTab| react(view, &tab)
+                ),
+            );
+        };
+        react("changed", |view, tab| {
+            tab.decorate(&view.imp().tab_view.page(tab));
+            if view.current_tab().as_ref() == Some(tab) {
+                view.update_header();
+            }
+        });
+        react("vm-removed", |view, tab| {
+            let text = gettext("{vm} no longer exists").replace("{vm}", &tab.title());
+            view.show_toast(&text);
+            let tab_view = &view.imp().tab_view;
+            tab_view.close_page(&tab_view.page(tab));
+        });
+        tab.connect_closure(
+            "open-vm",
+            false,
+            glib::closure_local!(
+                #[watch(rename_to = view)]
+                self,
+                move |_: VcTab, vm: VcVm| view.open(Node::Vm(vm), true)
+            ),
+        );
+        page
+    }
+
+    fn current_tab_changed(&self) {
+        self.update_header();
+        if let Some(tab) = self.current_tab() {
+            self.imp().sidebar.select(&tab.key());
+        }
+        self.save_tabs();
+    }
+
+    /// Also sets the title of the window.
+    pub fn update_header(&self) {
+        let imp = self.imp();
+        let Some(tab) = self.current_tab() else {
+            return;
+        };
+        let is_narrow = imp.split_view.is_collapsed();
+        imp.header
+            .set_title_widget(Some(&tab.title_widget(is_narrow)));
+        imp.header_end.set_child(tab.end_widget().as_ref());
+
+        let vm_page = tab.vm_page();
+        for name in ["console", "details", "snapshots"] {
+            let has_view = vm_page.as_ref().is_some_and(|page| page.has_view(name));
+            self.enable(&format!("show-{name}"), has_view);
+        }
+        self.enable("close-tab", !matches!(tab.node(), Node::Home));
+
+        // Tells the tabs apart in task bars and window switchers.
+        if let Some(window) = self.root().and_downcast::<gtk::Window>() {
+            window.set_title(Some(&match tab.node() {
+                Node::Home => "Virtual Commando".into(),
+                _ => format!("{} – Virtual Commando", tab.title()),
+            }));
+        }
+    }
+
+    // Tabs from last time
+
+    fn save_tabs(&self) {
+        if !self.imp().may_save_tabs.get() {
+            return;
+        }
+        let mut keys: Vec<String> = self
+            .tabs()
+            .iter()
+            .filter(|(page, _)| !page.is_pinned())
+            .map(|(_, tab)| tab.key())
+            .collect();
+        // Those of a connection that does not work today are not lost.
+        keys.extend(self.imp().waiting_tabs.borrow().iter().cloned());
+        let selected = self.imp().waiting_selection.borrow().clone();
+        let selected = selected.or_else(|| Some(self.current_tab()?.key()));
+        let settings = settings::app();
+        let saved = settings
+            .set_strv("open-tabs", keys)
+            .and_then(|()| settings.set_string("selected-tab", &selected.unwrap_or_default()));
+        if let Err(error) = saved {
+            tracing::warn!("Could not save the open tabs: {error}");
+        }
+    }
+
+    /// Opens the tabs from last time whose connection is ready.
+    fn restore_tabs(&self) {
+        let imp = self.imp();
+        let waiting = imp.waiting_tabs.take();
+        if waiting.is_empty() {
+            return;
+        }
+        let mut still_waiting = Vec::new();
+        let mut found = Vec::new();
+        for key in waiting {
+            match self.find(&key) {
+                Found::Yes(node) => found.push(node),
+                Found::NotYet => still_waiting.push(key),
+                Found::Never => {}
+            }
+        }
+        imp.waiting_tabs.replace(still_waiting);
+        for node in found {
+            let key = node.key();
+            if self.tabs().iter().any(|(_, tab)| tab.key() == key) {
+                continue;
+            }
+            let page = self.add_tab(node, Some(self.old_position(&key)));
+            if let Ok(tab) = page.child().downcast::<VcTab>() {
+                tab.keep();
+            }
+            if imp.waiting_selection.borrow().as_ref() == Some(&key) {
+                imp.waiting_selection.take();
+                imp.tab_view.set_selected_page(&page);
+            }
+        }
+        self.save_tabs();
+    }
+
+    /// Where a tab from last time goes among those that are there already.
+    fn old_position(&self, key: &str) -> i32 {
+        let old = self.imp().old_tabs.borrow();
+        let index = |key: &str| old.iter().position(|old| old == key);
+        let before = |tab: &VcTab| {
+            matches!(tab.node(), Node::Home)
+                || index(&tab.key()).is_some_and(|other| Some(other) < index(key))
+        };
+        let tabs = self.tabs();
+        let after = tabs.iter().rposition(|(_, tab)| before(tab));
+        after.map_or(0, |position| position as i32 + 1)
+    }
+
+    fn find(&self, key: &str) -> Found {
+        // See `Node::key`.
+        let uri = key.split(' ').nth(1).unwrap_or_default();
+        let Some(connection) = self.library().connection(uri) else {
+            return Found::Never;
+        };
+        let capabilities = connection.capabilities();
+        let vms = items(connection.vms()).into_iter().map(Node::Vm);
+        let networks = capabilities
+            .networks
+            .then(|| Node::Networks(connection.clone()));
+        let storage = capabilities
+            .storage_pools
+            .then(|| Node::Storage(connection.clone()));
+        let node = [Node::Connection(connection.clone())]
+            .into_iter()
+            .chain(networks)
+            .chain(storage)
+            .chain(vms)
+            .find(|node| node.key() == key);
+        match node {
+            Some(node) => Found::Yes(node),
+            None if connection.state() == ConnectionState::Connected => Found::Never,
+            None => Found::NotYet,
+        }
+    }
+
+    // Actions
+
+    fn set_up_actions(&self) {
+        let add = |name: &str, react: fn(&Self)| {
+            let action = gio::SimpleAction::new(name, None);
+            action.connect_activate(glib::clone!(
+                #[weak(rename_to = view)]
+                self,
+                move |_, _| react(&view)
+            ));
+            self.imp().actions.add_action(&action);
+        };
+        add("search", |view| {
+            view.imp().split_view.set_show_sidebar(true);
+            view.imp().sidebar.focus_search();
+        });
+        add("home", |view| view.open(Node::Home, true));
+        add("toggle-sidebar", |view| {
+            let split_view = &view.imp().split_view;
+            split_view.set_show_sidebar(!split_view.shows_sidebar());
+        });
+        add("previous-tab", |view| {
+            view.imp().tab_view.select_previous_page();
+        });
+        add("next-tab", |view| {
+            view.imp().tab_view.select_next_page();
+        });
+        add("close-tab", |view| {
+            let tab_view = &view.imp().tab_view;
+            if let Some(page) = tab_view.selected_page() {
+                tab_view.close_page(&page);
+            }
+        });
+        add("show-console", |view| view.show_vm_view("console"));
+        add("show-details", |view| view.show_vm_view("details"));
+        add("show-snapshots", |view| view.show_vm_view("snapshots"));
+        add("check-computer", Self::show_first_run);
+        add("preferences", |view| {
+            VcPreferences::default().present(Some(view));
+        });
+        add("shortcuts", |view| shortcuts::dialog().present(Some(view)));
+        add("about", |view| about().present(Some(view)));
+
+        let toast = gio::SimpleAction::new("toast", Some(glib::VariantTy::STRING));
+        toast.connect_activate(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_, text| {
+                if let Some(text) = text.and_then(glib::Variant::str) {
+                    view.show_toast(text);
+                }
+            }
+        ));
+        self.imp().actions.add_action(&toast);
+    }
+
+    pub fn add_actions_to(&self, window: &impl IsA<gio::ActionMap>) {
+        let actions = &self.imp().actions;
+        for name in actions.list_actions() {
+            if let Some(action) = actions.lookup_action(&name) {
+                window.add_action(&action);
+            }
+        }
+    }
+
+    fn enable(&self, name: &str, enabled: bool) {
+        let action = self.imp().actions.lookup_action(name);
+        if let Some(action) = action.and_downcast::<gio::SimpleAction>() {
+            action.set_enabled(enabled);
+        }
+    }
+
+    fn show_vm_view(&self, name: &str) {
+        if let Some(page) = self.current_tab().and_then(|tab| tab.vm_page()) {
+            page.show_view(name);
+        }
+    }
+}
+
+enum Found {
+    Yes(Node),
+    /// Its connection is not open yet.
+    NotYet,
+    Never,
+}
+
+fn about() -> adw::AboutDialog {
+    adw::AboutDialog::builder()
+        .application_name("Virtual Commando")
+        .application_icon(config::APP_ID)
+        .version(config::VERSION)
+        .developer_name("Mr-Tinkerer")
+        .license_type(gtk::License::Gpl30)
+        .website("https://github.com/Mr-Tinkerer/virtual-commando")
+        .issue_url("https://github.com/Mr-Tinkerer/virtual-commando/issues")
+        .build()
+}

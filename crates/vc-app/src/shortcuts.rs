@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+//! Every action with its keys, for both the app and the shortcuts dialog. A
+//! new action only needs a line here and its code.
+
+use adw::prelude::*;
+use gettextrs::gettext;
+
+use crate::application::VcApplication;
+
+struct Shortcut {
+    action: &'static str,
+    keys: &'static [&'static str],
+    title: fn() -> String,
+}
+
+/// Groups as shown in the dialog. Actions that do not exist yet have no line.
+fn groups() -> [(String, Vec<Shortcut>); 3] {
+    let shortcut = |action, keys, title| Shortcut {
+        action,
+        keys,
+        title,
+    };
+    [
+        (
+            gettext("Library"),
+            vec![
+                shortcut("win.search", &["<Control>f"], || gettext("Search")),
+                shortcut("win.home", &["<Alt>Home"], || gettext("Go to Home")),
+                shortcut("win.toggle-sidebar", &["F9"], || {
+                    gettext("Show or hide the sidebar")
+                }),
+            ],
+        ),
+        (
+            gettext("Tabs"),
+            vec![
+                shortcut("win.show-console", &["<Control>1"], || gettext("Console")),
+                shortcut("win.show-details", &["<Control>2"], || gettext("Details")),
+                shortcut("win.show-snapshots", &["<Control>3"], || {
+                    gettext("Snapshots")
+                }),
+                shortcut("win.previous-tab", &["<Control>Page_Up"], || {
+                    gettext("Previous tab")
+                }),
+                shortcut("win.next-tab", &["<Control>Page_Down"], || {
+                    gettext("Next tab")
+                }),
+                shortcut("win.close-tab", &["<Control>w"], || {
+                    gettext("Close the tab. The VM keeps running.")
+                }),
+            ],
+        ),
+        (
+            gettext("General"),
+            vec![
+                shortcut("win.preferences", &["<Control>comma"], || {
+                    gettext("Preferences")
+                }),
+                shortcut("win.shortcuts", &["<Control>question"], || {
+                    gettext("Keyboard shortcuts")
+                }),
+                shortcut("app.quit", &["<Control>q"], || gettext("Quit")),
+            ],
+        ),
+    ]
+}
+
+pub fn set_accelerators(app: &VcApplication) {
+    for shortcut in groups().iter().flat_map(|(_, shortcuts)| shortcuts) {
+        app.set_accels_for_action(shortcut.action, shortcut.keys);
+    }
+}
+
+#[cfg(test)]
+pub fn window_actions() -> Vec<&'static str> {
+    let groups = groups();
+    let shortcuts = groups.iter().flat_map(|(_, shortcuts)| shortcuts);
+    shortcuts
+        .filter_map(|shortcut| shortcut.action.strip_prefix("win."))
+        .collect()
+}
+
+/// How the keys are written on this keyboard, such as "Ctrl+N".
+pub fn label(accelerator: &str) -> String {
+    gtk::accelerator_parse(accelerator)
+        .map(|(key, modifiers)| gtk::accelerator_get_label(key, modifiers).into())
+        .unwrap_or_default()
+}
+
+pub fn dialog() -> adw::PreferencesDialog {
+    let page = adw::PreferencesPage::new();
+    for (title, shortcuts) in groups() {
+        let group = adw::PreferencesGroup::builder().title(title).build();
+        for shortcut in shortcuts {
+            let row = adw::ActionRow::builder()
+                .title((shortcut.title)())
+                .use_markup(false)
+                .build();
+            for keys in shortcut.keys {
+                let keys = gtk::Label::builder()
+                    .label(label(keys))
+                    .valign(gtk::Align::Center)
+                    .css_classes(["keycap"])
+                    .build();
+                row.add_suffix(&keys);
+            }
+            group.add(&row);
+        }
+        page.add(&group);
+    }
+    let dialog = adw::PreferencesDialog::builder()
+        .title(gettext("Keyboard Shortcuts"))
+        .search_enabled(true)
+        .content_width(520)
+        .build();
+    dialog.add(&page);
+    dialog
+}

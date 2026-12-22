@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+using Gtk 4.0;
+using Adw 1;
+
+template $VcVmDetails: Adw.Bin {
+  child: Adw.BreakpointBin {
+    width-request: 300;
+    height-request: 200;
+
+    child: ScrolledWindow {
+      hscrollbar-policy: never;
+
+      child: Adw.Clamp {
+        maximum-size: 1000;
+
+        child: Box columns {
+          spacing: 24;
+          homogeneous: true;
+          margin-start: 24;
+          margin-end: 24;
+          margin-top: 24;
+          margin-bottom: 24;
+
+          Box {
+            orientation: vertical;
+            spacing: 18;
+
+            Box {
+              spacing: 16;
+
+              $VcOsTile tile {
+                styles [
+                  "large",
+                ]
+              }
+
+              Adw.WrapBox pills {
+                valign: center;
+                hexpand: true;
+                child-spacing: 6;
+                line-spacing: 6;
+              }
+            }
+
+            Adw.PreferencesGroup {
+              Adw.ActionRow name_row {
+                title: _("Name");
+
+                styles [
+                  "property",
+                ]
+              }
+
+              Adw.ActionRow os_row {
+                title: _("Operating system");
+
+                styles [
+                  "property",
+                ]
+              }
+
+              Adw.ActionRow agent_row {
+                title: _("Guest agent");
+
+                styles [
+                  "property",
+                ]
+              }
+
+              Adw.ActionRow provider_row {
+                title: _("Managed by");
+
+                styles [
+                  "property",
+                ]
+              }
+            }
+
+            Adw.PreferencesGroup notes_group {
+              title: _("Notes");
+
+              Label notes {
+                xalign: 0;
+                wrap: true;
+                wrap-mode: word_char;
+                selectable: true;
+
+                styles [
+                  "card",
+                  "notes",
+                ]
+              }
+            }
+          }
+
+          Adw.PreferencesGroup hardware {
+            title: _("Hardware");
+            valign: start;
+          }
+        };
+      };
+    };
+
+    Adw.Breakpoint {
+      condition ("max-width: 700sp")
+
+      setters {
+        columns.orientation: vertical;
+        columns.homogeneous: false;
+      }
+    }
+  };
+}

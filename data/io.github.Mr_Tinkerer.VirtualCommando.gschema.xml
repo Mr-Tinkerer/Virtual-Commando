@@ -15,5 +15,66 @@
       <default>false</default>
       <summary>Whether the window is maximized</summary>
     </key>
+    <key name="connections" type="as">
+      <default>['qemu:///system', 'qemu:///session']</default>
+      <summary>Addresses of the saved connections, in the order of the sidebar</summary>
+    </key>
+    <key name="first-run-done" type="b">
+      <default>false</default>
+      <summary>Whether the user has seen the checks of this computer</summary>
+    </key>
+    <key name="style" type="s">
+      <choices>
+        <choice value="system"/>
+        <choice value="light"/>
+        <choice value="dark"/>
+      </choices>
+      <default>"system"</default>
+      <summary>Light or dark, or what the desktop uses</summary>
+    </key>
+    <key name="system-title-bar" type="b">
+      <default>false</default>
+      <summary>Whether the desktop draws the title bar</summary>
+    </key>
+    <key name="vm-view" type="s">
+      <choices>
+        <choice value="grid"/>
+        <choice value="list"/>
+      </choices>
+      <default>"grid"</default>
+      <summary>How Home and the connection pages show VMs</summary>
+    </key>
+    <key name="reopen-tabs" type="b">
+      <default>true</default>
+      <summary>Whether to open the tabs from last time</summary>
+    </key>
+    <key name="open-tabs" type="as">
+      <default>[]</default>
+      <summary>The open tabs, from left to right</summary>
+    </key>
+    <key name="selected-tab" type="s">
+      <default>""</default>
+      <summary>The tab that was in front</summary>
+    </key>
+    <key name="auto-connect" type="b">
+      <default>true</default>
+      <summary>Whether to open the saved connections at startup</summary>
+    </key>
+    <key name="ask-force-off" type="b">
+      <default>true</default>
+      <summary>Whether to ask before forcing a VM off</summary>
+    </key>
+    <key name="ask-revert-snapshot" type="b">
+      <default>true</default>
+      <summary>Whether to ask before reverting to a snapshot</summary>
+    </key>
+    <key name="ask-discard-saved-state" type="b">
+      <default>true</default>
+      <summary>Whether to ask before discarding a saved state</summary>
+    </key>
+    <key name="ask-close-with-jobs" type="b">
+      <default>true</default>
+      <summary>Whether to ask before closing the window while jobs run</summary>
+    </key>
   </schema>
 </schemalist>

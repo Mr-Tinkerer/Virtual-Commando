@@ -18,7 +18,7 @@ This document turns the **P1 (Phase 1)** rows of doc 02 into an ordered list of 
 | **M1** ✓ | Repository, build and CI | all (empty) | S | Empty window builds as RPM, .deb and Arch package |
 | **M2** ✓ | Core contract and libvirt provider (read side) | `vc-core`, `vc-libvirt` | L | Headless tests list VMs and receive events from `test:///` |
 | **M3** ✓ | XML model and apply engine | `vc-xml`, `vc-libvirt` | L | Edits round-trip and apply as hot-plug or pending change, headless |
-| **M4** | App shell and library | `vc-app` | L | Sidebar, Home, tabs, Details (read-only), first-run checks |
+| **M4** ✓ | App shell and library | `vc-app` | L | Sidebar, Home, tabs, Details (read-only), first-run checks |
 | **M5** | Lifecycle, power and jobs | `vc-core`, `vc-libvirt`, `vc-app` | M | Start/stop/suspend/delete/rename from the UI, Jobs card |
 | **M6** | SPICE console | `vc-console`, `vc-app` | XL | VMs run in a tab, fullscreen, input capture |
 | **M7** | Hardware editor and XML editor | `vc-xml`, `vc-libvirt`, `vc-app` | XL | Every P1 device editable, live vs. pending shown |
@@ -154,6 +154,17 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 **Exit:** every golden file round-trips byte for byte; an edit made through accessors and applied to `test:///` comes back unchanged through a fresh `GetXMLDesc`.
 
 ### M4 · App shell and library
+
+**Done 2026-12-22.** What later milestones need to know:
+
+- **New shortcuts** go into `groups()` in `shortcuts.rs`, and the action into `VcMainView::set_up_actions`. The shortcuts window follows.
+- **The Create and Import tiles** on empty pages are greyed out until the actions `win.new-vm` and `win.import` exist. The sidebar's "+" menu and the New VM button on the connection view come with the first thing that they can open (M9).
+- **A VM's tab opens on Details.** M6 changes that to Console in `VcVmPage::new`. Console, Snapshots, Networks and Storage show a note that they aren't ready.
+- **`ProviderUi`** (`providers/mod.rs`) describes the hardware and firmware of a VM. Editors and wizards get added to it.
+- **IP addresses** have no row on Details yet. M5 adds it with the addresses.
+- **Left for later:** OS logos (every VM has a letter tile, or a window for Windows), "Keep running in the background", the `tag:` filter, and passwords for remote hosts (all P2 or without a milestone). Connections can only be added in GSettings, under `connections`.
+- **The Ask Before switches** in Preferences are saved, but nothing asks yet. M5 and M9 use them.
+- **Checked on a real libvirt** with software emulation: define, start, pause, stop, undefine and a libvirt restart. **Not tested yet:** real KVM, the polkit password dialog of the fixes, Niri and KDE Plasma, and a screen reader.
 
 **Builds:** the main window from doc 03 §2 on top of M2. Mockups: 01, 01-dark, 01b, 01c, 01d, 03 (read-only parts), 11, 13 (General page).
 

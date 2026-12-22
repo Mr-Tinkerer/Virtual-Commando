@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+using Gtk 4.0;
+using Adw 1;
+
+template $VcPreferences: Adw.PreferencesDialog {
+  Adw.PreferencesPage {
+    title: _("General");
+    icon-name: "preferences-system-symbolic";
+
+    Adw.PreferencesGroup {
+      title: _("Appearance");
+
+      Adw.ActionRow {
+        title: _("Style");
+
+        [suffix]
+        Adw.ToggleGroup style {
+          valign: center;
+
+          Adw.Toggle {
+            name: "system";
+            label: _("System");
+          }
+
+          Adw.Toggle {
+            name: "light";
+            label: _("Light");
+          }
+
+          Adw.Toggle {
+            name: "dark";
+            label: _("Dark");
+          }
+        }
+      }
+
+      Adw.SwitchRow system_title_bar {
+        title: _("Use system title bar");
+        subtitle: _("For desktops and tiling window managers that draw their own window borders");
+      }
+    }
+
+    Adw.PreferencesGroup {
+      title: _("Startup");
+
+      Adw.SwitchRow reopen_tabs {
+        title: _("Reopen tabs from last time");
+      }
+
+      Adw.SwitchRow auto_connect {
+        title: _("Connect automatically");
+        subtitle: _("Otherwise, select a connection in the sidebar to open it");
+      }
+    }
+
+    Adw.PreferencesGroup {
+      title: _("Ask Before");
+      description: _("Deleting a VM or storage always asks.");
+
+      Adw.SwitchRow ask_force_off {
+        title: _("Forcing a VM off");
+      }
+
+      Adw.SwitchRow ask_revert {
+        title: _("Reverting to a snapshot");
+      }
+
+      Adw.SwitchRow ask_discard {
+        title: _("Discarding a saved state");
+      }
+
+      Adw.SwitchRow ask_close {
+        title: _("Closing the window while jobs are running");
+      }
+    }
+  }
+
+  Adw.PreferencesPage {
+    title: _("Console");
+    icon-name: "video-display-symbolic";
+
+    Adw.PreferencesGroup {
+      description: _("There is nothing to set yet. These settings arrive together with the console.");
+    }
+  }
+
+  Adw.PreferencesPage {
+    title: _("New VMs");
+    icon-name: "list-add-symbolic";
+
+    Adw.PreferencesGroup {
+      description: _("There is nothing to set yet. These settings arrive together with the New VM wizard.");
+    }
+  }
+
+  Adw.PreferencesPage {
+    title: _("Monitoring");
+    icon-name: "power-profile-performance-symbolic";
+
+    Adw.PreferencesGroup {
+      description: _("There is nothing to set yet. These settings arrive together with the performance graphs.");
+    }
+  }
+}

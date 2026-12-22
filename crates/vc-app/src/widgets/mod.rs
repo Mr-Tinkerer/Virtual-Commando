@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+//! Small building blocks used by several pages.
+
+mod action_tile;
+mod host_card;
+mod meter;
+mod os_tile;
+mod vm_card;
+
+use gtk::{gdk, glib, prelude::*};
+
+pub use action_tile::VcActionTile;
+pub use host_card::VcHostCard;
+pub use meter::VcMeter;
+pub use os_tile::VcOsTile;
+pub use vm_card::VcVmCard;
+
+use crate::library::Status;
+
+/// Colors a dot or pill.
+pub fn set_status_class(widget: &impl IsA<gtk::Widget>, status: Status) {
+    set_dot_class(widget, status.css_class());
+}
+
+/// `class` is one of `Status::CSS_CLASSES`.
+pub fn set_dot_class(widget: &impl IsA<gtk::Widget>, class: &str) {
+    for old in Status::CSS_CLASSES {
+        widget.remove_css_class(old);
+    }
+    widget.add_css_class(class);
+}
+
+/// The status dot for tabs, which only take icons.
+pub fn status_icon(status: Status) -> gdk::Texture {
+    const SIZE: usize = 32;
+    let (color, hollow) = match status {
+        Status::Running => ([0x2e, 0xc2, 0x7e], false),
+        Status::Paused | Status::Asleep | Status::ShuttingDown => ([0xe5, 0xa5, 0x0a], false),
+        Status::Suspended => ([0x35, 0x84, 0xe4], false),
+        Status::Crashed => ([0xe0, 0x1b, 0x24], false),
+        Status::Off | Status::Unknown => ([0x90, 0x90, 0x90], true),
+    };
+    let center = (SIZE as f64 - 1.0) / 2.0;
+    let radius = SIZE as f64 * 0.3;
+    let mut pixels = Vec::with_capacity(SIZE * SIZE * 4);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let distance = (x as f64 - center).hypot(y as f64 - center);
+            let mut alpha = (radius - distance + 0.5).clamp(0.0, 1.0);
+            if hollow {
+                alpha *= (distance - radius + 4.5).clamp(0.0, 1.0);
+            }
+            pixels.extend(color);
+            pixels.push((alpha * 255.0) as u8);
+        }
+    }
+    gdk::MemoryTexture::new(
+        SIZE as i32,
+        SIZE as i32,
+        gdk::MemoryFormat::R8g8b8a8,
+        &glib::Bytes::from_owned(pixels),
+        SIZE * 4,
+    )
+    .upcast()
+}

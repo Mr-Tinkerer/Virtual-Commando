@@ -1,0 +1,444 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+//! The real widgets on a fake provider. They need a display, such as the
+//! virtual one of `xvfb-run`, and the blueprint compiler.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::rc::Rc;
+use std::sync::{Arc, Once, OnceLock};
+use std::time::{Duration, Instant};
+
+use adw::prelude::*;
+use adw::subclass::prelude::*;
+use gtk::{gio, glib};
+use virtual_commando_core::test_support::{FakeConnection, FakeProvider};
+use virtual_commando_core::{Capabilities, ProviderRegistry, Uri, VmId, VmState};
+
+use crate::library::{ConnectionState, Library, Node, VcConnection, items};
+use crate::main_view::VcMainView;
+use crate::preferences::VcPreferences;
+use crate::providers::setup::{Check, CheckStatus, Fix};
+use crate::{config, settings, shortcuts};
+
+const URI: &str = "fake://host";
+
+/// The compiled settings schema and resources, made from the source files so
+/// that `cargo test` works without Meson.
+pub fn schema_dir() -> &'static Path {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let resources = source.join("resources");
+        let test_binary = std::env::current_exe().unwrap();
+        let dir = test_binary.with_extension("ui");
+        std::fs::create_dir_all(&dir).unwrap();
+
+        run(Command::new("glib-compile-schemas")
+            .arg("--strict")
+            .arg("--targetdir")
+            .arg(&dir)
+            .arg(source.join("../../data")));
+        let blueprints = files_in(&resources, "blp");
+        run(Command::new("blueprint-compiler")
+            .arg("batch-compile")
+            .arg(&dir)
+            .arg(&resources)
+            .args(blueprints));
+        run(Command::new("glib-compile-resources")
+            .arg("--sourcedir")
+            .arg(&dir)
+            .arg("--sourcedir")
+            .arg(&resources)
+            .arg("--target")
+            .arg(dir.join("test.gresource"))
+            .arg(resources.join("virtual-commando.gresource.xml")));
+        dir
+    })
+}
+
+fn run(command: &mut Command) {
+    let status = command.status();
+    let status = status.unwrap_or_else(|error| panic!("Could not run {command:?}: {error}"));
+    assert!(status.success(), "{command:?} failed");
+}
+
+fn files_in(dir: &Path, extension: &str) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(files_in(&path, extension));
+        } else if path.extension().is_some_and(|other| other == extension) {
+            files.push(path);
+        }
+    }
+    files
+}
+
+fn set_up() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        adw::init().unwrap();
+        let resources = gio::Resource::load(schema_dir().join("test.gresource")).unwrap();
+        gio::resources_register(&resources);
+        // The rest of what `adw::Application` does with them.
+        let display = gtk::gdk::Display::default().expect("a display");
+        gtk::IconTheme::for_display(&display)
+            .add_resource_path(&format!("{}/icons", config::RESOURCE_BASE_PATH));
+        // Such as a wrong property or a missing template child.
+        glib::log_set_always_fatal(glib::LogLevels::LEVEL_CRITICAL | glib::LogLevels::LEVEL_ERROR);
+    });
+    let settings = settings::app();
+    let schema = settings.settings_schema().expect("our schema");
+    for key in schema.list_keys() {
+        settings.reset(&key);
+    }
+}
+
+struct App {
+    host: Arc<FakeConnection>,
+    connection: VcConnection,
+    view: VcMainView,
+    window: adw::Window,
+}
+
+impl App {
+    /// With a connection that is not open yet.
+    fn new(capabilities: Capabilities) -> Self {
+        let provider = FakeProvider::new(capabilities);
+        let host = Arc::clone(provider.connection());
+        let mut registry = ProviderRegistry::new();
+        registry.register(Arc::new(provider));
+        let library = Rc::new(Library::new(registry));
+        let connection = library.add(Uri::parse(URI).unwrap());
+        let view = VcMainView::new(library);
+        let window = adw::Window::builder()
+            .default_width(1280)
+            .default_height(800)
+            .content(&view)
+            .build();
+        let actions = gio::SimpleActionGroup::new();
+        view.add_actions_to(&actions);
+        window.insert_action_group("win", Some(&actions));
+        window.present();
+        Self {
+            host,
+            connection,
+            view,
+            window,
+        }
+    }
+
+    fn start(&self) {
+        self.view.start();
+        wait_until(|| self.connection.state() == ConnectionState::Connected);
+        settle();
+    }
+
+    fn vm(&self, id: &VmId) -> Node {
+        Node::Vm(self.connection.vm(id).expect("the VM"))
+    }
+
+    fn run(&self, action: &str) {
+        gtk::prelude::WidgetExt::activate_action(&self.view, action, None).unwrap();
+        settle();
+    }
+
+    fn is_enabled(&self, action: &str) -> bool {
+        let action = self.view.imp().actions.lookup_action(action);
+        action.expect("the action").is_enabled()
+    }
+
+    /// The titles, with a star at the selected one.
+    fn tabs(&self) -> Vec<String> {
+        items::<adw::TabPage>(&self.view.imp().tab_view.pages())
+            .iter()
+            .map(|page| {
+                let star = if page.is_selected() { "*" } else { "" };
+                format!("{}{star}", page.title())
+            })
+            .collect()
+    }
+
+    fn row(&self) -> Option<String> {
+        self.view.imp().sidebar.selected_key()
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        self.window.destroy();
+    }
+}
+
+fn settle() {
+    while glib::MainContext::default().iteration(false) {}
+}
+
+fn wait_until(done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    // Wakes the loop when nothing else happens.
+    let timer = glib::timeout_add_local(Duration::from_millis(50), || glib::ControlFlow::Continue);
+    while !done() {
+        assert!(Instant::now() < deadline, "it did not happen in time");
+        glib::MainContext::default().iteration(true);
+    }
+    timer.remove();
+}
+
+/// The texts of all visible labels.
+fn texts(widget: &impl IsA<gtk::Widget>) -> Vec<String> {
+    let widget = widget.as_ref();
+    let mut found = Vec::new();
+    if let Some(label) = widget.downcast_ref::<gtk::Label>()
+        && label.is_mapped()
+    {
+        found.push(label.text().into());
+    }
+    let mut child = widget.first_child();
+    while let Some(widget) = child {
+        found.extend(texts(&widget));
+        child = widget.next_sibling();
+    }
+    found
+}
+
+fn has_text(widget: &impl IsA<gtk::Widget>, text: &str) -> bool {
+    texts(widget).iter().any(|found| found == text)
+}
+
+#[gtk::test]
+fn every_icon_exists() {
+    set_up();
+    let display = gtk::gdk::Display::default().unwrap();
+    let theme = gtk::IconTheme::for_display(&display);
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = files_in(source, "rs");
+    files.extend(files_in(source, "blp"));
+    let mut missing = Vec::new();
+    let mut found = 0;
+    for file in files {
+        let text = std::fs::read_to_string(&file).unwrap();
+        for icon in text
+            .split('"')
+            .filter(|text| text.len() > 9 && text.ends_with("-symbolic"))
+        {
+            found += 1;
+            if !theme.has_icon(icon) {
+                missing.push(format!("{icon} in {}", file.display()));
+            }
+        }
+    }
+    assert!(found > 20, "only found {found} icons");
+    assert!(missing.is_empty(), "{missing:#?}");
+}
+
+#[gtk::test]
+fn a_host_without_a_feature_does_not_show_it() {
+    set_up();
+    let app = App::new(FakeProvider::full_capabilities());
+    let id = app.host.add_vm("web", VmState::Running);
+    app.start();
+    for action in ["show-console", "show-details", "show-snapshots"] {
+        assert!(!app.is_enabled(action), "{action} on Home");
+    }
+    app.view.open(app.vm(&id), true);
+    settle();
+    for action in ["show-console", "show-details", "show-snapshots"] {
+        assert!(app.is_enabled(action), "{action}");
+    }
+    assert!(has_text(&app.view, "Snapshots"));
+
+    // For example, after an update of libvirt.
+    app.host.set_capabilities(Capabilities::default());
+    app.host.lose_connection();
+    settle();
+    assert_eq!(app.connection.state(), ConnectionState::Lost);
+    wait_until(|| app.connection.state() == ConnectionState::Connected);
+    settle();
+    assert!(app.is_enabled("show-details"));
+    assert!(!app.is_enabled("show-console"));
+    assert!(!app.is_enabled("show-snapshots"));
+    let texts = texts(&app.view);
+    for gone in ["Console", "Snapshots", "Networks", "Storage"] {
+        assert!(!texts.iter().any(|text| text == gone), "{gone}");
+    }
+}
+
+#[gtk::test]
+fn changes_on_the_host_reach_home() {
+    set_up();
+    let app = App::new(FakeProvider::full_capabilities());
+    app.start();
+    assert!(has_text(&app.view, "No Virtual Machines Yet"));
+
+    let id = app.host.add_vm("web", VmState::Off);
+    settle();
+    let home = app.view.imp().tab_view.nth_page(0).child();
+    assert!(has_text(&home, "web"));
+    assert!(has_text(&home, "Shut off"));
+    app.host.change_vm(&id, |vm| vm.state = VmState::Running);
+    settle();
+    assert!(has_text(&home, "Running"));
+    assert!(!has_text(&home, "Shut off"));
+
+    settings::app().set_string("vm-view", "list").unwrap();
+    wait_until(|| has_text(&home, "Operating System"));
+    assert!(has_text(&home, "Running"));
+}
+
+#[gtk::test]
+fn looking_around_reuses_one_tab() {
+    set_up();
+    let app = App::new(FakeProvider::full_capabilities());
+    let web = app.host.add_vm("web", VmState::Running);
+    let mail = app.host.add_vm("mail", VmState::Off);
+    app.start();
+    app.view.open(app.vm(&web), false);
+    app.view.open(app.vm(&mail), false);
+    settle();
+    assert_eq!(app.tabs(), ["Home", "mail*"]);
+
+    // Now it stays.
+    app.view.open(app.vm(&mail), true);
+    app.view.open(app.vm(&web), false);
+    settle();
+    assert_eq!(app.tabs(), ["Home", "mail", "web*"]);
+    assert_eq!(app.row(), Some(app.vm(&web).key()));
+
+    app.run("win.previous-tab");
+    assert_eq!(app.tabs(), ["Home", "mail*", "web"]);
+    assert_eq!(app.row(), Some(app.vm(&mail).key()));
+    app.run("win.close-tab");
+    app.run("win.home");
+    assert_eq!(app.tabs(), ["Home*", "web"]);
+    assert!(!app.is_enabled("close-tab"));
+}
+
+#[gtk::test]
+fn the_tab_of_a_removed_vm_closes() {
+    set_up();
+    let app = App::new(FakeProvider::full_capabilities());
+    let id = app.host.add_vm("web", VmState::Off);
+    app.start();
+    app.view.open(app.vm(&id), true);
+    app.host.remove_vm(&id);
+    settle();
+    assert_eq!(app.tabs(), ["Home*"]);
+    wait_until(|| has_text(&app.view, "web no longer exists"));
+}
+
+#[gtk::test]
+fn tabs_from_last_time_come_back() {
+    set_up();
+    let app = App::new(FakeProvider::full_capabilities());
+    let id = app.host.add_vm("web", VmState::Off);
+    let vm = format!("vm {URI} {id}");
+    let connection = format!("connection {URI}");
+    let old = [
+        &vm,
+        "vm fake://host gone",
+        &connection,
+        "connection fake://other",
+    ];
+    let settings = settings::app();
+    settings.set_strv("open-tabs", old).unwrap();
+    settings.set_string("selected-tab", &vm).unwrap();
+    app.start();
+    assert_eq!(app.tabs(), ["Home", "web*", "host"]);
+    assert_eq!(app.row(), Some(vm.clone()));
+    let saved = settings.strv("open-tabs");
+    assert_eq!(saved.iter().collect::<Vec<_>>(), [&vm, &connection]);
+}
+
+#[gtk::test]
+fn tabs_wait_for_a_host_that_is_not_there() {
+    set_up();
+    let settings = settings::app();
+    let old = [format!("vm {URI} some-vm")];
+    settings
+        .set_strv("open-tabs", old.each_ref().map(|tab| tab.as_str()))
+        .unwrap();
+    settings.set_boolean("auto-connect", false).unwrap();
+    let app = App::new(FakeProvider::full_capabilities());
+    app.view.start();
+    settle();
+    assert_eq!(app.tabs(), ["Home*"]);
+    let saved = settings.strv("open-tabs");
+    assert_eq!(saved.iter().collect::<Vec<_>>(), old.each_ref());
+}
+
+#[gtk::test]
+fn a_lost_connection_shows_a_banner() {
+    set_up();
+    let app = App::new(FakeProvider::full_capabilities());
+    app.host.add_vm("web", VmState::Running);
+    app.start();
+    app.host.lose_connection();
+    settle();
+    assert_eq!(app.connection.state(), ConnectionState::Lost);
+    wait_until(|| has_text(&app.view, "Reconnect"));
+    wait_until(|| app.connection.state() == ConnectionState::Connected);
+    wait_until(|| !has_text(&app.view, "Reconnect"));
+}
+
+#[gtk::test]
+fn failed_checks_offer_a_fix() {
+    set_up();
+    let app = App::new(FakeProvider::full_capabilities());
+    let view = app.view.imp();
+    view.root.set_visible_child_name("first-run");
+    let check = |status, fix| Check {
+        title: "libvirt service".into(),
+        detail: "Not running".into(),
+        status,
+        fix,
+    };
+    let fix = Fix {
+        id: "test",
+        command: vec!["start".into(), "a & b".into()],
+        afterwards: None,
+    };
+    let command = fix.command_line();
+    view.first_run.show_checks(&[
+        check(CheckStatus::Ok, None),
+        check(CheckStatus::Failed, Some(fix)),
+    ]);
+    wait_until(|| has_text(&view.first_run.get(), "Fix…"));
+    let texts = texts(&view.first_run.get());
+    assert!(
+        texts.iter().any(|text| text.contains(&command)),
+        "{texts:?}"
+    );
+
+    view.first_run.show_checks(&[check(CheckStatus::Ok, None)]);
+    settle();
+    assert!(!has_text(&view.first_run.get(), "Fix…"));
+}
+
+#[gtk::test]
+fn dialogs_open() {
+    set_up();
+    let app = App::new(FakeProvider::full_capabilities());
+    app.start();
+    let preferences = VcPreferences::default();
+    preferences.present(Some(&app.view));
+    wait_until(|| has_text(&preferences, "Reopen tabs from last time"));
+    preferences.force_close();
+    let shortcuts = shortcuts::dialog();
+    shortcuts.present(Some(&app.view));
+    wait_until(|| has_text(&shortcuts, "Show or hide the sidebar"));
+    shortcuts.force_close();
+}
+
+#[gtk::test]
+fn every_shortcut_has_an_action() {
+    set_up();
+    let app = App::new(FakeProvider::full_capabilities());
+    let actions = &app.view.imp().actions;
+    for name in shortcuts::window_actions() {
+        assert!(actions.lookup_action(name).is_some(), "{name}");
+    }
+}

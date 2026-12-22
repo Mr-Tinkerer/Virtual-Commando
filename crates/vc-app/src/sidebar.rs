@@ -1,0 +1,283 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+//! The library: every connection with its folders and VMs, and the search.
+
+use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::Rc;
+use std::sync::OnceLock;
+
+use adw::subclass::prelude::*;
+use gtk::{CompositeTemplate, glib, prelude::*};
+
+use crate::library::{LibraryTree, Node, Query, VcTreeItem};
+use crate::sidebar_row::VcSidebarRow;
+
+mod imp {
+    use super::*;
+
+    #[derive(Default, CompositeTemplate)]
+    #[template(resource = "/io/github/Mr_Tinkerer/VirtualCommando/sidebar.ui")]
+    pub struct VcSidebar {
+        #[template_child]
+        pub header: TemplateChild<adw::HeaderBar>,
+        #[template_child]
+        pub search: TemplateChild<gtk::SearchEntry>,
+        #[template_child]
+        pub stack: TemplateChild<gtk::Stack>,
+        #[template_child]
+        pub list: TemplateChild<gtk::ListView>,
+        pub tree: OnceCell<Rc<LibraryTree>>,
+        pub selection: OnceCell<gtk::SingleSelection>,
+        /// While the selection follows the current tab and not the user.
+        pub is_syncing: Cell<bool>,
+        /// The key of the current tab. Its row can appear later than the tab.
+        pub current: RefCell<String>,
+        pub select_queued: Cell<bool>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for VcSidebar {
+        const NAME: &'static str = "VcSidebar";
+        type Type = super::VcSidebar;
+        type ParentType = adw::Bin;
+
+        fn class_init(klass: &mut Self::Class) {
+            klass.bind_template();
+        }
+
+        fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
+            obj.init_template();
+        }
+    }
+
+    impl ObjectImpl for VcSidebar {
+        fn signals() -> &'static [glib::subclass::Signal] {
+            static SIGNALS: OnceLock<Vec<glib::subclass::Signal>> = OnceLock::new();
+            SIGNALS.get_or_init(|| {
+                vec![
+                    glib::subclass::Signal::builder("open")
+                        .param_types([VcTreeItem::static_type(), bool::static_type()])
+                        .build(),
+                ]
+            })
+        }
+    }
+
+    impl WidgetImpl for VcSidebar {}
+    impl BinImpl for VcSidebar {}
+}
+
+glib::wrapper! {
+    pub struct VcSidebar(ObjectSubclass<imp::VcSidebar>)
+        @extends adw::Bin, gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl VcSidebar {
+    pub fn header(&self) -> adw::HeaderBar {
+        self.imp().header.get()
+    }
+
+    /// Called once, right after it was created.
+    pub fn set_tree(&self, tree: Rc<LibraryTree>) {
+        let imp = self.imp();
+        let rows = gtk::TreeListModel::new(tree.root().clone(), false, true, |item| {
+            let item = item.downcast_ref::<VcTreeItem>().expect("our item");
+            item.children().cloned().map(Cast::upcast)
+        });
+        let selection = gtk::SingleSelection::builder()
+            .model(&rows)
+            .autoselect(false)
+            .can_unselect(true)
+            .build();
+        // The lines depend on the rows around them.
+        rows.connect_items_changed(glib::clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |_, _, _, _| {
+                let mut row = this.imp().list.first_child();
+                while let Some(widget) = row {
+                    if let Some(row) = widget.first_child() {
+                        row.queue_draw();
+                    }
+                    row = widget.next_sibling();
+                }
+            }
+        ));
+        selection.connect_selected_notify(glib::clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |selection| {
+                if !this.imp().is_syncing.get()
+                    && let Some(item) = item_at(selection, selection.selected())
+                {
+                    this.open(&item, false);
+                }
+            }
+        ));
+
+        selection.connect_items_changed(glib::clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |_, _, _, _| this.queue_select()
+        ));
+
+        let factory = gtk::SignalListItemFactory::new();
+        factory.connect_setup(|_, item| {
+            let item = item.downcast_ref::<gtk::ListItem>().expect("a list item");
+            item.set_child(Some(&VcSidebarRow::default()));
+        });
+        factory.connect_bind(glib::clone!(
+            #[weak]
+            tree,
+            move |_, item| {
+                let item = item.downcast_ref::<gtk::ListItem>().expect("a list item");
+                let row = item
+                    .child()
+                    .and_downcast::<VcSidebarRow>()
+                    .expect("our row");
+                let list_row = item.item().and_downcast().expect("a tree row");
+                row.bind(&list_row, &tree);
+                let is_note = row.is_note();
+                item.set_selectable(!is_note);
+                item.set_activatable(!is_note);
+            }
+        ));
+        factory.connect_unbind(|_, item| {
+            let item = item.downcast_ref::<gtk::ListItem>().expect("a list item");
+            let row = item.child().and_downcast::<VcSidebarRow>();
+            row.expect("our row").unbind();
+        });
+        imp.list.set_factory(Some(&factory));
+        imp.list.set_model(Some(&selection));
+        imp.list.connect_activate(glib::clone!(
+            #[weak(rename_to = this)]
+            self,
+            #[weak]
+            selection,
+            move |_, position| {
+                let Some(item) = item_at(&selection, position) else {
+                    return;
+                };
+                if matches!(item.node(), Node::Folder(..)) {
+                    if let Some(row) = row_at(&selection, position) {
+                        row.set_expanded(!row.is_expanded());
+                    }
+                } else {
+                    this.open(&item, true);
+                }
+            }
+        ));
+
+        imp.search.connect_search_changed(glib::clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |search| this.search(&search.text())
+        ));
+        imp.search.connect_stop_search(|search| search.set_text(""));
+        imp.search.set_key_capture_widget(Some(&*imp.list));
+        let _ = imp.tree.set(tree);
+        let _ = imp.selection.set(selection);
+    }
+
+    /// `react` gets the item, and whether it should get its own tab.
+    pub fn connect_open(&self, react: impl Fn(&VcTreeItem, bool) + 'static) {
+        self.connect_closure(
+            "open",
+            false,
+            glib::closure_local!(move |_: Self, item: VcTreeItem, own_tab: bool| {
+                react(&item, own_tab);
+            }),
+        );
+    }
+
+    fn open(&self, item: &VcTreeItem, own_tab: bool) {
+        if !matches!(item.node(), Node::Folder(..) | Node::Empty(_)) {
+            self.emit_by_name::<()>("open", &[item, &own_tab]);
+        }
+    }
+
+    pub fn focus_search(&self) {
+        self.imp().search.grab_focus();
+    }
+
+    fn search(&self, text: &str) {
+        let imp = self.imp();
+        let (Some(tree), Some(selection)) = (imp.tree.get(), imp.selection.get()) else {
+            return;
+        };
+        // Rows that appear and go must not open tabs.
+        imp.is_syncing.set(true);
+        tree.search(Query::parse(text));
+        let is_searching = tree.is_searching();
+        // The list grows while going through it.
+        let mut position = 0;
+        while let Some(row) = row_at(selection, position) {
+            if row.is_expandable()
+                && let Some(item) = row.item().and_downcast::<VcTreeItem>()
+            {
+                let collapsed = item.is_collapsed();
+                row.set_expanded(is_searching || !collapsed);
+                item.set_collapsed(collapsed);
+            }
+            position += 1;
+        }
+        imp.is_syncing.set(false);
+        let page = if selection.n_items() == 0 {
+            "no-results"
+        } else {
+            "tree"
+        };
+        imp.stack.set_visible_child_name(page);
+    }
+
+    /// Selects the row of the current tab, if it is there.
+    pub fn select(&self, key: &str) {
+        self.imp().current.replace(key.to_owned());
+        self.select_current();
+    }
+
+    #[cfg(test)]
+    pub fn selected_key(&self) -> Option<String> {
+        let selection = self.imp().selection.get()?;
+        Some(item_at(selection, selection.selected())?.node().key())
+    }
+
+    /// The rows can't be selected while they are changing.
+    fn queue_select(&self) {
+        if self.imp().select_queued.replace(true) {
+            return;
+        }
+        glib::spawn_future_local(glib::clone!(
+            #[weak(rename_to = this)]
+            self,
+            async move {
+                this.imp().select_queued.set(false);
+                this.select_current();
+            }
+        ));
+    }
+
+    fn select_current(&self) {
+        let imp = self.imp();
+        let key = imp.current.borrow();
+        let Some(selection) = imp.selection.get() else {
+            return;
+        };
+        let position = (0..selection.n_items()).find(|&position| {
+            item_at(selection, position).is_some_and(|item| item.node().key() == *key)
+        });
+        imp.is_syncing.set(true);
+        selection.set_selected(position.unwrap_or(gtk::INVALID_LIST_POSITION));
+        imp.is_syncing.set(false);
+    }
+}
+
+fn row_at(model: &impl IsA<gtk::gio::ListModel>, position: u32) -> Option<gtk::TreeListRow> {
+    model.item(position).and_downcast()
+}
+
+fn item_at(model: &impl IsA<gtk::gio::ListModel>, position: u32) -> Option<VcTreeItem> {
+    row_at(model, position)?.item().and_downcast()
+}

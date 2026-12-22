@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+using Gtk 4.0;
+using Adw 1;
+
+template $VcSidebarRow: Adw.Bin {
+  child: TreeExpander expander {
+    child: Box {
+      spacing: 8;
+
+      Image icon {}
+
+      $VcOsTile tile {}
+
+      Box {
+        orientation: vertical;
+        valign: center;
+        hexpand: true;
+
+        Label title {
+          xalign: 0;
+          ellipsize: end;
+        }
+
+        Label subtitle {
+          xalign: 0;
+          ellipsize: end;
+
+          styles [
+            "caption",
+            "dimmed",
+          ]
+        }
+      }
+
+      Label detail {
+        styles [
+          "caption",
+          "dimmed",
+        ]
+      }
+
+      Adw.Spinner spinner {}
+
+      Button reconnect {
+        icon-name: "view-refresh-symbolic";
+        tooltip-text: _("Reconnect");
+        valign: center;
+
+        styles [
+          "flat",
+          "circular",
+        ]
+      }
+
+      Box dot {
+        valign: center;
+        accessible-role: presentation;
+
+        styles [
+          "status-dot",
+        ]
+      }
+    };
+  };
+}

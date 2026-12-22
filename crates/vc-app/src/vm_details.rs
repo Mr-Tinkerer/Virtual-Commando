@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+//! The Details view of a VM. It only shows things for now.
+
+use std::cell::OnceCell;
+
+use adw::prelude::*;
+use adw::subclass::prelude::*;
+use gettextrs::gettext;
+use gtk::{CompositeTemplate, glib};
+
+use crate::library::{VcVm, watch};
+use crate::providers::{self, HardwareRow};
+use crate::widgets::{VcOsTile, set_status_class};
+
+mod imp {
+    use super::*;
+
+    #[derive(Default, CompositeTemplate)]
+    #[template(resource = "/io/github/Mr_Tinkerer/VirtualCommando/vm-details.ui")]
+    pub struct VcVmDetails {
+        #[template_child]
+        pub tile: TemplateChild<VcOsTile>,
+        #[template_child]
+        pub pills: TemplateChild<adw::WrapBox>,
+        #[template_child]
+        pub name_row: TemplateChild<adw::ActionRow>,
+        #[template_child]
+        pub os_row: TemplateChild<adw::ActionRow>,
+        #[template_child]
+        pub agent_row: TemplateChild<adw::ActionRow>,
+        #[template_child]
+        pub provider_row: TemplateChild<adw::ActionRow>,
+        #[template_child]
+        pub notes_group: TemplateChild<adw::PreferencesGroup>,
+        #[template_child]
+        pub notes: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub hardware: TemplateChild<adw::PreferencesGroup>,
+        pub vm: OnceCell<VcVm>,
+        pub hardware_rows: std::cell::RefCell<(Vec<HardwareRow>, Vec<adw::ActionRow>)>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for VcVmDetails {
+        const NAME: &'static str = "VcVmDetails";
+        type Type = super::VcVmDetails;
+        type ParentType = adw::Bin;
+
+        fn class_init(klass: &mut Self::Class) {
+            VcOsTile::ensure_type();
+            klass.bind_template();
+        }
+
+        fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
+            obj.init_template();
+        }
+    }
+
+    impl ObjectImpl for VcVmDetails {}
+    impl WidgetImpl for VcVmDetails {}
+    impl BinImpl for VcVmDetails {}
+}
+
+glib::wrapper! {
+    pub struct VcVmDetails(ObjectSubclass<imp::VcVmDetails>)
+        @extends adw::Bin, gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl VcVmDetails {
+    /// Called once, right after it was created.
+    pub fn set_vm(&self, vm: &VcVm) {
+        let imp = self.imp();
+        let _ = imp.vm.set(vm.clone());
+        for row in [
+            &imp.name_row,
+            &imp.os_row,
+            &imp.agent_row,
+            &imp.provider_row,
+        ] {
+            // Names can contain "&".
+            row.set_use_markup(false);
+        }
+        watch(vm, "changed", self, Self::update);
+        if let Some(connection) = vm.connection() {
+            watch(&connection, "changed", self, Self::update);
+        }
+        self.update();
+    }
+
+    fn update(&self) {
+        let imp = self.imp();
+        let Some(vm) = imp.vm.get() else { return };
+        let Some(connection) = vm.connection() else {
+            return;
+        };
+        let summary = vm.with(Clone::clone);
+        let provider = connection.provider_id().and_then(providers::ui);
+
+        imp.tile.set_vm(vm);
+        // `remove_all` needs libadwaita 1.8.
+        while let Some(pill) = imp.pills.first_child() {
+            imp.pills.remove(&pill);
+        }
+        let status = pill(&vm.status().text());
+        set_status_class(&status, vm.status());
+        imp.pills.append(&status);
+        if summary.autostart {
+            imp.pills.append(&pill(&gettext("Autostart")));
+        }
+        if !summary.persistent {
+            imp.pills.append(&pill(&gettext("Temporary")));
+        }
+        if let Some(firmware) = provider.and_then(|provider| provider.firmware(&summary)) {
+            imp.pills.append(&pill(&firmware));
+        }
+
+        // The title is what the app shows everywhere, but other tools use the
+        // name.
+        let title = summary.display_name();
+        imp.name_row.set_subtitle(&if title == summary.name {
+            title.to_owned()
+        } else {
+            format!("{title} ({})", summary.name)
+        });
+        imp.os_row.set_subtitle(&vm.os_name());
+        imp.agent_row
+            .set_visible(connection.capabilities().guest_agent);
+        imp.agent_row.set_subtitle(&if summary.agent_connected {
+            gettext("Connected")
+        } else {
+            gettext("Not connected")
+        });
+        imp.provider_row.set_subtitle(&connection.provider_name());
+
+        let notes = summary.notes.unwrap_or_default();
+        imp.notes_group.set_visible(!notes.trim().is_empty());
+        imp.notes.set_label(notes.trim());
+
+        let summary = vm.with(Clone::clone);
+        let rows = provider.map_or_else(Vec::new, |provider| provider.hardware(&summary));
+        self.update_hardware(rows);
+    }
+
+    fn update_hardware(&self, new: Vec<HardwareRow>) {
+        let imp = self.imp();
+        let mut current = imp.hardware_rows.borrow_mut();
+        if current.0 == new {
+            return;
+        }
+        for row in current.1.drain(..) {
+            imp.hardware.remove(&row);
+        }
+        for hardware in &new {
+            let row = adw::ActionRow::builder()
+                .use_markup(false)
+                .title(&hardware.title)
+                .subtitle(&hardware.summary)
+                .build();
+            row.add_prefix(&gtk::Image::from_icon_name(hardware.icon));
+            imp.hardware.add(&row);
+            current.1.push(row);
+        }
+        imp.hardware.set_visible(!new.is_empty());
+        current.0 = new;
+    }
+}
+
+fn pill(text: &str) -> gtk::Label {
+    gtk::Label::builder()
+        .label(text)
+        .css_classes(["pill-label"])
+        .build()
+}

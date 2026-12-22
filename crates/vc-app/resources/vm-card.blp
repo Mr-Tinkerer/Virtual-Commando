@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+using Gtk 4.0;
+
+template $VcVmCard: Button {
+  styles [
+    "card",
+    "vm-card",
+  ]
+
+  child: Box {
+    orientation: vertical;
+
+    Overlay {
+      child: $VcOsTile tile {
+        height-request: 120;
+
+        styles [
+          "large",
+          "vm-screen",
+        ]
+      };
+
+      [overlay]
+      Label pill {
+        halign: start;
+        valign: start;
+        margin-start: 8;
+        margin-top: 8;
+
+        styles [
+          "pill-label",
+        ]
+      }
+    }
+
+    Box {
+      orientation: vertical;
+      margin-start: 12;
+      margin-end: 12;
+      margin-top: 10;
+      margin-bottom: 10;
+
+      Label name {
+        xalign: 0;
+        ellipsize: end;
+
+        styles [
+          "heading",
+        ]
+      }
+
+      Label hardware {
+        xalign: 0;
+        ellipsize: end;
+
+        styles [
+          "caption",
+          "dimmed",
+        ]
+      }
+    }
+  };
+}

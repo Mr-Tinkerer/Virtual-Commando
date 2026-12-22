@@ -46,7 +46,7 @@ The app is called **Virtual Commando** (decided). The crate is `virtual-commando
 |---|---|---|
 | Window | `AdwApplicationWindow` + `AdwOverlaySplitView` | Sidebar collapses into an overlay below ~900 px wide (toggle button appears in the header). |
 | Sidebar header | `AdwHeaderBar` | "+" menu button (New VM, Import, Add Connection, New Network, New Pool), app title, main menu (Preferences, Keyboard Shortcuts, About). |
-| Search | `GtkSearchEntry` | Always visible. Filters the tree live by name, state, OS and tag (`state:running`, `tag:dev`). Ctrl+F focuses it. |
+| Search | `GtkSearchEntry` | Always visible. Filters the tree live by name, folder, OS and state (`state:running`), and by tag (`tag:dev`) once tags exist (P2). Ctrl+F focuses it. |
 | Library tree | `GtkListView` + `GtkTreeListModel` | One section per connection, then folders, then VMs, then "Networks" and "Storage" rows for that connection. |
 | Jobs card | Custom, bottom of sidebar | Only shown while a background job runs (export, import, clone, block copy, backup, migration). Click opens the Jobs popover with all jobs and cancel buttons. |
 | Content header | `AdwHeaderBar` | Changes with the active tab, the same way a browser's toolbar acts on the active tab. |
@@ -81,7 +81,7 @@ The app is called **Virtual Commando** (decided). The crate is `virtual-commando
   - **First run, "OS logos" row** (and the same switch in Preferences): "Download…" fetches the logos we can't bundle straight from each project's official site into the user's local data folder, so the app itself never redistributes them. Until then, or if the user declines, those VMs use the letter tile.
 - **Tree guide lines:** dotted lines connect each item to its parent (connection → folder → VM), with an elbow into each child and the line ending at the last child, so it's easy to see what belongs where in deep or long trees.
 - **Folders** are user-made groups stored in the VM's `<metadata>` (doc 02, §2). Drag a VM onto a folder to move it. Right-click a folder for New Folder, Rename, Start All, Shut Down All.
-- **Single click** selects and shows the VM in the current tab if it isn't open elsewhere. **Double click** or **Enter** opens it in its own tab. (Decided: Workstation behaviour.)
+- **Single click** selects and shows the VM in the current tab if it isn't open elsewhere. **Double click** or **Enter** opens it in its own tab. (Decided: Workstation behaviour.) "The current tab" is one tab for looking around, which the next single click reuses. It never replaces Home or a tab that you opened with a double click.
 - **Right-click** on a VM gives the same menu as the header's "⋮" menu (section 4.6).
 
 ### 2.2 Tabs
@@ -330,6 +330,8 @@ Open in New Tab · Open in New Window (P2) · Start / Shut Down / … · Take Sn
 | Ctrl+Alt+Enter, F11 | Fullscreen |
 | Ctrl+W | Close tab (VM keeps running) |
 | Ctrl+PgUp / PgDn | Previous / next tab |
+| Alt+Home | Go to Home |
+| F9 | Show or hide the sidebar |
 | Ctrl+? | Keyboard shortcuts window |
 | Ctrl+, | Preferences |
 

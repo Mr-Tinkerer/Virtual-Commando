@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-FileCopyrightText: 2026 Virtual Commando contributors -->
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">
+  <path fill="#222222" fill-rule="evenodd" d="M1 3h14a1 1 0 0 1 1 1v8h-2v2h-2v-2h-1v2H9v-2H7v2H5v-2H4v2H2v-2H0V4a1 1 0 0 1 1-1zM2 5v5h12V5zM3 6h2v3H3zM7 6h2v3H7zM11 6h2v3h-2z"/>
+</svg>

@@ -3,6 +3,23 @@
 <!-- SPDX-FileCopyrightText: 2026 Virtual Commando contributors -->
 <gresources>
   <gresource prefix="/io/github/Mr_Tinkerer/VirtualCommando">
-    <file>window.ui</file>
+    <file>action-tile.ui</file>
+    <file>first-run.ui</file>
+    <file>host-card.ui</file>
+    <file>library-page.ui</file>
+    <file>main-view.ui</file>
+    <file>meter.ui</file>
+    <file>preferences.ui</file>
+    <file>sidebar.ui</file>
+    <file>sidebar-row.ui</file>
+    <file>style.css</file>
+    <file>vm-card.ui</file>
+    <file>vm-details.ui</file>
+    <file>vm-page.ui</file>
+  </gresource>
+  <gresource prefix="/io/github/Mr_Tinkerer/VirtualCommando/icons/scalable/actions">
+    <file alias="vc-cpu-symbolic.svg">icons/vc-cpu-symbolic.svg</file>
+    <file alias="vc-memory-symbolic.svg">icons/vc-memory-symbolic.svg</file>
+    <file alias="vc-window-symbolic.svg">icons/vc-window-symbolic.svg</file>
   </gresource>
 </gresources>

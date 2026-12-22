@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+using Gtk 4.0;
+
+template $VcActionTile: Button {
+  styles [
+    "card",
+    "action-tile",
+  ]
+
+  child: Box {
+    spacing: 14;
+
+    Image image {
+      pixel-size: 24;
+      valign: start;
+
+      styles [
+        "action-tile-icon",
+      ]
+    }
+
+    Box {
+      orientation: vertical;
+      spacing: 4;
+
+      Label title {
+        xalign: 0;
+
+        styles [
+          "heading",
+        ]
+      }
+
+      Label description {
+        xalign: 0;
+        wrap: true;
+        max-width-chars: 26;
+
+        styles [
+          "caption",
+          "dimmed",
+        ]
+      }
+
+      Label shortcut {
+        halign: start;
+        margin-top: 4;
+
+        styles [
+          "keycap",
+        ]
+      }
+    }
+  };
+}

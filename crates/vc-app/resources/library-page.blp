@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+using Gtk 4.0;
+using Adw 1;
+
+template $VcLibraryPage: Adw.Bin {
+  child: Adw.ToolbarView {
+    [top]
+    Adw.Banner banner {
+      button-label: _("Reconnect");
+    }
+
+    content: Stack stack {
+      StackPage {
+        name: "vms";
+
+        child: Adw.BreakpointBin {
+          width-request: 300;
+          height-request: 200;
+
+          child: Adw.MultiLayoutView layouts {
+            Adw.Layout {
+              name: "wide";
+
+              content: Box {
+                ScrolledWindow {
+                  hscrollbar-policy: never;
+                  hexpand: true;
+
+                  child: Adw.LayoutSlot {
+                    id: "main";
+                    valign: start;
+                  };
+                }
+
+                ScrolledWindow {
+                  hscrollbar-policy: never;
+                  hexpand: false;
+
+                  child: Adw.LayoutSlot {
+                    id: "side";
+                    valign: start;
+                  };
+                }
+              };
+            }
+
+            Adw.Layout {
+              name: "narrow";
+
+              content: ScrolledWindow {
+                hscrollbar-policy: never;
+
+                child: Box {
+                  orientation: vertical;
+
+                  Adw.LayoutSlot {
+                    id: "main";
+                  }
+
+                  Adw.LayoutSlot {
+                    id: "side";
+                  }
+                };
+              };
+            }
+
+            [main]
+            Box {
+              orientation: vertical;
+              margin-start: 24;
+              margin-end: 24;
+              margin-top: 24;
+              margin-bottom: 24;
+
+              Stack views {
+                vhomogeneous: false;
+
+                StackPage {
+                  name: "grid";
+
+                  child: Box groups {
+                    orientation: vertical;
+                    spacing: 24;
+                  };
+                }
+
+                StackPage {
+                  name: "list";
+
+                  child: ScrolledWindow {
+                    vscrollbar-policy: never;
+
+                    child: ColumnView table {
+                      show-column-separators: false;
+                      single-click-activate: true;
+
+                      styles [
+                        "card",
+                        "vm-table",
+                      ]
+                    };
+                  };
+                }
+              }
+            }
+
+            [side]
+            Box {
+              orientation: vertical;
+              spacing: 12;
+              width-request: 300;
+              margin-start: 24;
+              margin-end: 24;
+              margin-top: 24;
+              margin-bottom: 24;
+
+              Label {
+                label: _("Host");
+                xalign: 0;
+
+                styles [
+                  "heading",
+                ]
+              }
+
+              $VcHostCard host_card {}
+
+              Label {
+                label: _("Recent Activity");
+                xalign: 0;
+                margin-top: 12;
+
+                styles [
+                  "heading",
+                ]
+              }
+
+              ListBox activity {
+                selection-mode: none;
+
+                styles [
+                  "boxed-list",
+                ]
+
+                [placeholder]
+                Label {
+                  label: _("Nothing has happened yet");
+                  margin-top: 16;
+                  margin-bottom: 16;
+
+                  styles [
+                    "dimmed",
+                  ]
+                }
+              }
+            }
+          };
+
+          Adw.Breakpoint {
+            condition ("max-width: 720sp")
+
+            setters {
+              layouts.layout-name: "narrow";
+            }
+          }
+        };
+      }
+
+      StackPage {
+        name: "empty";
+
+        child: Adw.StatusPage empty {
+          icon-name: "computer-symbolic";
+
+          child: Box {
+            orientation: vertical;
+            spacing: 24;
+
+            Adw.WrapBox {
+              align: 0.5;
+              child-spacing: 12;
+              line-spacing: 12;
+
+              $VcActionTile {
+                tile-icon: "list-add-symbolic";
+                title: _("Create a Virtual Machine");
+                description: _("From an ISO or an existing disk");
+                shortcut: "<Control>n";
+                action-name: "win.new-vm";
+              }
+
+              $VcActionTile {
+                tile-icon: "document-open-symbolic";
+                title: _("Import a VM");
+                description: _("From a disk image or a VM exported by this app");
+                shortcut: "<Control>o";
+                action-name: "win.import";
+              }
+            }
+
+            Label note {
+              justify: center;
+              wrap: true;
+
+              styles [
+                "dimmed",
+              ]
+            }
+          };
+        };
+      }
+
+      StackPage {
+        name: "connecting";
+
+        child: Adw.StatusPage connecting {
+          title: _("Connecting…");
+        };
+      }
+
+      StackPage {
+        name: "failed";
+
+        child: Adw.StatusPage failed {
+          icon-name: "network-error-symbolic";
+
+          child: Box {
+            halign: center;
+            spacing: 12;
+
+            Button fix {
+              label: _("_Fix…");
+              use-underline: true;
+
+              styles [
+                "pill",
+                "suggested-action",
+              ]
+            }
+
+            Button retry {
+              label: _("_Try Again");
+              use-underline: true;
+
+              styles [
+                "pill",
+              ]
+            }
+
+            Button details {
+              label: _("_Details");
+              use-underline: true;
+
+              styles [
+                "pill",
+              ]
+            }
+          };
+        };
+      }
+    };
+  };
+}

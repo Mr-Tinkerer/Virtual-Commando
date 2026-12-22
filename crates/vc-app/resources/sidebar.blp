@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+using Gtk 4.0;
+using Adw 1;
+
+template $VcSidebar: Adw.Bin {
+  child: Adw.ToolbarView {
+    [top]
+    Adw.HeaderBar header {
+      title-widget: Adw.WindowTitle {
+        title: "Virtual Commando";
+      };
+
+      [end]
+      MenuButton {
+        icon-name: "open-menu-symbolic";
+        tooltip-text: _("Main Menu");
+        primary: true;
+        menu-model: main_menu;
+      }
+    }
+
+    [top]
+    SearchEntry search {
+      placeholder-text: _("Search VMs");
+      tooltip-text: _("Search by name or OS, or by state with “state:running”");
+      margin-start: 12;
+      margin-end: 12;
+      margin-top: 4;
+      margin-bottom: 8;
+
+      accessibility {
+        label: _("Search VMs");
+      }
+    }
+
+    content: Stack stack {
+      StackPage {
+        name: "tree";
+
+        child: ScrolledWindow {
+          hscrollbar-policy: never;
+
+          child: ListView list {
+            styles [
+              "navigation-sidebar",
+              "library-tree",
+            ]
+
+            accessibility {
+              label: _("Library");
+            }
+          };
+        };
+      }
+
+      StackPage {
+        name: "no-results";
+
+        child: Adw.StatusPage {
+          icon-name: "system-search-symbolic";
+          title: _("No Results");
+          description: _("Try a different search");
+
+          styles [
+            "compact",
+          ]
+        };
+      }
+    };
+  };
+}
+
+menu main_menu {
+  section {
+    item {
+      label: _("_Check This Computer");
+      action: "win.check-computer";
+    }
+  }
+
+  section {
+    item {
+      label: _("_Preferences");
+      action: "win.preferences";
+    }
+
+    item {
+      label: _("_Keyboard Shortcuts");
+      action: "win.shortcuts";
+    }
+
+    item {
+      label: _("_About Virtual Commando");
+      action: "win.about";
+    }
+  }
+}

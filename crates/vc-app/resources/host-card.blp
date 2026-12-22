@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+using Gtk 4.0;
+using Adw 1;
+
+template $VcHostCard: Adw.Bin {
+  styles [
+    "card",
+  ]
+
+  child: Box {
+    orientation: vertical;
+    spacing: 14;
+    margin-start: 16;
+    margin-end: 16;
+    margin-top: 16;
+    margin-bottom: 16;
+
+    Box {
+      spacing: 10;
+
+      Image icon {}
+
+      Label title {
+        xalign: 0;
+        hexpand: true;
+        ellipsize: end;
+
+        styles [
+          "heading",
+        ]
+      }
+
+      Label uri {
+        ellipsize: middle;
+
+        styles [
+          "caption",
+          "dimmed",
+        ]
+      }
+    }
+
+    $VcMeter cpu {
+      title: _("CPU");
+    }
+
+    $VcMeter memory {
+      title: _("Memory");
+    }
+
+    $VcMeter storage {
+      title: _("Storage");
+    }
+
+    Label counts {
+      xalign: 0;
+      wrap: true;
+
+      styles [
+        "caption",
+        "dimmed",
+      ]
+    }
+
+    Box {
+      spacing: 6;
+
+      Label software {
+        xalign: 0;
+        hexpand: true;
+        wrap: true;
+
+        styles [
+          "caption",
+          "dimmed",
+        ]
+      }
+
+      Label kvm {
+        styles [
+          "caption",
+        ]
+      }
+    }
+  };
+}

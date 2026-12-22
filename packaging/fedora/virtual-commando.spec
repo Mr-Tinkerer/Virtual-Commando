@@ -27,8 +27,8 @@ Requires:       hicolor-icon-theme
 %description
 Virtual Commando is a desktop app for managing QEMU/KVM virtual machines.
 
-This is an early development version. It opens an empty window and cannot
-manage virtual machines yet.
+This is an early development version. It shows your virtual machines and
+their hardware, but cannot create, start or change them yet.
 
 %prep
 %autosetup

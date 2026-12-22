@@ -5,16 +5,20 @@ A Linux desktop app for managing QEMU/KVM virtual machines through libvirt. It a
 > [!NOTE]
 > **This entire project is vibe coded.** The planning docs, mockups and code are all written by AI (Claude), directed by a human.
 
-![Mockup of the Home page](planning/mockups/01-home.png)
+![Home, with virtual machines sorted into folders in the sidebar](data/screenshots/home.png)
 
-*This is a design mockup, not a screenshot of a working app.*
+![The details of a virtual machine, in dark mode](data/screenshots/vm-details-dark.png)
+
+*Screenshots of the current version, showing made-up virtual machines.*
 
 ## Status
 
-**The libvirt connection and the settings model (milestones M2 and M3) are finished, but nothing in the app uses them yet.** The app still opens an empty window, so it isn't useful to install.
+**The app shows your virtual machines and keeps up with changes, but can't create, start or change them yet** (milestones M1 to M4 are finished).
 
-- **Done:** the design docs, mockups, Phase 1 roadmap, [M0 experiments](planning/04-architecture.md#11-spikes-to-run-before-the-first-real-milestone), M1 (the build, automatic checks, and packages for Debian 13, Ubuntu 26.04, Fedora and Arch), M2 (the code that connects to libvirt, lists VMs, receives live updates and runs power actions), and M3 (the code that edits VM settings, and applies them to stopped and running VMs).
-- **Next:** [M4](planning/06-P1-roadmap.md#m4--app-shell-and-library), which shows your VMs in the window.
+- **Works now:** a sidebar with your system and user VMs in folders, search, tabs, a Home page with the state of every VM and how busy the host is, a read-only Details page for each VM, reconnecting when libvirt restarts, and a first-run check that can fix common setup problems. Changes made with other tools, such as `virsh` or virt-manager, show up within a second.
+- **Not tested yet:** a computer with KVM, and asking for the administrator's password to fix a setup problem.
+- **Done but not in the app yet:** the code that edits VM settings and applies them to stopped and running VMs.
+- **Next:** [M5](planning/06-P1-roadmap.md#m5--lifecycle-power-and-jobs), which starts, stops, renames and deletes VMs. The console comes after that, in M6.
 
 ## Building
 

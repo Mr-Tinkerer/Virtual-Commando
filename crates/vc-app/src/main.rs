@@ -3,8 +3,27 @@
 
 mod application;
 mod config;
+mod errors;
+mod first_run;
+mod format;
+mod labels;
+mod library;
+mod library_page;
 mod logging;
+mod main_view;
+mod os;
+mod preferences;
+mod providers;
 mod settings;
+mod shortcuts;
+mod sidebar;
+mod sidebar_row;
+mod tab;
+#[cfg(test)]
+mod ui_tests;
+mod vm_details;
+mod vm_page;
+mod widgets;
 mod window;
 
 use gettextrs::{LocaleCategory, bind_textdomain_codeset, bindtextdomain, setlocale, textdomain};

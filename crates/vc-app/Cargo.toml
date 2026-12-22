@@ -14,6 +14,7 @@ publish.workspace = true
 [dependencies]
 adw.workspace = true
 gettext-rs.workspace = true
+glib.workspace = true
 gtk.workspace = true
 tracing.workspace = true
 tracing-journald.workspace = true
@@ -21,6 +22,10 @@ tracing-subscriber.workspace = true
 virtual-commando-console.workspace = true
 virtual-commando-core.workspace = true
 virtual-commando-libvirt.workspace = true
+virtual-commando-xml.workspace = true
+
+[dev-dependencies]
+virtual-commando-core = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

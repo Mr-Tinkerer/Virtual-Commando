@@ -1179,6 +1179,7 @@ name = "virtual-commando"
 version = "0.1.0"
 dependencies = [
  "gettext-rs",
+ "glib",
  "gtk4",
  "libadwaita",
  "tracing",
@@ -1187,6 +1188,7 @@ dependencies = [
  "virtual-commando-console",
  "virtual-commando-core",
  "virtual-commando-libvirt",
+ "virtual-commando-xml",
 ]
 
 [[package]]

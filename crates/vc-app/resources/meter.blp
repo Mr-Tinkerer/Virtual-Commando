@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+using Gtk 4.0;
+
+template $VcMeter: Box {
+  orientation: vertical;
+  spacing: 6;
+
+  Box {
+    spacing: 6;
+
+    Label title {
+      xalign: 0;
+      hexpand: true;
+      ellipsize: end;
+    }
+
+    Label value {
+      styles [
+        "dimmed",
+        "numeric",
+      ]
+    }
+  }
+
+  ProgressBar bar {}
+}
