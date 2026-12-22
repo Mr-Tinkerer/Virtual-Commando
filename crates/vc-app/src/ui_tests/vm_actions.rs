@@ -350,11 +350,40 @@ fn only_what_can_be_deleted_offers_it() {
     };
     let (app, vm) = app_with_vm(VmState::Off, capabilities);
     let menu = || entries(&vm_actions::menu(&vm, &app.view, true));
-    assert_eq!(menu(), ["Start", "Settings"]);
+    assert_eq!(menu(), ["Start", "Settings", "Move to Folder"]);
     assert!(!app.vm_action("delete").is_enabled());
     app.host.set_capabilities(FakeProvider::full_capabilities());
     app.host.lose_connection();
-    wait_until(|| menu() == ["Start", "Settings", "Rename…", "Delete…"]);
+    wait_until(|| menu() == ["Start", "Settings", "Rename…", "Move to Folder", "Delete…"]);
     app.host.change_vm(&vm.id(), |vm| vm.persistent = false);
-    wait_until(|| menu() == ["Start", "Settings", "Rename…"]);
+    wait_until(|| menu() == ["Start", "Settings", "Rename…", "Move to Folder"]);
+}
+
+#[gtk::test]
+fn vms_move_between_folders() {
+    let (app, vm) = app_with_vm(VmState::Off, FakeProvider::full_capabilities());
+    let mail = app.host.add_vm("mail", VmState::Off);
+    app.host
+        .change_vm(&mail, |vm| vm.folder = Some("My_Work".into()));
+    let folders = || entries(&crate::folders::menu(&vm));
+    wait_until(|| folders() == ["MyWork", "Not in a Folder", "New Folder…"]);
+    let folder = || vm.with(|vm| vm.folder.clone());
+
+    let move_to = app.vm_action("move-to-folder");
+    move_to.activate(Some(&"My_Work".to_variant()));
+    wait_until(|| folder().as_deref() == Some("My_Work"));
+    assert_eq!(move_to.state(), Some("My_Work".to_variant()));
+    move_to.activate(Some(&"".to_variant()));
+    wait_until(|| folder().is_none());
+
+    app.vm_action("move-to-new-folder").activate(None);
+    settle();
+    let dialog = app.dialog().and_downcast::<adw::AlertDialog>().unwrap();
+    assert!(!dialog.is_response_enabled("create"));
+    let name = dialog.extra_child().unwrap().first_child();
+    let name = name.and_downcast::<adw::EntryRow>().unwrap();
+    name.set_text(" Lab ");
+    assert!(dialog.is_response_enabled("create"));
+    answer(&app, "create");
+    wait_until(|| folder().as_deref() == Some("Lab"));
 }

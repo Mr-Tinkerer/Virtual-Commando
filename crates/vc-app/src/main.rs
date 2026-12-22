@@ -6,6 +6,7 @@ mod config;
 mod delete_dialog;
 mod errors;
 mod first_run;
+mod folders;
 mod format;
 mod labels;
 mod library;

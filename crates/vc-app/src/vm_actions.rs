@@ -12,7 +12,7 @@ use virtual_commando_core::{Capabilities, PowerAction, VmState};
 use crate::library::{ConnectionState, Node, Status, VcVm, watch};
 use crate::main_view::VcMainView;
 use crate::widgets::{VcOsTile, VcVmCard};
-use crate::{delete_dialog, errors, rename_dialog, settings};
+use crate::{delete_dialog, errors, folders, rename_dialog, settings};
 
 /// Everything in the group but `vm.run`, which depends on the state.
 const POWER: [(&str, PowerAction); 7] = [
@@ -43,6 +43,8 @@ pub fn group(vm: &VcVm, view: &VcMainView) -> gio::SimpleActionGroup {
     }
 
     add(&group, "rename", vm, view, rename_dialog::ask);
+    add(&group, "move-to-new-folder", vm, view, folders::ask_for_new);
+    group.add_action(&folders::action(vm, view));
     add(&group, "delete", vm, view, delete_dialog::ask);
 
     let update = glib::clone!(
@@ -58,6 +60,10 @@ pub fn group(vm: &VcVm, view: &VcMainView) -> gio::SimpleActionGroup {
             enable("run", can_run(&vm));
             let renames = has(&vm, |capabilities| capabilities.rename);
             enable("rename", is_ready(&vm) && renames);
+            for name in ["move-to-folder", "move-to-new-folder"] {
+                enable(name, is_ready(&vm));
+            }
+            group.change_action_state("move-to-folder", &folders::current(&vm));
             enable("delete", is_ready(&vm) && can_be_deleted(&vm));
             for (name, action) in POWER {
                 enable(name, can_power(&vm, action));
@@ -375,6 +381,7 @@ pub fn menu(vm: &VcVm, view: &VcMainView, is_open: bool) -> gio::Menu {
     if has(vm, |capabilities| capabilities.rename) {
         edit.append(Some(&gettext("Re_name…")), Some("vm.rename"));
     }
+    edit.append_submenu(Some(&gettext("Move to _Folder")), &folders::menu(vm));
     menu.append_section(None, &edit);
 
     if can_be_deleted(vm) {
