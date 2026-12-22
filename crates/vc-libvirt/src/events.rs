@@ -3,21 +3,20 @@
 
 //! Safe wrappers for libvirt's events, which the `virt` crate does not have.
 //!
-//! This is the main piece of unsafe code in the project. Each callback only
+//! Each callback only
 //! turns its arguments into an `Event` and hands it to the sink, because
 //! libvirt drops the connection if its event thread is held up.
 #![allow(unsafe_code)]
 
 use std::ffi::{CStr, c_char, c_int, c_longlong, c_uint, c_ulonglong, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, OnceLock};
-use std::thread;
-use std::time::Duration;
+use std::sync::{Arc, Once};
 
 use virt::connect::Connect;
 use virt::error::{Error, clear_error_callback};
-use virt::event::{event_register_default_impl, event_run_default_impl};
 use virt::sys;
+
+use crate::event_loop;
 
 /// Something that happened on the host. It only says what to read again,
 /// except for `Closed`.
@@ -80,30 +79,13 @@ pub type Sink = Arc<dyn Fn(Event) + Send + Sync>;
 
 /// Starts the thread that delivers the events of every connection. Must be
 /// called before opening a connection. Later calls do nothing.
-pub fn start_event_loop() -> Result<(), Error> {
-    static STARTED: OnceLock<Result<(), Error>> = OnceLock::new();
-    STARTED
-        .get_or_init(|| {
-            // Otherwise libvirt prints every error, besides returning it.
-            clear_error_callback();
-            event_register_default_impl()?;
-            thread::Builder::new()
-                .name("vc-libvirt-events".into())
-                .spawn(run_event_loop)
-                .expect("could not start the libvirt event thread");
-            Ok(())
-        })
-        .clone()
-}
-
-fn run_event_loop() {
-    loop {
-        if let Err(error) = event_run_default_impl() {
-            tracing::error!("libvirt's event loop failed: {error}");
-            // Do not use a whole CPU core if it keeps failing.
-            thread::sleep(Duration::from_millis(100));
-        }
-    }
+pub fn start_event_loop() {
+    static STARTED: Once = Once::new();
+    STARTED.call_once(|| {
+        // Otherwise libvirt prints every error, besides returning it.
+        clear_error_callback();
+        event_loop::start().expect("could not start the libvirt event loop");
+    });
 }
 
 /// The registered callbacks of one connection. Dropping it removes them, which
@@ -566,7 +548,8 @@ fn other_callbacks() -> [(Source, c_uint, Callback); 8] {
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
-    use std::time::Instant;
+    use std::thread;
+    use std::time::{Duration, Instant};
 
     use super::*;
 
@@ -606,7 +589,7 @@ mod tests {
     }
 
     fn open() -> Connect {
-        start_event_loop().unwrap();
+        start_event_loop();
         Connect::open(Some("test:///default")).unwrap()
     }
 

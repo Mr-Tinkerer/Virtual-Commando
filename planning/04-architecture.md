@@ -34,7 +34,7 @@ This document covers how the code is organised before any of it is written: how 
 │  virtual-commando-libvirt (no GTK), the first provider:                │
 │   LibvirtConnection per URI ── worker pool ──► virt::Connect           │
 │   Job threads (clone, export, migrate, backup)                         │
-│   libvirt event thread: virEventRunDefaultImpl() for all connections   │
+│   libvirt event thread: our own event loop for all connections         │
 │   Stats sampler per connection (virConnectGetAllDomainStats)           │
 └────────────────────────────────────────────────────────────────────────┘
 ```
@@ -250,7 +250,7 @@ This section is the first implementation of the section 3 contract. `LibvirtConn
 |---|---|
 | `virt` 0.5.0 (official, LGPL-2.1) marks `Connect`, `Domain`, `Network`, etc. as `Send + Sync`. libvirt connections are thread-safe. | We can share one `Connect` across worker threads with `Arc`. |
 | `virt` 0.5.0 has **no safe wrapper** for domain/network/pool/node-device event registration or the connection close callback. The raw functions are in `virt-sys` 0.3.2 (`virConnectDomainEventRegisterAny`, `virConnectNetworkEventRegisterAny`, `virConnectStoragePoolEventRegisterAny`, `virConnectRegisterCloseCallback`). | We write a small, safe `events` module in `vc-libvirt` over `virt-sys`, and offer it upstream to libvirt-rust once it's stable. This is the main piece of `unsafe` code in the project. |
-| `virt` does have `event_register_default_impl()` / `event_run_default_impl()`, `set_keep_alive`, `open_graphics_fd`, `open_console`, `set_metadata`, `attach/update_device_flags`. | Covers the event loop, keepalive, consoles and metadata. |
+| `virt` does have `event_register_default_impl()` / `event_run_default_impl()`, `set_keep_alive`, `open_graphics_fd`, `open_console`, `set_metadata`, `attach/update_device_flags`. | Covers keepalive, consoles and metadata. The default event loop can't be used in a GTK app (see "Learned in M4"). |
 | `Connect::open_auth` takes a plain `fn` pointer for credentials, not a closure. | We call `virConnectOpenAuth` ourselves, so password prompts (SSH, TLS) reach the UI through that connection's `AuthBroker` (4.5). |
 
 **Checked in M0 (2026-12-21).** Safe wrappers over `virt-sys` work with one event thread. On `test:///default`, define, start, suspend, resume, destroy and undefine arrived in that order, and so did network and pool events. A burst of 2,008 events caused by four threads sharing one connection lost nothing. On `qemu:///system`, killing the daemon fired the close callback. Rules for M2:
@@ -269,12 +269,16 @@ This section is the first implementation of the section 3 contract. `LibvirtConn
 - **libvirt has no event for discarding a saved state,** so the provider reads the VM again after that action.
 - **The close callback isn't registered on `test:///`**, which avoids the leak described above.
 
+**Learned in M4 (2026-12-22):**
+
+- **Don't use libvirt's default event loop (`virEventRunDefaultImpl`) in a GTK app.** It runs GLib's default main context, which is GTK's. GTK's thread then runs libvirt's callbacks, and sometimes the event thread runs the app's, which crashes it. `vc-libvirt` has its own small event loop instead, and libvirt's thread must never touch GLib's default context.
+
 ### 4.2 Threads
 
 | Thread | Count | Job |
 |---|---|---|
 | **GTK main thread** | 1 | UI only. Never calls libvirt or runs a subprocess and waits on it. |
-| **libvirt event thread** | 1 for the whole app | Calls `virEventRegisterDefaultImpl()` once at startup (before any connection opens), then loops on `virEventRunDefaultImpl()`. This drives keepalive pings and delivers every event callback for every connection. |
+| **libvirt event thread** | 1 for the whole app | Registers our own event loop (`vc-libvirt::event_loop`, on `poll`) with `virEventRegisterImpl()` before the first connection opens, then runs it. This drives keepalive pings and delivers every event callback for every connection. |
 | **Connection workers** | Small pool per connection (start with 4) | Short calls: start, shut down, get XML, define, attach device, list objects. |
 | **Job threads** | One per long operation | Clone, export, import, `virt-v2v`, migration, backup, block-job waits, volume upload/download. Each reports progress through its own channel and can be cancelled. |
 | **Stats sampler** | 1 per connection | Wakes every N seconds (Preferences › Monitoring), calls `virConnectGetAllDomainStats` for running VMs, sends one batch. Sleeps when nothing on screen shows stats. |

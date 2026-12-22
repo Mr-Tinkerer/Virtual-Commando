@@ -110,7 +110,7 @@ mod tests {
 
     /// Any real error will do where only `errno` matters.
     fn some_error() -> Error {
-        crate::events::start_event_loop().unwrap();
+        crate::events::start_event_loop();
         Connect::open(Some("test:///does/not/exist.xml")).unwrap_err()
     }
 

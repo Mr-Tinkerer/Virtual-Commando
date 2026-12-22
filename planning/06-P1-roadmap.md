@@ -113,7 +113,7 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 - `vc-core`: `Provider`, `Connection`, `ProviderRegistry` (scheme → factory, unknown-scheme error), `VmId`, `VmSummary`, `ProviderData`, `Capabilities`, `ModelUpdate`, `VcError` (plain-language summary plus provider detail), the job framework (ID, title, progress, cancel token, result), and the auth broker channel.
 - `vc-core` `test-support` feature: `FakeProvider` with switchable capabilities, and the **provider conformance suite** (list, power, update stream, capability honesty).
 - `vc-libvirt`:
-  - The app-wide event thread (`virEventRegisterDefaultImpl()` before any connection, then `virEventRunDefaultImpl()` in a loop).
+  - The app-wide event thread (our own event loop, registered with `virEventRegisterImpl()` before any connection; libvirt's default one would share GTK's main context).
   - The safe `events` module over `virt-sys` for domain, network, storage pool, node device and secret events plus the close callback. This is the project's main `unsafe` code; callbacks only translate and `try_send`.
   - `LibvirtConnection`: worker pool (4), keepalive `set_keep_alive(5, 3)`, open on a worker, startup and reconnect resync (list all, read each, then subscribe), event-then-refetch with 50 ms coalescing, `ModelUpdate::{Added, Changed, Removed}` with the parsed definition as `ProviderData`.
   - `Capabilities` filled from `virConnectGetLibVersion`, `getCapabilities` and `getDomainCapabilities`, so features the host's libvirt lacks are hidden rather than failing (doc 04 §9).

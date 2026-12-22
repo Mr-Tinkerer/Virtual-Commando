@@ -8,7 +8,6 @@ use virtual_commando_core::{
 };
 
 use crate::connection::{LibvirtConnection, run_on_thread};
-use crate::error::from_virt;
 use crate::events::start_event_loop;
 
 pub const PROVIDER_ID: ProviderId = ProviderId("libvirt");
@@ -48,7 +47,7 @@ impl Provider for LibvirtProvider {
     ) -> BoxFuture<'static, Result<Arc<dyn Connection>, VcError>> {
         let uri = uri.clone();
         run_on_thread(move || {
-            start_event_loop().map_err(|error| from_virt(&error))?;
+            start_event_loop();
             let connection = LibvirtConnection::open_blocking(uri, auth)?;
             Ok(Arc::new(connection) as Arc<dyn Connection>)
         })

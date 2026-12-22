@@ -11,6 +11,7 @@ mod connection;
 mod console;
 mod domain;
 mod error;
+mod event_loop;
 mod events;
 mod host;
 mod open;
