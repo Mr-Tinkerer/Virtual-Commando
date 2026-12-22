@@ -37,7 +37,10 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # The tests of the widgets need a display.
+      # They also check that another GTK theme does not break the look.
       - run: xvfb-run -a cargo test --workspace --locked
+        env:
+          GTK_THEME: Adwaita:dark
 
   licenses:
     name: Licenses and advisories

@@ -10,6 +10,7 @@ mod labels;
 mod library;
 mod library_page;
 mod logging;
+mod look;
 mod main_view;
 mod os;
 mod preferences;
@@ -30,6 +31,7 @@ use gettextrs::{LocaleCategory, bind_textdomain_codeset, bindtextdomain, setloca
 use gtk::{gio, glib, prelude::*};
 
 fn main() -> glib::ExitCode {
+    look::ignore_other_themes();
     logging::init();
     init_translations();
 

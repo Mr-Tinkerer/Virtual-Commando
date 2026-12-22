@@ -355,7 +355,7 @@ The goal is that the app works the same on every Linux desktop, not that it foll
 | Menus | Every action is reachable from a visible menu or button, not only from gestures, hover, or hidden shortcuts. Right-click menus exist everywhere a Windows or KDE user would expect them. |
 | Running in the background | Use the XDG Background portal and a StatusNotifierItem tray icon (P2) where the desktop has a tray (KDE, Xfce, Cinnamon, most WMs). On desktops without one, the app keeps running and shows a notification instead. No GNOME Shell extension needed. |
 | Files, notifications, auth | Use XDG portals for file choosers and notifications and polkit for privilege prompts, so each desktop shows its own native dialogs. |
-| Theme | We keep libadwaita's own look everywhere and spend no effort matching other desktops' themes. Light/dark follows the system color-scheme preference through the portal, which KDE also publishes. |
+| Theme | We keep libadwaita's own look everywhere and spend no effort matching other desktops' themes. The app ignores `GTK_THEME`, which would leave out libadwaita's style. Light/dark follows the system color-scheme preference through the portal, which KDE also publishes. |
 | Fonts and scaling | Use the desktop's font and scaling settings; no hard-coded font sizes in the design. |
 | Keyboard shortcuts | Avoid combos commonly taken by desktops or WMs (for example Super+…, Ctrl+Alt+arrows, Alt+F-keys). All app shortcuts are rebindable, and the console's capture/release keys are configurable. |
 | Testing | Day-to-day testing on KDE Plasma (Wayland) and Niri (Wayland tiling). Other desktops and X11 are tested on a best-effort basis, for example in a VM, and bugs reported from them are fixed. |

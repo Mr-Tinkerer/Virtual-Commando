@@ -20,7 +20,7 @@ use crate::library::{ConnectionState, Library, Node, VcConnection, items};
 use crate::main_view::VcMainView;
 use crate::preferences::VcPreferences;
 use crate::providers::setup::{Check, CheckStatus, Fix};
-use crate::{config, settings, shortcuts};
+use crate::{config, look, settings, shortcuts};
 
 const URI: &str = "fake://host";
 
@@ -80,6 +80,7 @@ fn files_in(dir: &Path, extension: &str) -> Vec<PathBuf> {
 fn set_up() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
+        look::ignore_other_themes();
         adw::init().unwrap();
         let resources = gio::Resource::load(schema_dir().join("test.gresource")).unwrap();
         gio::resources_register(&resources);
@@ -207,6 +208,17 @@ fn texts(widget: &impl IsA<gtk::Widget>) -> Vec<String> {
 
 fn has_text(widget: &impl IsA<gtk::Widget>, text: &str) -> bool {
     texts(widget).iter().any(|found| found == text)
+}
+
+/// CI sets `GTK_THEME` to check this.
+#[gtk::test]
+fn other_themes_do_not_change_the_look() {
+    set_up();
+    let app = App::new(FakeProvider::full_capabilities());
+    app.start();
+    #[expect(deprecated, reason = "there is no other way to look up a colour")]
+    let color = app.view.style_context().lookup_color("card_bg_color");
+    assert!(color.is_some(), "libadwaita's style is not loaded");
 }
 
 #[gtk::test]
