@@ -390,20 +390,29 @@ impl Element {
     }
 
     /// Puts `new` in the place of the first child called `name`, or adds it.
-    pub fn replace(&mut self, name: &str, mut new: Self, order: &[&str]) {
+    pub fn replace(&mut self, name: &str, new: Self, order: &[&str]) {
         match self.find_mut(name) {
-            Some(old) => {
-                if !old.fresh {
-                    // The whitespace around it is already there.
-                    new.make_fresh();
-                    new.fresh = false;
-                }
-                *old = new;
-            }
+            Some(old) => old.put(new),
             None => {
                 self.insert(new, order);
             }
         }
+    }
+
+    /// Puts `new` in the place of this element.
+    pub(crate) fn put(&mut self, mut new: Self) {
+        new.make_fresh();
+        // Otherwise, the whitespace around it is already there.
+        new.fresh = self.fresh;
+        *self = new;
+    }
+
+    /// The XML with our own line breaks and indentation, as if it was a
+    /// document of its own.
+    pub fn to_pretty_string(&self) -> String {
+        let mut copy = self.clone();
+        copy.make_fresh();
+        copy.to_string()
     }
 
     /// Removes the first child called `name`.

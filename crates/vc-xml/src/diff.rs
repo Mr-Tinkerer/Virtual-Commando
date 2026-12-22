@@ -296,6 +296,118 @@ pub fn merge(
     Ok(result)
 }
 
+/// Gives a part of `current` the values that it has in `old` again.
+///
+/// `change` is one of the changes from `old` to `current`. With `paths`, only
+/// the values at or under those go back.
+pub fn undo(old: &DomainDef, current: &mut DomainDef, change: &Change, paths: Option<&[&str]>) {
+    let values: Vec<_> = change
+        .values
+        .iter()
+        .filter(|value| {
+            paths.is_none_or(|paths| paths.iter().any(|path| is_under(&value.path, path)))
+        })
+        .collect();
+    match &change.item {
+        Item::Setting(name) => {
+            let single = |domain: &DomainDef| domain.element().all(name).count() == 1;
+            let simple = values.iter().all(|value| !value.path.contains('['));
+            if !name.starts_with('@') && single(old) && single(current) && simple {
+                if let Some(element) = current.element_mut().find_mut(name) {
+                    let old = old.element().find(name);
+                    let old = old.expect("there is exactly one");
+                    values
+                        .iter()
+                        .for_each(|value| put_back(old, element, value));
+                }
+            } else {
+                copy_setting(old, current, name);
+            }
+        }
+        Item::Metadata(namespace) => {
+            current.set_metadata(namespace, old.metadata(namespace).cloned());
+        }
+        Item::Device {
+            old: None,
+            new: Some(new),
+        } => {
+            current.remove_device(new);
+        }
+        Item::Device {
+            old: Some(device),
+            new: None,
+        } => {
+            if let Some(device) = old.device(device) {
+                current.add_device(without_runtime_parts(device));
+            }
+        }
+        Item::Device {
+            old: Some(old_device),
+            new: Some(new),
+        } => {
+            if let (Some(old), Some(element)) = (old.device(old_device), current.device_mut(new)) {
+                values
+                    .iter()
+                    .for_each(|value| put_back(old, element, value));
+                if values.iter().any(|value| value.path == "target@bus") {
+                    // It is for the other bus. libvirt picks a new one.
+                    element.remove("address");
+                }
+            }
+        }
+        Item::Device {
+            old: None,
+            new: None,
+        } => {}
+    }
+}
+
+fn put_back(old: &Element, current: &mut Element, value: &ValueChange) {
+    let path = value.path.as_str();
+    let is_text = !path.is_empty() && !path.contains('@');
+    // Elements that come in numbers or have no value go back as a whole.
+    if path.contains('[') || (is_text && current.get(path).or(old.get(path)).is_none()) {
+        let name = &path[..path.find(['/', '@', '[']).unwrap_or(path.len())];
+        current.remove_all(|child| child.name() == name);
+        for child in old.all(name) {
+            current.push(child.clone());
+        }
+    } else if matches!(old.name(), "memory" | "currentMemory") && path.is_empty() {
+        // The text only makes sense with its unit.
+        current.put(old.clone());
+    } else {
+        current.set(path, value.old.as_deref());
+    }
+}
+
+/// What to define so that a running VM gets this device again.
+fn without_runtime_parts(device: &Element) -> Element {
+    let mut result = device.clone();
+    let values: Vec<_> = flatten(device)
+        .into_iter()
+        .map(|(path, value)| ValueChange {
+            path,
+            old: Some(value),
+            new: None,
+        })
+        .filter(|value| is_runtime_value(device, value) && !is_under(&value.path, "address"))
+        .collect();
+    for value in &values {
+        let end = value.path.find('[').unwrap_or(value.path.len());
+        if value.path.contains(['@', '[']) {
+            result.set(&value.path[..end], None);
+        } else {
+            result.remove(&value.path);
+        }
+    }
+    for name in ["alias", "backingStore", "mirror", "virtualport"] {
+        if values.iter().any(|value| is_under(&value.path, name)) {
+            result.remove(name);
+        }
+    }
+    result
+}
+
 fn copy_setting(from: &DomainDef, to: &mut DomainDef, name: &str) {
     if let Some(attribute) = name.strip_prefix('@') {
         let value = from.element().attribute(attribute).map(str::to_owned);
@@ -705,6 +817,89 @@ mod tests {
             })
             .collect();
         assert_eq!(items, ["cpu", "title", "interface", "video"]);
+    }
+
+    #[test]
+    fn undoing_gives_the_old_values_back() {
+        let old = inactive();
+        let mut new = old.clone();
+        new.set_vcpus(2, 4);
+        new.set_memory(3 << 30, 5 << 30);
+        new.set_cpu(&crate::CpuModel::Custom("Nehalem".into()));
+        new.set_title(Some("New"));
+        new.set_firmware(crate::Firmware::Uefi { secure_boot: true });
+        new.set_app_data(&AppData {
+            favourite: true,
+            ..AppData::default()
+        });
+        let mut disks = new.disks_mut();
+        let mut disk = disks.next().unwrap();
+        disk.set_cache(Some(crate::CacheMode::Unsafe));
+        disk.set_shareable(true);
+        disk.set_serial(Some("1"));
+        drop(disks);
+        new.set_disk_bus(&DeviceRef::new("disk", 1), DiskBus::Scsi);
+        new.videos_mut()
+            .next()
+            .unwrap()
+            .set_model(&crate::VideoModel::Vga);
+        new.remove_device(&DeviceRef::new("watchdog", 0));
+        let nic = Interface::new(&NicSource::Bridge("br0".into()), NicModel::Virtio);
+        new.add_device(nic.0);
+
+        // One part of a device.
+        let is_disk = |change: &&Change| match &change.item {
+            Item::Device { old: Some(old), .. } => *old == DeviceRef::new("disk", 0),
+            _ => false,
+        };
+        let changes = diff(&old, &new);
+        let disk = changes.iter().find(is_disk).unwrap();
+        undo(&old, &mut new, disk, Some(&["driver@cache"]));
+        let disk = new.disks().next().unwrap();
+        assert_eq!(disk.cache(), old.disks().next().unwrap().cache());
+        assert!(disk.shareable());
+
+        for _ in 0..diff(&old, &new).len() {
+            let changes = diff(&old, &new);
+            if let Some(change) = changes.iter().find(|change| !is_address(&change.values)) {
+                undo(&old, &mut new, change, None);
+            }
+        }
+        let mut left = diff(&old, &new);
+        left.retain(|change| !is_address(&change.values));
+        assert_eq!(describe(&left), [""; 0]);
+        assert_eq!(old.disks().count(), new.disks().count());
+    }
+
+    fn is_address(values: &[ValueChange]) -> bool {
+        values.iter().all(|value| is_under(&value.path, "address"))
+    }
+
+    #[test]
+    fn undoing_the_removal_of_a_running_device() {
+        let live = DomainDef::parse(LIVE).unwrap();
+        let mut edited = inactive();
+        for tag in ["disk", "interface", "graphics", "channel"] {
+            edited.remove_device(&DeviceRef::new(tag, 0));
+        }
+        let pending = |edited: &DomainDef| {
+            let mut changes = pending_changes(&live, edited);
+            // The provider asks libvirt for the processor in another way.
+            changes.retain(|change| change.item != Item::Setting("cpu".into()));
+            changes
+        };
+        let changes = pending(&edited);
+        assert_eq!(changes.len(), 4, "{:#?}", describe(&changes));
+        for change in &changes {
+            undo(&live, &mut edited, change, None);
+        }
+        assert_eq!(pending(&edited), []);
+        let left = diff(&inactive(), &edited);
+        assert!(
+            left.iter().all(|change| is_address(&change.values)),
+            "{:#?}",
+            describe(&left)
+        );
     }
 
     #[test]

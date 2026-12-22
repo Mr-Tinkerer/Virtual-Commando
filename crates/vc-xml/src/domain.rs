@@ -206,6 +206,13 @@ impl DomainDef {
         }
     }
 
+    /// Puts `new`, which has to be the same kind of device, in its place.
+    pub fn replace_device(&mut self, device: &DeviceRef, new: Element) {
+        if let Some(element) = self.device_mut(device) {
+            element.put(new);
+        }
+    }
+
     pub fn remove_device(&mut self, device: &DeviceRef) -> Option<Element> {
         let copy = self.device(device)?.clone();
         let mut index = 0;
