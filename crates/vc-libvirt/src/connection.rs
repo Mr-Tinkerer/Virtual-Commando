@@ -3,7 +3,7 @@
 
 use std::any::Any;
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
 use async_channel::Receiver;
@@ -16,6 +16,7 @@ use virtual_commando_core::{
 };
 use virtual_commando_xml::DomainDef;
 
+use crate::apply::{self, ApplyReport, DomainEdit};
 use crate::domain::{lookup, power};
 use crate::error::from_virt;
 use crate::provider::PROVIDER_ID;
@@ -34,6 +35,8 @@ pub struct LibvirtConnection {
     shared: Arc<Shared>,
     sync: Sender<Message>,
     updates: Receiver<ModelUpdate>,
+    /// Held while changing a VM, because that reads its definition first.
+    applying: Arc<Mutex<()>>,
 }
 
 impl LibvirtConnection {
@@ -64,6 +67,33 @@ impl LibvirtConnection {
             shared,
             sync,
             updates,
+            applying: Arc::default(),
+        })
+    }
+
+    /// Starts changing the settings of a VM. Pass the result to
+    /// `apply_changes`.
+    pub fn edit(&self, vm: &VmId) -> BoxFuture<'static, Result<DomainEdit, VcError>> {
+        let id = vm.clone();
+        self.call(move |connect| Ok(DomainEdit::new(apply::read_for_edit(connect, &id)?)))
+    }
+
+    /// Stores the changes, and makes as many of them as possible in the
+    /// running VM. An error means that nothing changed.
+    pub fn apply_changes(
+        &self,
+        vm: &VmId,
+        edit: DomainEdit,
+    ) -> BoxFuture<'static, Result<ApplyReport, VcError>> {
+        let (id, sync) = (vm.clone(), self.sync.clone());
+        let applying = Arc::clone(&self.applying);
+        self.call(move |connect| {
+            // A panic in another call leaves nothing half done here.
+            let _guard = applying.lock().unwrap_or_else(PoisonError::into_inner);
+            let report = apply::apply(connect, &id, &edit)?;
+            // Not every change has an event, such as the number of vCPUs.
+            let _ = sync.send(Message::Refresh(id));
+            Ok(report)
         })
     }
 

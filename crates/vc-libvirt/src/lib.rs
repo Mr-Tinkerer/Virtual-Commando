@@ -6,6 +6,7 @@
 //! `virt::Connect` must never be part of the public API, so that the app
 //! cannot make a blocking libvirt call.
 
+mod apply;
 mod connection;
 mod console;
 mod domain;
@@ -19,6 +20,7 @@ mod stats;
 mod sync;
 mod workers;
 
+pub use apply::{ApplyReport, DomainEdit, Outcome};
 pub use connection::LibvirtConnection;
 pub use domain::DomainState;
 pub use error::{FIX_JOIN_GROUP, FIX_START_SERVICE};

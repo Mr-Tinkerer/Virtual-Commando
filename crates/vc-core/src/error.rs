@@ -23,6 +23,8 @@ pub enum ErrorKind {
     NotFound,
     /// Not possible in the VM's current state, such as pausing a stopped VM.
     InvalidState,
+    /// Someone else changed the same thing in the meantime.
+    Conflict,
     /// The provider or this host cannot do it at all. See `Capabilities`.
     Unsupported,
     /// Anything else the provider reported.

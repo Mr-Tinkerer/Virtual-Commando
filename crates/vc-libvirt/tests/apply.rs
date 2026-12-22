@@ -1,0 +1,326 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+//! Settings are stored and come back unchanged. All tests share the state of
+//! `test:///default`, so each has its own VM.
+
+use std::sync::Arc;
+
+use virt::connect::Connect;
+use virt::domain::Domain;
+use virt::sys;
+use virtual_commando_core::test_support::{block_on, conformance::Model};
+use virtual_commando_core::{AuthBroker, Connection, ErrorKind, Provider, Uri, VcError, VmId};
+use virtual_commando_libvirt::{
+    ApplyReport, DomainEdit, DomainState, LibvirtConnection, LibvirtProvider, Outcome,
+};
+use virtual_commando_xml::*;
+
+struct Vm {
+    connection: Arc<dyn Connection>,
+    domain: Domain,
+    id: VmId,
+}
+
+impl Vm {
+    fn define(name: &str) -> Self {
+        let connect = Connect::open(Some("test:///default")).unwrap();
+        let domain = connect
+            .define_domain_xml(&format!(
+                "<domain type='test'><name>{name}</name><memory unit='MiB'>512</memory>\
+                 <vcpu>2</vcpu><os><type arch='x86_64' machine='q35'>hvm</type></os>\
+                 <metadata><other:data xmlns:other='http://example.org/1'><other:x y='1'/></other:data></metadata>\
+                 <devices><graphics type='vnc' passwd='secret'/>\
+                 <disk type='file' device='disk'><driver name='qemu' type='qcow2'/>\
+                 <source file='/a.qcow2'/><target dev='vda' bus='virtio'/></disk>\
+                 <interface type='network'><source network='default'/><model type='virtio'/></interface>\
+                 </devices></domain>"
+            ))
+            .unwrap();
+        let id = VmId::new(domain.uuid_string().unwrap());
+        // Only now, so that the first list has the VM.
+        let uri = Uri::parse("test:///default").unwrap();
+        let connection = block_on(LibvirtProvider.connect(&uri, AuthBroker::unattended())).unwrap();
+        Self {
+            connection,
+            domain,
+            id,
+        }
+    }
+
+    fn libvirt(&self) -> &LibvirtConnection {
+        self.connection.as_any().downcast_ref().unwrap()
+    }
+
+    fn edit(&self, change: impl FnOnce(&mut DomainDef)) -> DomainEdit {
+        let mut edit = block_on(self.libvirt().edit(&self.id)).unwrap();
+        change(&mut edit.definition);
+        edit
+    }
+
+    fn apply(&self, edit: DomainEdit) -> Result<ApplyReport, VcError> {
+        block_on(self.libvirt().apply_changes(&self.id, edit))
+    }
+
+    fn stored(&self) -> DomainDef {
+        let flags = sys::VIR_DOMAIN_XML_INACTIVE | sys::VIR_DOMAIN_XML_SECURE;
+        DomainDef::parse(self.domain.xml_desc(flags).unwrap()).unwrap()
+    }
+
+    fn live(&self) -> DomainDef {
+        DomainDef::parse(self.domain.xml_desc(0).unwrap()).unwrap()
+    }
+}
+
+impl Drop for Vm {
+    fn drop(&mut self) {
+        let _ = self.domain.destroy();
+        self.domain.undefine().unwrap();
+    }
+}
+
+/// Nothing that `wanted` says is missing from `stored`.
+fn assert_stored(wanted: &DomainDef, stored: &DomainDef) {
+    for change in diff(wanted, stored) {
+        for value in &change.values {
+            assert_eq!(value.old, None, "{:?}: {}", change.item, value.path);
+        }
+    }
+}
+
+#[test]
+fn every_kind_of_edit_comes_back_unchanged() {
+    let vm = Vm::define("edit-all");
+    let edit = vm.edit(|vm| {
+        vm.set_title(Some("Title & more"));
+        vm.set_description(Some("Line 1\nLine 2"));
+        vm.set_os_id(Some("http://fedoraproject.org/fedora/44"));
+        vm.set_app_data(&AppData {
+            icon: Some("server".into()),
+            folder: Some("Work/Dev".into()),
+            favourite: true,
+            notes: Some("<b>not markup</b>\n".into()),
+            pending_rename: None,
+            console: Some("spice".into()),
+        });
+        vm.set_vcpus(2, 6);
+        vm.set_cpu(&CpuModel::HostPassthrough);
+        vm.set_memory(1 << 30, 2 << 30);
+        vm.set_shared_memory(true);
+        vm.set_boot_menu(Some(true));
+
+        let mut disk = Disk::new(DiskDevice::Disk, DiskBus::Scsi, DiskFormat::Raw);
+        disk.set_source(Some(&DiskSource::Block("/dev/sdx".into())));
+        disk.set_cache(Some(CacheMode::None));
+        disk.set_serial(Some("123"));
+        let disk = vm.add_disk(disk);
+        let cdrom = Disk::new(DiskDevice::CdRom, DiskBus::Sata, DiskFormat::Raw);
+        vm.add_disk(cdrom);
+        let mut nic = Interface::new(&NicSource::User(UserBackend::Slirp), NicModel::E1000e);
+        nic.set_link_up(false);
+        let nic = vm.add_device(nic.0);
+        vm.set_boot_order(&[nic, disk]);
+
+        let mut video = Video::new(VideoModel::Virtio);
+        video.set_heads(Some(2));
+        vm.add_device(video.0);
+        vm.add_device(Graphics::spice().0);
+        let usb = UsbDevice::Id {
+            vendor: 0x1234,
+            product: 0xbeef,
+        };
+        vm.add_device(HostDevice::new_usb(&usb).0);
+        let tpm = TpmBackend::Emulator(Some(TpmVersion::V2));
+        vm.add_device(Tpm::new(TpmModel::Crb, &tpm).0);
+        vm.add_device(Rng::new(&RngBackend::Random("/dev/urandom".into())).0);
+        vm.add_device(Channel::guest_agent().0);
+        vm.add_device(Channel::spice_agent().0);
+        vm.add_device(Filesystem::new(&FilesystemDriver::Virtiofs, "/srv", "share").0);
+    });
+    let wanted = edit.definition.clone();
+    let changes = edit.changes();
+    let report = vm.apply(edit).unwrap();
+    assert_eq!(report.changes.len(), changes.len());
+    assert!(!report.needs_shutdown());
+    let stored = vm.stored();
+    assert_stored(&wanted, &stored);
+    assert_eq!(stored.app_data(), wanted.app_data());
+    assert_eq!(stored.graphics().next().unwrap().password(), Some("secret"));
+    assert!(stored.metadata("http://example.org/1").is_some());
+
+    // Now nothing is left to do.
+    let report = vm.apply(vm.edit(|_| {})).unwrap();
+    assert_eq!(report, ApplyReport::default());
+    assert_eq!(vm.stored(), stored);
+
+    // Removing works too.
+    let edit = vm.edit(|vm| {
+        while vm.remove_device(&DeviceRef::new("disk", 0)).is_some() {}
+        vm.set_app_data(&AppData::default());
+    });
+    vm.apply(edit).unwrap();
+    assert_eq!(vm.stored().disks().count(), 0);
+    assert_eq!(vm.stored().app_data(), AppData::default());
+}
+
+#[test]
+fn metadata_alone_leaves_the_definition_as_it_is() {
+    let vm = Vm::define("edit-metadata");
+    vm.domain.create().unwrap();
+    let before = vm.stored();
+    let edit = vm.edit(|vm| {
+        vm.set_title(Some("New"));
+        vm.set_description(Some("What it is for"));
+        vm.set_app_data(&AppData {
+            favourite: true,
+            folder: Some("A".into()),
+            ..AppData::default()
+        });
+    });
+    let wanted = edit.definition.clone();
+    let report = vm.apply(edit).unwrap();
+    let done = report.changes.iter().all(|(_, o)| *o == Outcome::Applied);
+    assert!(done && report.changes.len() == 3, "{report:#?}");
+    assert_eq!(diff(&wanted, &vm.stored()), []);
+    assert_eq!(vm.live().title(), Some("New"));
+    assert_eq!(vm.live().app_data(), wanted.app_data());
+
+    let edit = vm.edit(|vm| {
+        vm.set_title(None);
+        vm.set_description(None);
+        vm.set_app_data(&AppData::default());
+    });
+    vm.apply(edit).unwrap();
+    assert_eq!(diff(&before, &vm.stored()), []);
+    assert_eq!(vm.live().app_data(), AppData::default());
+}
+
+#[test]
+fn changes_to_a_running_vm_wait_until_it_can_have_them() {
+    let vm = Vm::define("edit-running");
+    vm.domain.create().unwrap();
+    let mut model = Model::new(&vm.connection);
+    model.sync();
+    assert!(!model.vms[&vm.id].pending_changes);
+
+    let before = vm.stored();
+    let edit = vm.edit(|vm| {
+        vm.set_cpu(&CpuModel::HostPassthrough);
+        vm.set_memory(256 << 20, 512 << 20);
+    });
+    let report = vm.apply(edit).unwrap();
+    let outcome = |name: &str| {
+        let item = Item::Setting(name.into());
+        let found = report
+            .changes
+            .iter()
+            .find(|(change, _)| change.item == item);
+        found.unwrap().1.clone()
+    };
+    assert_eq!(outcome("cpu"), Outcome::NextStart(None));
+    assert_eq!(outcome("currentMemory"), Outcome::Applied);
+    assert!(report.needs_shutdown());
+    assert_eq!(vm.live().memory(), Some(256 << 20));
+    assert_eq!(vm.live().cpu(), CpuModel::Default);
+    model.wait_for("the pending change", |model, _| {
+        model.vms[&vm.id].pending_changes
+    });
+    let state = model.vms[&vm.id].data.get::<DomainState>().unwrap();
+    assert_eq!(state.pending.len(), 1);
+
+    // Taking it back leaves nothing to wait for.
+    let report = vm.apply(vm.edit(|vm| *vm = before)).unwrap();
+    assert!(!report.needs_shutdown(), "{report:#?}");
+    model.wait_for("no pending change", |model, _| {
+        !model.vms[&vm.id].pending_changes
+    });
+}
+
+#[test]
+fn edits_from_two_programs_are_combined_or_refused() {
+    let vm = Vm::define("edit-conflict");
+    let first = vm.edit(|vm| vm.set_vcpus(4, 4));
+    let second = vm.edit(|vm| vm.set_memory(1 << 30, 1 << 30));
+    let third = vm.edit(|vm| vm.set_vcpus(8, 8));
+    vm.apply(first).unwrap();
+    vm.apply(second).unwrap();
+    let error = vm.apply(third).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Conflict);
+    assert_eq!(error.detail().unwrap().message, "vcpu");
+    let stored = vm.stored();
+    assert_eq!((stored.vcpus(), stored.memory()), (4, Some(1 << 30)));
+}
+
+#[test]
+fn refused_settings_change_nothing() {
+    let vm = Vm::define("edit-refused");
+    let before = vm.stored();
+    let unknown = vm.edit(|vm| {
+        vm.add_device(Element::new("teleporter"));
+    });
+    let mut unchecked = unknown.clone();
+    let error = vm.apply(unknown).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Failed);
+    assert!(error.detail().is_some());
+    assert_eq!(vm.stored(), before);
+
+    unchecked.validate = false;
+    vm.apply(unchecked).unwrap();
+    assert_eq!(diff(&vm.stored(), &before), []);
+
+    for edit in [
+        vm.edit(|vm| vm.set_name(Some("other"))),
+        vm.edit(|vm| vm.set_uuid(Some("6b0d3c2e-0000-4000-8000-000000000000"))),
+        vm.edit(|vm| vm.set_uuid(None)),
+    ] {
+        let error = vm.apply(edit).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Unsupported);
+    }
+    assert_eq!(vm.stored(), before);
+}
+
+#[test]
+fn a_vm_that_is_gone_cannot_be_edited() {
+    let vm = Vm::define("edit-gone");
+    let missing = VmId::new("6b0d3c2e-0000-4000-8000-000000000000");
+    let error = block_on(vm.libvirt().edit(&missing)).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::NotFound);
+}
+
+#[test]
+fn a_saved_vm_continues_with_its_old_settings() {
+    let vm = Vm::define("edit-saved");
+    vm.domain.create().unwrap();
+    vm.domain.managed_save(0).unwrap();
+    let report = vm.apply(vm.edit(|vm| vm.set_vcpus(4, 4))).unwrap();
+    assert_eq!(report.changes[0].1, Outcome::NextStart(None));
+    assert_eq!(vm.stored().vcpus(), 4);
+    vm.domain.managed_save_remove(0).unwrap();
+}
+
+#[test]
+fn a_temporary_vm_has_no_next_start() {
+    let connection = {
+        let uri = Uri::parse("test:///default").unwrap();
+        block_on(LibvirtProvider.connect(&uri, AuthBroker::unattended())).unwrap()
+    };
+    let connect = Connect::open(Some("test:///default")).unwrap();
+    let xml = "<domain type='test'><name>edit-transient</name><memory>1024</memory>\
+               <os><type>hvm</type></os></domain>";
+    let domain = connect.create_domain_xml(xml, 0).unwrap();
+    let id = VmId::new(domain.uuid_string().unwrap());
+    let libvirt: &LibvirtConnection = connection.as_any().downcast_ref().unwrap();
+    let mut edit = block_on(libvirt.edit(&id)).unwrap();
+    edit.definition.set_title(Some("Now"));
+    edit.definition.set_cpu(&CpuModel::HostPassthrough);
+    let report = block_on(libvirt.apply_changes(&id, edit)).unwrap();
+    for (change, outcome) in &report.changes {
+        match &change.item {
+            Item::Setting(name) if name == "title" => assert_eq!(*outcome, Outcome::Applied),
+            _ => assert!(matches!(outcome, Outcome::Failed(_)), "{outcome:?}"),
+        }
+    }
+    let live = DomainDef::parse(domain.xml_desc(0).unwrap()).unwrap();
+    assert_eq!(live.title(), Some("Now"));
+    domain.destroy().unwrap();
+}

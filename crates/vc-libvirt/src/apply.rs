@@ -1,0 +1,634 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+//! Applies changed settings to a VM (doc 04, section 6).
+//!
+//! The new definition is stored first, which also lets libvirt check it. If
+//! the VM is running, each change is then made there too where that is
+//! possible. What is not possible stays a pending change, so a failure while
+//! hot-plugging never loses an edit.
+
+use gettextrs::gettext;
+use virt::connect::Connect;
+use virt::domain::Domain;
+use virt::error::{Error, ErrorNumber};
+use virt::sys;
+use virtual_commando_core::{ErrorKind, VcError, VmId};
+use virtual_commando_xml::{
+    AppData, Change, Conflict, DeviceRef, DiskSource, DomainDef, Element, Item, diff,
+    match_devices, merge,
+};
+
+use crate::domain::{definition, has_managed_save, lookup, pending};
+use crate::error::{detail, from_virt};
+
+const LIVE: u32 = sys::VIR_DOMAIN_AFFECT_LIVE;
+const CONFIG: u32 = sys::VIR_DOMAIN_AFFECT_CONFIG;
+
+/// Changes to a VM that are not applied yet. `LibvirtConnection::edit` makes
+/// one.
+#[derive(Clone, Debug)]
+pub struct DomainEdit {
+    base: DomainDef,
+    /// Change this one.
+    pub definition: DomainDef,
+    /// Have libvirt refuse settings that it does not know. Without this, it
+    /// drops them silently.
+    pub validate: bool,
+    keep: Vec<DeviceRef>,
+    disk_sizes: Vec<(String, u64)>,
+}
+
+impl DomainEdit {
+    pub(crate) fn new(base: DomainDef) -> Self {
+        Self {
+            definition: base.clone(),
+            base,
+            validate: true,
+            keep: Vec::new(),
+            disk_sizes: Vec::new(),
+        }
+    }
+
+    /// The definition that the edit started from.
+    pub fn original(&self) -> &DomainDef {
+        &self.base
+    }
+
+    /// What is different so far, apart from disk sizes.
+    pub fn changes(&self) -> Vec<Change> {
+        diff(&self.base, &self.definition)
+    }
+
+    /// Leaves a removed device in the running VM until that shuts down.
+    /// `device` is its place in `original()`.
+    pub fn keep_until_shutdown(&mut self, device: DeviceRef) {
+        self.keep.push(device);
+    }
+
+    /// Makes a disk larger. `target` is its name in the VM, such as `vda`.
+    pub fn grow_disk(&mut self, target: &str, bytes: u64) {
+        self.disk_sizes.retain(|(other, _)| other != target);
+        self.disk_sizes.push((target.into(), bytes));
+    }
+}
+
+/// What happened to a change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// It is done.
+    Applied,
+    /// The guest was asked to let go of the device, and has not done so yet.
+    Requested,
+    /// It is stored, and happens when the VM next starts. The error is there
+    /// when it could have worked right away, but did not.
+    NextStart(Option<VcError>),
+    /// It did not happen at all.
+    Failed(VcError),
+}
+
+/// What `LibvirtConnection::apply_changes` did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ApplyReport {
+    pub changes: Vec<(Change, Outcome)>,
+    /// The disks that were to grow, by their names in the VM.
+    pub disks: Vec<(String, Outcome)>,
+}
+
+impl ApplyReport {
+    /// Whether the VM has to shut down for some of the changes.
+    pub fn needs_shutdown(&self) -> bool {
+        self.changes
+            .iter()
+            .any(|(_, outcome)| matches!(outcome, Outcome::NextStart(_)))
+    }
+}
+
+/// Reads what an edit starts from. That includes passwords, which would
+/// otherwise get lost when the definition is stored again.
+pub fn read_for_edit(connect: &Connect, id: &VmId) -> Result<DomainDef, VcError> {
+    let virt = |error: Error| from_virt(&error);
+    let domain = lookup(connect, id).map_err(virt)?;
+    let mut flags = sys::VIR_DOMAIN_XML_SECURE;
+    if domain.is_persistent().map_err(virt)? {
+        flags |= sys::VIR_DOMAIN_XML_INACTIVE;
+    }
+    Ok(definition(&domain, flags)?)
+}
+
+pub fn apply(connect: &Connect, id: &VmId, edit: &DomainEdit) -> Result<ApplyReport, VcError> {
+    let virt = |error: Error| from_virt(&error);
+    let domain = lookup(connect, id).map_err(virt)?;
+    let current = read_for_edit(connect, id)?;
+    let wanted = merge(&edit.base, &edit.definition, &current).map_err(conflict)?;
+    check_identity(&current, &wanted)?;
+    let changes = diff(&current, &wanted);
+    let active = domain.is_active().map_err(virt)?;
+    let persistent = domain.is_persistent().map_err(virt)?;
+
+    let outcomes = if changes.is_empty() {
+        Vec::new()
+    } else if !persistent {
+        let live = Live {
+            domain: &domain,
+            before: &current,
+            wanted: &wanted,
+            stored: &wanted,
+            keep: &[],
+        };
+        let failed = |outcome| match outcome {
+            // There is no next start.
+            Outcome::NextStart(reason) => {
+                Outcome::Failed(reason.unwrap_or_else(VcError::unsupported))
+            }
+            outcome => outcome,
+        };
+        live.apply(&changes).into_iter().map(failed).collect()
+    } else {
+        store(connect, &domain, &current, &wanted, &changes, edit.validate)?;
+        if active {
+            after_storing(&domain, edit, &current, &wanted, &changes)
+        } else if has_managed_save(&domain).unwrap_or(false) {
+            // It continues with the settings that it was saved with.
+            vec![Outcome::NextStart(None); changes.len()]
+        } else {
+            vec![Outcome::Applied; changes.len()]
+        }
+    };
+    let disks = edit
+        .disk_sizes
+        .iter()
+        .map(|(target, bytes)| {
+            let result = grow_disk(connect, &domain, &wanted, active, target, *bytes);
+            let outcome = result.map_or_else(Outcome::Failed, |()| Outcome::Applied);
+            (target.clone(), outcome)
+        })
+        .collect();
+    Ok(ApplyReport {
+        changes: changes.into_iter().zip(outcomes).collect(),
+        disks,
+    })
+}
+
+fn conflict(Conflict(changes): Conflict) -> VcError {
+    let paths: Vec<_> = changes
+        .iter()
+        .flat_map(|change| {
+            let item = match &change.item {
+                Item::Setting(name) => name.as_str(),
+                Item::Metadata(namespace) => namespace,
+                Item::Device { .. } => change.device_tag().unwrap_or_default(),
+            };
+            change
+                .values
+                .iter()
+                .map(move |value| format!("{item} {}", value.path).trim_end().to_owned())
+        })
+        .collect();
+    VcError::new(
+        ErrorKind::Conflict,
+        gettext("Another program changed the same settings of this virtual machine"),
+    )
+    .with_detail(virtual_commando_core::ErrorDetail {
+        message: paths.join(", "),
+        source: "virtual-commando".into(),
+        code: "conflict".into(),
+    })
+}
+
+/// With another UUID, libvirt would make a second VM.
+fn check_identity(current: &DomainDef, wanted: &DomainDef) -> Result<(), VcError> {
+    if current.uuid() == wanted.uuid() && current.name() == wanted.name() {
+        return Ok(());
+    }
+    Err(VcError::new(
+        ErrorKind::Unsupported,
+        gettext("The name and UUID of a virtual machine cannot be changed in its settings"),
+    ))
+}
+
+fn store(
+    connect: &Connect,
+    domain: &Domain,
+    current: &DomainDef,
+    wanted: &DomainDef,
+    changes: &[Change],
+    validate: bool,
+) -> Result<(), VcError> {
+    // Moving a VM to another folder should not touch the rest of it.
+    if changes.iter().all(|change| is_metadata(&change.item)) {
+        for change in changes {
+            if let Err(error) = set_metadata(domain, wanted, &change.item, CONFIG) {
+                // All or nothing, as with a new definition.
+                for change in changes {
+                    let _ = set_metadata(domain, current, &change.item, CONFIG);
+                }
+                return Err(from_virt(&error));
+            }
+        }
+        return Ok(());
+    }
+    let flags = if validate {
+        sys::VIR_DOMAIN_DEFINE_VALIDATE
+    } else {
+        0
+    };
+    connect
+        .define_domain_xml_flags(&wanted.xml(), flags)
+        .map(drop)
+        .map_err(|error| {
+            use ErrorNumber as E;
+            match error.code().known() {
+                Some(
+                    E::XmlError
+                    | E::XmlDetail
+                    | E::XmlInvalidSchema
+                    | E::ConfigUnsupported
+                    | E::InvalidArg
+                    | E::InternalError,
+                ) => VcError::new(
+                    ErrorKind::Failed,
+                    gettext("libvirt does not accept these settings"),
+                )
+                .with_detail(detail(&error)),
+                _ => from_virt(&error),
+            }
+        })
+}
+
+fn is_metadata(item: &Item) -> bool {
+    match item {
+        Item::Setting(name) => matches!(name.as_str(), "title" | "description"),
+        Item::Metadata(_) => true,
+        Item::Device { .. } => false,
+    }
+}
+
+fn set_metadata(domain: &Domain, wanted: &DomainDef, item: &Item, flags: u32) -> Result<(), Error> {
+    let (kind, value, key, uri) = match item {
+        Item::Metadata(namespace) => {
+            let prefix = wanted.metadata(namespace).map(Element::prefix);
+            // libvirt cannot use an empty prefix.
+            let prefix = prefix.filter(|prefix| !prefix.is_empty());
+            let key = if namespace == AppData::NAMESPACE {
+                AppData::PREFIX
+            } else {
+                prefix.unwrap_or("ns")
+            };
+            let value = wanted.plain_metadata(namespace);
+            let key = value.is_some().then_some(key);
+            let kind = sys::VIR_DOMAIN_METADATA_ELEMENT;
+            (kind, value, key, Some(namespace.as_str()))
+        }
+        Item::Setting(name) if name == "title" => {
+            let title = wanted.title().map(str::to_owned);
+            (sys::VIR_DOMAIN_METADATA_TITLE, title, None, None)
+        }
+        _ => {
+            let description = wanted.description().map(str::to_owned);
+            let kind = sys::VIR_DOMAIN_METADATA_DESCRIPTION;
+            (kind, description, None, None)
+        }
+    };
+    domain.set_metadata(kind as i32, value.as_deref(), key, uri, flags)
+}
+
+/// Makes the stored changes in the running VM too.
+fn after_storing(
+    domain: &Domain,
+    edit: &DomainEdit,
+    current: &DomainDef,
+    wanted: &DomainDef,
+    changes: &[Change],
+) -> Vec<Outcome> {
+    // libvirt fills in more, such as the address of a new network card.
+    let flags = sys::VIR_DOMAIN_XML_INACTIVE | sys::VIR_DOMAIN_XML_SECURE;
+    let stored = match definition(domain, flags) {
+        Ok(stored) => stored,
+        Err(error) => {
+            let reason = Some(VcError::from(error));
+            return vec![Outcome::NextStart(reason); changes.len()];
+        }
+    };
+    let keep: Vec<_> = match_devices(&edit.base, current)
+        .into_iter()
+        .filter(|(base, _)| base.as_ref().is_some_and(|base| edit.keep.contains(base)))
+        .filter_map(|(_, current)| current)
+        .collect();
+    let live = Live {
+        domain,
+        before: current,
+        wanted,
+        stored: &stored,
+        keep: &keep,
+    };
+    live.apply(changes)
+}
+
+/// Changes a running VM.
+struct Live<'a> {
+    domain: &'a Domain,
+    /// The definition that the changes start from.
+    before: &'a DomainDef,
+    /// The definition with the changes, as we wrote it.
+    wanted: &'a DomainDef,
+    /// The same, as libvirt stored it.
+    stored: &'a DomainDef,
+    /// Devices of `before` that stay until the VM shuts down.
+    keep: &'a [DeviceRef],
+}
+
+/// Finds the partner of a device in the result of `match_devices`.
+fn partner(
+    pairs: &[(Option<DeviceRef>, Option<DeviceRef>)],
+    device: &DeviceRef,
+) -> Option<DeviceRef> {
+    let pair = pairs.iter().find(|(from, _)| from.as_ref() == Some(device));
+    pair.and_then(|(_, to)| to.clone())
+}
+
+impl Live<'_> {
+    fn read(&self) -> Result<DomainDef, VcError> {
+        Ok(definition(self.domain, sys::VIR_DOMAIN_XML_SECURE)?)
+    }
+
+    /// The outcomes are in the order of `changes`.
+    fn apply(&self, changes: &[Change]) -> Vec<Outcome> {
+        let mut order: Vec<usize> = (0..changes.len()).collect();
+        // Removing first makes room, and disks need their controller.
+        order.sort_by_key(|index| {
+            let change = &changes[*index];
+            match change.device_tag() {
+                _ if change.is_removed_device() => 0,
+                Some("controller") => 1,
+                _ => 2,
+            }
+        });
+        let mut outcomes = vec![Outcome::NextStart(None); changes.len()];
+        for index in order {
+            outcomes[index] = self
+                .apply_one(&changes[index])
+                .unwrap_or_else(|error| Outcome::NextStart(Some(error)));
+        }
+        outcomes
+    }
+
+    fn apply_one(&self, change: &Change) -> Result<Outcome, VcError> {
+        match &change.item {
+            item if is_metadata(item) => {
+                set_metadata(self.domain, self.wanted, item, LIVE)
+                    .map_err(|error| from_virt(&error))?;
+                Ok(Outcome::Applied)
+            }
+            Item::Setting(name) => self.apply_setting(name, change),
+            Item::Metadata(_) => Ok(Outcome::NextStart(None)),
+            Item::Device { old, new } => self.apply_device(old.as_ref(), new.as_ref(), change),
+        }
+    }
+
+    fn apply_setting(&self, name: &str, change: &Change) -> Result<Outcome, VcError> {
+        let live = self.read()?;
+        match name {
+            "currentMemory" => {
+                let bytes = self.wanted.memory().unwrap_or_default();
+                if live.max_memory().is_none_or(|max| bytes > max) {
+                    return Ok(Outcome::NextStart(None));
+                }
+                self.domain
+                    .set_memory_flags(bytes / 1024, LIVE)
+                    .map_err(|error| from_virt(&error))?;
+                Ok(Outcome::Applied)
+            }
+            "vcpu" if live.max_vcpus() == self.wanted.max_vcpus() => {
+                let count = self.wanted.vcpus();
+                if count != live.vcpus() {
+                    self.domain
+                        .set_vcpus_flags(count, LIVE)
+                        .map_err(|error| from_virt(&error))?;
+                }
+                // The rest is which host processors to use.
+                Ok(if change.only_touches(&["@current"]) {
+                    Outcome::Applied
+                } else {
+                    Outcome::NextStart(None)
+                })
+            }
+            _ => {
+                let waits = pending(self.domain, &live, self.stored)
+                    .iter()
+                    .any(|pending| pending.item == change.item);
+                Ok(if waits {
+                    Outcome::NextStart(None)
+                } else {
+                    Outcome::Applied
+                })
+            }
+        }
+    }
+
+    fn apply_device(
+        &self,
+        old: Option<&DeviceRef>,
+        new: Option<&DeviceRef>,
+        change: &Change,
+    ) -> Result<Outcome, VcError> {
+        let live = self.read()?;
+        let Some(new) = new else {
+            let Some(old) = old else {
+                return Ok(Outcome::Applied);
+            };
+            return self.detach(&live, old);
+        };
+        let stored = partner(&match_devices(self.wanted, self.stored), new);
+        let Some(stored) = stored else {
+            // libvirt merged it with something else.
+            return Ok(Outcome::NextStart(None));
+        };
+        let waiting = pending(self.domain, &live, self.stored);
+        let waits = waiting.iter().find_map(|change| match &change.item {
+            Item::Device { old, new } if new.as_ref() == Some(&stored) => Some(old),
+            _ => None,
+        });
+        let (Some(in_live), Some(element)) = (waits, self.stored.device(&stored)) else {
+            // For example, because this undoes a pending change.
+            return Ok(Outcome::Applied);
+        };
+        match in_live {
+            None => {
+                if !can_hot_plug(element) {
+                    return Ok(Outcome::NextStart(None));
+                }
+                let mut element = element.clone();
+                let chosen = self.wanted.device(new);
+                if chosen.is_some_and(|chosen| chosen.find("address").is_none()) {
+                    // It is free in the stored definition, but may not be here.
+                    element.remove("address");
+                }
+                self.domain
+                    .attach_device_flags(&element.to_string(), LIVE)
+                    .map_err(|error| from_virt(&error))?;
+            }
+            Some(in_live) => {
+                let Some(running) = live.device(in_live) else {
+                    return Ok(Outcome::NextStart(None));
+                };
+                if !can_update(running, change) {
+                    return Ok(Outcome::NextStart(None));
+                }
+                let updated = transplant(running, element, change);
+                self.domain
+                    .update_device_flags(&updated.to_string(), LIVE)
+                    .map_err(|error| from_virt(&error))?;
+            }
+        }
+        Ok(Outcome::Applied)
+    }
+
+    fn detach(&self, live: &DomainDef, old: &DeviceRef) -> Result<Outcome, VcError> {
+        let find = |live: &DomainDef| {
+            let device = partner(&match_devices(self.before, live), old)?;
+            live.device(&device).cloned()
+        };
+        let Some(running) = find(live) else {
+            return Ok(Outcome::Applied);
+        };
+        if self.keep.contains(old) || !can_hot_plug(&running) {
+            return Ok(Outcome::NextStart(None));
+        }
+        self.domain
+            .detach_device_flags(&running.to_string(), LIVE)
+            .map_err(|error| from_virt(&error))?;
+        // libvirt waits a few seconds for the guest, and says nothing if that
+        // was not enough.
+        let alias = |device: &Element| device.get("alias@name").map(str::to_owned);
+        let alias_before = alias(&running);
+        let gone = !self
+            .read()?
+            .devices()
+            .any(|device| device.name() == running.name() && alias(device) == alias_before);
+        Ok(if gone {
+            Outcome::Applied
+        } else {
+            Outcome::Requested
+        })
+    }
+}
+
+/// Whether libvirt's QEMU driver can add and remove this kind of device while
+/// the VM runs. Trying the others would only give confusing errors.
+fn can_hot_plug(device: &Element) -> bool {
+    match device.name() {
+        "disk" => {
+            !matches!(device.get("@device"), Some("cdrom" | "floppy"))
+                && matches!(device.get("target@bus"), Some("virtio" | "scsi" | "usb"))
+        }
+        "controller" => device.get("@type") == Some("scsi"),
+        "input" => matches!(device.get("@bus"), Some("usb" | "virtio")),
+        "interface" | "hostdev" | "redirdev" | "channel" | "rng" | "filesystem" | "memory"
+        | "shmem" | "watchdog" | "vsock" | "lease" => true,
+        _ => false,
+    }
+}
+
+/// Whether the change can be made to the device while the VM runs.
+fn can_update(device: &Element, change: &Change) -> bool {
+    match device.name() {
+        "disk" => {
+            matches!(device.get("@device"), Some("cdrom" | "floppy"))
+                && change.only_touches(&["@type", "source", "driver@type", "backingStore"])
+        }
+        "interface" => change.only_touches(&[
+            "@type",
+            "source",
+            "link",
+            "filterref",
+            "bandwidth",
+            "vlan",
+            "virtualport",
+        ]),
+        "graphics" => change.only_touches(&["@passwd", "@passwdValidTo", "@connected"]),
+        _ => false,
+    }
+}
+
+/// `device` with the changed parts from `new`. The rest stays as it is in the
+/// running VM, where some of it can already wait for the next start.
+fn transplant(device: &Element, new: &Element, change: &Change) -> Element {
+    let mut result = device.clone();
+    let mut done: Vec<&str> = Vec::new();
+    for value in &change.values {
+        if value.path.starts_with('@') {
+            result.set(&value.path, new.get(&value.path));
+            continue;
+        }
+        let end = value.path.find(['/', '@', '[']);
+        let name = &value.path[..end.unwrap_or(value.path.len())];
+        if done.contains(&name) {
+            continue;
+        }
+        done.push(name);
+        result.remove_all(|child| child.name() == name);
+        for child in new.all(name) {
+            result.push(child.clone());
+        }
+    }
+    result
+}
+
+fn grow_disk(
+    connect: &Connect,
+    domain: &Domain,
+    definition: &DomainDef,
+    active: bool,
+    target: &str,
+    bytes: u64,
+) -> Result<(), VcError> {
+    let virt = |error: Error| from_virt(&error);
+    let check = |old: u64| {
+        if bytes >= old {
+            return Ok(());
+        }
+        Err(VcError::new(
+            ErrorKind::Unsupported,
+            gettext("A disk cannot be made smaller, because that would destroy its data"),
+        ))
+    };
+    if active {
+        check(domain.block_info(target, 0).map_err(virt)?.capacity)?;
+        return domain
+            .block_resize(target, bytes, sys::VIR_DOMAIN_BLOCK_RESIZE_BYTES)
+            .map_err(virt);
+    }
+    let source = definition
+        .disks()
+        .find(|disk| disk.target() == Some(target))
+        .and_then(|disk| disk.source());
+    let volume = match source {
+        Some(DiskSource::File(path) | DiskSource::Block(path)) => {
+            connect.lookup_storage_vol_by_path(&path)
+        }
+        Some(DiskSource::Volume { pool, volume }) => connect
+            .lookup_storage_pool_by_name(&pool)
+            .and_then(|pool| pool.lookup_storage_vol_by_name(&volume)),
+        Some(DiskSource::Other(_)) => return Err(VcError::unsupported()),
+        None => {
+            return Err(VcError::new(
+                ErrorKind::NotFound,
+                gettext("The virtual machine does not have this disk"),
+            ));
+        }
+    };
+    let volume = volume.map_err(|error| {
+        if error.code().is(ErrorNumber::NoStorageVolume) {
+            VcError::new(
+                ErrorKind::NotFound,
+                gettext("The disk is not in a storage pool, so it can only grow while the virtual machine runs"),
+            )
+            .with_detail(detail(&error))
+        } else {
+            from_virt(&error)
+        }
+    })?;
+    check(volume.info().map_err(virt)?.capacity)?;
+    volume.resize(bytes, 0).map_err(virt)
+}

@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Virtual Commando contributors
 
 //! Checks that need a real libvirt service and QEMU, which CI does not have.
-//! They define a small VM without a disk, and remove it again.
+//! They define a small VM without an operating system, and remove it again.
 //!
 //! `cargo test -p virtual-commando-libvirt --test qemu -- --ignored --test-threads=1`
 //!
@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use virt::connect::Connect;
 use virt::domain::Domain;
+use virt::sys;
 use virtual_commando_core::test_support::{
     TIMEOUT, block_on,
     conformance::{self, Model},
@@ -21,7 +22,10 @@ use virtual_commando_core::{
     AuthBroker, Connection, ConsoleKind, ConsoleSource, ErrorKind, ModelUpdate, PowerAction,
     Provider, Uri, VmId, VmState,
 };
-use virtual_commando_libvirt::LibvirtProvider;
+use virtual_commando_libvirt::{
+    ApplyReport, DomainEdit, DomainState, LibvirtConnection, LibvirtProvider, Outcome,
+};
+use virtual_commando_xml::*;
 
 const NAME: &str = "virtual-commando-test";
 
@@ -63,7 +67,8 @@ impl Drop for TestVm {
         // It may already be off.
         let _ = self.0.destroy();
         let _ = self.0.managed_save_remove(0);
-        if let Err(error) = self.0.undefine() {
+        let flags = sys::VIR_DOMAIN_UNDEFINE_NVRAM | sys::VIR_DOMAIN_UNDEFINE_TPM;
+        if let Err(error) = self.0.undefine_flags(flags) {
             eprintln!("could not remove {NAME}: {error}");
         }
     }
@@ -106,6 +111,318 @@ fn spice_console_opens_several_times() {
     while recv_within(&updates, TIMEOUT).is_some() {}
     let error = block_on(open()).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::ConnectionLost, "{error:?}");
+}
+
+/// Empty images in a folder of their own.
+struct Images(std::path::PathBuf);
+
+impl Images {
+    fn new() -> Self {
+        let folder = std::env::temp_dir().join(NAME);
+        std::fs::create_dir_all(&folder).unwrap();
+        Self(folder)
+    }
+
+    fn file(&self, name: &str) -> DiskSource {
+        let path = self.0.join(name);
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(16 << 20).unwrap();
+        DiskSource::File(path.to_str().unwrap().into())
+    }
+
+    fn disk(&self, name: &str, device: DiskDevice, bus: DiskBus) -> Disk<Element> {
+        let mut disk = Disk::new(device, bus, DiskFormat::Raw);
+        disk.set_source(Some(&self.file(name)));
+        disk
+    }
+}
+
+impl Drop for Images {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Settings<'a> {
+    vm: &'a TestVm,
+    connection: Arc<dyn Connection>,
+}
+
+impl Settings<'_> {
+    fn libvirt(&self) -> &LibvirtConnection {
+        self.connection.as_any().downcast_ref().unwrap()
+    }
+
+    fn edit(&self, change: impl FnOnce(&mut DomainEdit)) -> ApplyReport {
+        let id = self.vm.id();
+        let mut edit = block_on(self.libvirt().edit(&id)).unwrap();
+        change(&mut edit);
+        block_on(self.libvirt().apply_changes(&id, edit)).unwrap_or_else(|error| {
+            panic!("{}", error.full_text());
+        })
+    }
+
+    /// Fails unless everything worked right away.
+    fn edit_now(&self, change: impl FnOnce(&mut DomainDef)) {
+        let report = self.edit(|edit| change(&mut edit.definition));
+        assert!(!report.changes.is_empty());
+        for (change, outcome) in &report.changes {
+            assert_eq!(*outcome, Outcome::Applied, "{change:#?}");
+        }
+    }
+
+    fn live(&self) -> DomainDef {
+        DomainDef::parse(self.vm.0.xml_desc(0).unwrap()).unwrap()
+    }
+}
+
+/// The items of the pending changes, as the app sees them.
+fn pending(model: &Model, id: &VmId) -> Vec<String> {
+    let state = model.vms[id].data.get::<DomainState>().unwrap();
+    let name = |change: &Change| match &change.item {
+        Item::Setting(name) => name.clone(),
+        _ => change.device_tag().unwrap_or_default().to_owned(),
+    };
+    state.pending.iter().map(name).collect()
+}
+
+#[test]
+#[ignore = "needs QEMU"]
+fn settings_change_while_the_vm_runs() {
+    let images = Images::new();
+    let vm = TestVm::define();
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    let settings = Settings {
+        vm: &vm,
+        connection: Arc::clone(&connection),
+    };
+    settings.edit_now(|vm| {
+        vm.set_vcpus(1, 4);
+        vm.set_memory(96 << 20, 128 << 20);
+        vm.add_disk(images.disk("system", DiskDevice::Disk, DiskBus::Virtio));
+        vm.add_disk(images.disk("a.iso", DiskDevice::CdRom, DiskBus::Sata));
+        let nic = Interface::new(&NicSource::User(UserBackend::Slirp), NicModel::Virtio);
+        vm.add_device(nic.0);
+        vm.add_device(
+            Element::new("controller")
+                .with("@type", "usb")
+                .with("@model", "qemu-xhci"),
+        );
+        vm.add_device(Element::new("controller").with("@type", "virtio-serial"));
+        // Free slots for hot-plugging.
+        for _ in 0..12 {
+            let port = Element::new("controller").with("@type", "pci");
+            vm.add_device(port.with("@model", "pcie-root-port"));
+        }
+    });
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    assert_eq!(pending(&model, &id), [""; 0]);
+
+    // Removable media.
+    let set_media = |vm: &mut DomainDef, source: Option<&DiskSource>| {
+        vm.disks_mut().nth(1).unwrap().set_source(source);
+    };
+    let other = images.file("b.iso");
+    settings.edit_now(|vm| set_media(vm, Some(&other)));
+    assert_eq!(
+        settings.live().disks().nth(1).unwrap().source(),
+        Some(other)
+    );
+    settings.edit_now(|vm| set_media(vm, None));
+    assert_eq!(settings.live().disks().nth(1).unwrap().source(), None);
+
+    // Values that can change at any time.
+    settings.edit_now(|vm| {
+        vm.set_title(Some("Hot"));
+        vm.set_vcpus(3, 4);
+        vm.set_memory(64 << 20, 128 << 20);
+        vm.interfaces_mut().next().unwrap().set_link_up(false);
+    });
+    let live = settings.live();
+    assert_eq!((live.title(), live.vcpus()), (Some("Hot"), 3));
+    assert!(!live.interfaces().next().unwrap().link_up());
+
+    // New devices.
+    settings.edit_now(|vm| {
+        vm.add_disk(images.disk("virtio", DiskDevice::Disk, DiskBus::Virtio));
+        vm.add_disk(images.disk("scsi", DiskDevice::Disk, DiskBus::Scsi));
+        vm.add_disk(images.disk("usb", DiskDevice::Disk, DiskBus::Usb));
+        let nic = Interface::new(&NicSource::User(UserBackend::Slirp), NicModel::E1000e);
+        vm.add_device(nic.0);
+        vm.add_device(Rng::new(&RngBackend::Builtin).0);
+        vm.add_device(Channel::guest_agent().0);
+    });
+    let live = settings.live();
+    assert_eq!((live.disks().count(), live.interfaces().count()), (5, 2));
+    let state = block_on(settings.libvirt().edit(&id)).unwrap();
+    let nics = |vm: &DomainDef| -> Vec<_> {
+        vm.interfaces()
+            .map(|nic| nic.mac().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(nics(&live), nics(&state.definition));
+
+    // Some changes have to wait, and the others do not wait with them.
+    let report = settings.edit(|edit| {
+        let vm = &mut edit.definition;
+        vm.set_cpu(&CpuModel::Custom("Nehalem".into()));
+        vm.disks_mut()
+            .next()
+            .unwrap()
+            .set_cache(Some(CacheMode::Unsafe));
+        vm.add_device(Tpm::new(TpmModel::Crb, &TpmBackend::Passthrough("/dev/tpm0".into())).0);
+        let mut nics = vm.interfaces_mut();
+        nics.next().unwrap().set_link_up(true);
+        nics.next().unwrap().set_model(Some(NicModel::Rtl8139));
+    });
+    let waiting = |report: &ApplyReport| {
+        let waits = |(_, outcome): &&(Change, Outcome)| *outcome == Outcome::NextStart(None);
+        report.changes.iter().filter(waits).count()
+    };
+    assert_eq!(
+        (report.changes.len(), waiting(&report)),
+        (5, 4),
+        "{report:#?}"
+    );
+    model.wait_for("the pending changes", |model, _| {
+        let mut items = pending(model, &id);
+        items.sort();
+        items == ["cpu", "disk", "interface", "tpm"]
+    });
+
+    // Undo the one that this computer may not have.
+    settings.edit_now(|vm| {
+        vm.remove_device(&DeviceRef::new("tpm", 0));
+    });
+
+    // Nothing in the VM answers when a PCI device should go. USB has no such
+    // question.
+    let report = settings.edit(|edit| {
+        let usb = |disk: Disk<&Element>| disk.bus() == Some(DiskBus::Usb);
+        let usb = edit.definition.disks().position(usb).unwrap();
+        edit.definition.remove_device(&DeviceRef::new("disk", usb));
+    });
+    assert_eq!(report.changes[0].1, Outcome::Applied, "{report:#?}");
+    let report = settings.edit(|edit| {
+        edit.definition.remove_device(&DeviceRef::new("rng", 0));
+        edit.definition.remove_device(&DeviceRef::new("channel", 0));
+        edit.keep_until_shutdown(DeviceRef::new("channel", 0));
+    });
+    let outcomes: Vec<_> = report.changes.iter().map(|(_, outcome)| outcome).collect();
+    assert!(outcomes.contains(&&Outcome::Requested), "{report:#?}");
+    assert!(outcomes.contains(&&Outcome::NextStart(None)), "{report:#?}");
+
+    // Disks grow and never shrink.
+    let report = settings.edit(|edit| {
+        edit.grow_disk("vda", 32 << 20);
+        edit.grow_disk("vdb", 1 << 20);
+        edit.grow_disk("vdz", 1 << 20);
+    });
+    assert_eq!(report.disks[0], ("vda".into(), Outcome::Applied));
+    assert_eq!(vm.0.block_info("vda", 0).unwrap().capacity, 32 << 20);
+    assert!(matches!(report.disks[1].1, Outcome::Failed(_)));
+    assert!(matches!(report.disks[2].1, Outcome::Failed(_)));
+    assert_eq!(vm.0.block_info("vdb", 0).unwrap().capacity, 16 << 20);
+
+    // After a restart, everything is as it should be.
+    block_on(connection.power(&id, PowerAction::ForceOff)).unwrap();
+    model.wait_for_state(&id, VmState::Off);
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    assert_eq!(pending(&model, &id), [""; 0]);
+    let live = settings.live();
+    assert_eq!(live.rngs().count() + live.channels().count(), 0);
+    assert_eq!(
+        live.disks().next().unwrap().cache(),
+        Some(CacheMode::Unsafe)
+    );
+}
+
+/// Needs the UEFI images, and qemu-system-modules-spice on Ubuntu.
+#[test]
+#[ignore = "needs QEMU"]
+fn qemu_accepts_what_the_forms_write() {
+    let images = Images::new();
+    let vm = TestVm::define();
+    let (connection, _model) = connect();
+    let settings = Settings {
+        vm: &vm,
+        connection,
+    };
+    for firmware in [
+        Firmware::Uefi { secure_boot: true },
+        Firmware::Uefi { secure_boot: false },
+        Firmware::Bios,
+    ] {
+        settings.edit_now(|vm| vm.set_firmware(firmware));
+        let edit = block_on(settings.libvirt().edit(&vm.id())).unwrap();
+        assert_eq!(edit.definition.firmware(), Some(firmware));
+        let uefi = firmware != Firmware::Bios;
+        assert_eq!(edit.definition.loader().is_some(), uefi);
+    }
+    for bus in [
+        DiskBus::Virtio,
+        DiskBus::Scsi,
+        DiskBus::Sata,
+        DiskBus::Usb,
+        DiskBus::Nvme,
+    ] {
+        settings.edit_now(|vm| {
+            vm.add_disk(images.disk(bus.as_str(), DiskDevice::Disk, bus.clone()));
+        });
+    }
+    for bus in [DiskBus::Sata, DiskBus::Scsi, DiskBus::Usb, DiskBus::Virtio] {
+        settings.edit_now(|vm| vm.set_disk_bus(&DeviceRef::new("disk", 0), bus));
+    }
+    // The VM starts with the first one.
+    for model in &VideoModel::KNOWN[1..] {
+        // Not every build of QEMU has these.
+        if !matches!(model, VideoModel::Ramfb | VideoModel::Cirrus) {
+            settings.edit_now(|vm| vm.videos_mut().next().unwrap().set_model(model));
+        }
+    }
+    settings.edit_now(|vm| {
+        vm.videos_mut()
+            .next()
+            .unwrap()
+            .set_model(&VideoModel::Virtio)
+    });
+    for source in [
+        NicSource::User(UserBackend::Slirp),
+        NicSource::User(UserBackend::Passt),
+        NicSource::Network("default".into()),
+        NicSource::Bridge("virbr0".into()),
+    ] {
+        settings.edit_now(|vm| {
+            vm.add_device(Interface::new(&source, NicModel::Virtio).0);
+        });
+    }
+    settings.edit_now(|vm| {
+        for cpu in [CpuModel::HostModel, CpuModel::Custom("Nehalem".into())] {
+            vm.set_cpu(&cpu);
+        }
+        vm.set_shared_memory(true);
+        vm.add_device(Filesystem::new(&FilesystemDriver::Virtiofs, "/srv", "a").0);
+        vm.add_device(Filesystem::new(&FilesystemDriver::Path, "/srv", "b").0);
+        let tpm = TpmBackend::Emulator(Some(TpmVersion::V2));
+        vm.add_device(Tpm::new(TpmModel::Crb, &tpm).0);
+        let egd = RngBackend::Egd {
+            host: "localhost".into(),
+            port: "708".into(),
+        };
+        for rng in [RngBackend::Builtin, egd] {
+            vm.add_device(Rng::new(&rng).0);
+        }
+        vm.add_device(Channel::spice_agent().0);
+        let usb = UsbDevice::Address { bus: 1, device: 2 };
+        vm.add_device(HostDevice::new_usb(&usb).0);
+        let order: Vec<_> = [("interface", 1), ("disk", 2), ("disk", 0)]
+            .map(|(tag, index)| DeviceRef::new(tag, index))
+            .into();
+        vm.set_boot_order(&order);
+    });
 }
 
 /// Restart the libvirt service while this waits.
