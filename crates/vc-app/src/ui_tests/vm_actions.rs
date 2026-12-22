@@ -3,7 +3,10 @@
 
 //! What the user can do with a VM.
 
-use virtual_commando_core::{AddressSource, Autostart, GuestAddresses, PowerAction};
+use virtual_commando_core::{
+    AddressSource, Autostart, DeletePlan, GuestAddresses, KeepReason, PowerAction, VmFile,
+    VmFileKind,
+};
 
 use super::*;
 use crate::library::{Status, VcVm};
@@ -261,4 +264,97 @@ fn addresses_show_while_the_vm_runs() {
     wait_until(|| has_text(&row, "IP address · from the guest agent · +1"));
     app.host.change_vm(&id, |vm| vm.state = VmState::Off);
     wait_until(|| !row.is_visible());
+}
+
+/// Two disks, of which the second is shared, and the UEFI settings.
+fn files() -> DeletePlan {
+    let disk = |target: &str, keep| VmFile {
+        kind: VmFileKind::Disk(target.into()),
+        path: format!("/images/web-{target}.qcow2"),
+        size: Some(2 << 30),
+        keep,
+    };
+    DeletePlan {
+        files: vec![
+            disk("vda", None),
+            disk("vdb", Some(KeepReason::UsedBy("mail".into()))),
+            disk("vdc", Some(KeepReason::Missing)),
+            VmFile {
+                kind: VmFileKind::Nvram,
+                path: "/nvram/web.fd".into(),
+                size: None,
+                keep: None,
+            },
+        ],
+        snapshots: 1,
+    }
+}
+
+fn checks(widget: &gtk::Widget) -> Vec<gtk::CheckButton> {
+    if let Some(check) = widget.downcast_ref::<gtk::CheckButton>() {
+        return vec![check.clone()];
+    }
+    let mut found = Vec::new();
+    let mut child = widget.first_child();
+    while let Some(widget) = child {
+        found.extend(checks(&widget));
+        child = widget.next_sibling();
+    }
+    found
+}
+
+#[gtk::test]
+fn deleting_a_vm_lists_its_files() {
+    let (app, vm) = app_with_vm(VmState::Running, FakeProvider::full_capabilities());
+    app.host.set_files(&vm.id(), files());
+    app.vm_action("delete").activate(None);
+    settle();
+    let dialog = app.dialog().expect("the first question");
+    wait_until(|| has_text(&dialog, "“web” Is Still On"));
+    answer(&app, "force-off");
+    wait_until(|| {
+        let dialog = app.dialog();
+        dialog.is_some_and(|dialog| has_text(&dialog, "web-vda.qcow2"))
+    });
+    let dialog = app.dialog().and_downcast::<adw::AlertDialog>().unwrap();
+    assert_eq!(dialog.response_label("delete"), "_Delete VM and 1 Disk");
+    assert!(dialog.body().contains("Its 1 snapshot goes too."));
+    assert!(has_text(&dialog, "Frees 2 GiB"));
+    let checks = checks(dialog.upcast_ref());
+    let ticked: Vec<bool> = checks.iter().map(CheckButtonExt::is_active).collect();
+    assert_eq!(ticked, [true, false, false, true]);
+    assert!(checks[1].is_sensitive() && !checks[2].is_sensitive());
+    checks[1].set_active(true);
+    assert_eq!(dialog.response_label("delete"), "_Delete VM and 2 Disks");
+    checks[1].set_active(false);
+
+    answer(&app, "delete");
+    wait_until(|| app.connection.vm(&vm.id()).is_none());
+    let deleted: Vec<String> = app
+        .host
+        .deleted_files()
+        .into_iter()
+        .map(|f| f.path)
+        .collect();
+    assert_eq!(deleted, ["/images/web-vda.qcow2", "/nvram/web.fd"]);
+    wait_until(|| app.tabs() == ["Home*"]);
+    assert!(!has_text(&app.view, "web no longer exists"));
+}
+
+#[gtk::test]
+fn only_what_can_be_deleted_offers_it() {
+    let capabilities = Capabilities {
+        delete: false,
+        rename: false,
+        ..FakeProvider::full_capabilities()
+    };
+    let (app, vm) = app_with_vm(VmState::Off, capabilities);
+    let menu = || entries(&vm_actions::menu(&vm, &app.view, true));
+    assert_eq!(menu(), ["Start", "Settings"]);
+    assert!(!app.vm_action("delete").is_enabled());
+    app.host.set_capabilities(FakeProvider::full_capabilities());
+    app.host.lose_connection();
+    wait_until(|| menu() == ["Start", "Settings", "Rename…", "Delete…"]);
+    app.host.change_vm(&vm.id(), |vm| vm.persistent = false);
+    wait_until(|| menu() == ["Start", "Settings", "Rename…"]);
 }

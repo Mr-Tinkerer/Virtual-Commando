@@ -15,6 +15,7 @@ crates/vc-app/resources/sidebar.blp
 crates/vc-app/resources/vm-details.blp
 crates/vc-app/resources/vm-page.blp
 crates/vc-app/resources/xml-view.blp
+crates/vc-app/src/delete_dialog.rs
 crates/vc-app/src/errors.rs
 crates/vc-app/src/first_run.rs
 crates/vc-app/src/format.rs

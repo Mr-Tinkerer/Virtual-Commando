@@ -134,7 +134,7 @@ impl VcMainView {
         view
     }
 
-    fn library(&self) -> &Rc<Library> {
+    pub fn library(&self) -> &Rc<Library> {
         self.imp().library.get().expect("set by new()")
     }
 
@@ -394,8 +394,12 @@ impl VcMainView {
             }
         });
         react("vm-removed", |view, tab| {
-            let text = gettext("{vm} no longer exists").replace("{vm}", &tab.title());
-            view.show_toast(&text);
+            // A job that deletes it tells that itself.
+            let is_ours = matches!(tab.node(), Node::Vm(vm) if vm.busy().is_some());
+            if !is_ours {
+                let text = gettext("{vm} no longer exists").replace("{vm}", &tab.title());
+                view.show_toast(&text);
+            }
             let tab_view = &view.imp().tab_view;
             tab_view.close_page(&tab_view.page(tab));
         });

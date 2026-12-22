@@ -12,7 +12,7 @@ use virtual_commando_core::{Capabilities, PowerAction, VmState};
 use crate::library::{ConnectionState, Node, Status, VcVm, watch};
 use crate::main_view::VcMainView;
 use crate::widgets::{VcOsTile, VcVmCard};
-use crate::{errors, rename_dialog, settings};
+use crate::{delete_dialog, errors, rename_dialog, settings};
 
 /// Everything in the group but `vm.run`, which depends on the state.
 const POWER: [(&str, PowerAction); 7] = [
@@ -43,6 +43,7 @@ pub fn group(vm: &VcVm, view: &VcMainView) -> gio::SimpleActionGroup {
     }
 
     add(&group, "rename", vm, view, rename_dialog::ask);
+    add(&group, "delete", vm, view, delete_dialog::ask);
 
     let update = glib::clone!(
         #[strong]
@@ -57,6 +58,7 @@ pub fn group(vm: &VcVm, view: &VcMainView) -> gio::SimpleActionGroup {
             enable("run", can_run(&vm));
             let renames = has(&vm, |capabilities| capabilities.rename);
             enable("rename", is_ready(&vm) && renames);
+            enable("delete", is_ready(&vm) && can_be_deleted(&vm));
             for (name, action) in POWER {
                 enable(name, can_power(&vm, action));
             }
@@ -130,6 +132,11 @@ pub fn can_run(vm: &VcVm) -> bool {
     run_action(vm).is_some_and(|action| can_power(vm, action))
 }
 
+/// A temporary VM goes by itself when it turns off.
+fn can_be_deleted(vm: &VcVm) -> bool {
+    vm.with(|vm| vm.persistent) && has(vm, |capabilities| capabilities.delete)
+}
+
 fn has(vm: &VcVm, check: impl Fn(&Capabilities) -> bool) -> bool {
     vm.connection()
         .is_some_and(|connection| check(&connection.capabilities()))
@@ -137,7 +144,7 @@ fn has(vm: &VcVm, check: impl Fn(&Capabilities) -> bool) -> bool {
 
 pub fn run(view: &VcMainView, vm: &VcVm) {
     if let Some(action) = run_action(vm) {
-        power(view, vm, action);
+        start_power(view, vm, action);
     }
 }
 
@@ -160,10 +167,10 @@ fn ask_and_power(view: &VcMainView, vm: &VcVm, action: PowerAction) {
             ),
             gettext("_Discard"),
         ),
-        _ => return power(view, vm, action),
+        _ => return start_power(view, vm, action),
     };
     if !settings::app().boolean(setting) {
-        return power(view, vm, action);
+        return start_power(view, vm, action);
     }
     let dont_ask = gtk::CheckButton::builder()
         .label(gettext("Don't _ask again"))
@@ -195,7 +202,7 @@ fn ask_and_power(view: &VcMainView, vm: &VcVm, action: PowerAction) {
                 }
                 // It may have turned off by itself meanwhile.
                 if can_power(&vm, action) {
-                    power(&view, &vm, action);
+                    start_power(&view, &vm, action);
                 }
             }
         ),
@@ -203,39 +210,42 @@ fn ask_and_power(view: &VcMainView, vm: &VcVm, action: PowerAction) {
     dialog.present(Some(view));
 }
 
-/// Asks the host. Its events then update the VM.
-fn power(view: &VcMainView, vm: &VcVm, action: PowerAction) {
-    let Some(provider) = vm.connection().and_then(|connection| connection.provider()) else {
-        return;
-    };
+/// Asks the host, and shows what went wrong. Its events then update the VM,
+/// which is busy from now on. Returns whether it worked.
+pub fn power(
+    view: &VcMainView,
+    vm: &VcVm,
+    action: PowerAction,
+) -> impl Future<Output = bool> + use<> {
     let is_saved = vm.status() == Status::Suspended;
     let (busy, failed) = texts(action, is_saved);
     let failed = failed.replace("{vm}", &vm.display_name());
-    let busy = vm.mark_busy(busy);
-    let work = provider.power(&vm.id(), action);
-    glib::spawn_future_local(glib::clone!(
-        #[weak]
-        view,
-        #[strong]
-        vm,
-        async move {
-            let result = work.await;
-            drop(busy);
-            let asked = match action {
-                PowerAction::ShutDown => gettext("Asked “{vm}” to shut down"),
-                PowerAction::Reboot => gettext("Asked “{vm}” to restart"),
-                _ => String::new(),
-            };
-            match result {
-                Err(error) => errors::show_with_heading(&view, &failed, &error),
-                // The guest can take its time, or not listen at all.
-                Ok(()) if !asked.is_empty() => {
-                    view.show_toast(&asked.replace("{vm}", &vm.display_name()));
-                }
-                Ok(()) => {}
-            }
+    let provider = vm.connection().and_then(|connection| connection.provider());
+    let work = provider.map(|provider| (vm.mark_busy(busy), provider.power(&vm.id(), action)));
+    let (view, vm) = (view.clone(), vm.clone());
+    async move {
+        let Some((busy, work)) = work else {
+            return false;
+        };
+        let result = work.await;
+        drop(busy);
+        if let Err(error) = result {
+            errors::show_with_heading(&view, &failed, &error);
+            return false;
         }
-    ));
+        // The guest can take its time, or not listen at all.
+        let asked = match action {
+            PowerAction::ShutDown => gettext("Asked “{vm}” to shut down"),
+            PowerAction::Reboot => gettext("Asked “{vm}” to restart"),
+            _ => return true,
+        };
+        view.show_toast(&asked.replace("{vm}", &vm.display_name()));
+        true
+    }
+}
+
+fn start_power(view: &VcMainView, vm: &VcVm, action: PowerAction) {
+    glib::spawn_future_local(power(view, vm, action));
 }
 
 /// What to show while it runs, and when it failed.
@@ -366,6 +376,12 @@ pub fn menu(vm: &VcVm, view: &VcMainView, is_open: bool) -> gio::Menu {
         edit.append(Some(&gettext("Re_name…")), Some("vm.rename"));
     }
     menu.append_section(None, &edit);
+
+    if can_be_deleted(vm) {
+        let delete = gio::Menu::new();
+        delete.append(Some(&gettext("De_lete…")), Some("vm.delete"));
+        menu.append_section(None, &delete);
+    }
     menu
 }
 
