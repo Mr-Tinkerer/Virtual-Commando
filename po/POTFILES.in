@@ -7,6 +7,7 @@ crates/vc-core/src/uri.rs
 crates/vc-libvirt/src/connection.rs
 crates/vc-libvirt/src/error.rs
 crates/vc-libvirt/src/open.rs
+crates/vc-libvirt/src/setup.rs
 crates/vc-libvirt/src/sync.rs
 data/io.github.Mr_Tinkerer.VirtualCommando.desktop.in
 data/io.github.Mr_Tinkerer.VirtualCommando.metainfo.xml.in

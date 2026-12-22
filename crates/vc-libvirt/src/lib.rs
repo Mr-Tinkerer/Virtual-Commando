@@ -14,6 +14,7 @@ mod events;
 mod host;
 mod open;
 mod provider;
+pub mod setup;
 mod stats;
 mod sync;
 mod workers;
