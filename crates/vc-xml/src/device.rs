@@ -366,10 +366,18 @@ impl<E: BorrowMut<Element>> Interface<E> {
     }
 }
 
+/// The standard library seeds this from the system's random numbers.
+fn random() -> u64 {
+    RandomState::new().hash_one(0)
+}
+
+pub(crate) fn random_serial() -> String {
+    format!("{:016X}", random())
+}
+
 /// A new address in the range that QEMU uses.
 pub fn random_mac() -> String {
-    // The standard library seeds this from the system's random numbers.
-    let random = RandomState::new().hash_one(0).to_ne_bytes();
+    let random = random().to_ne_bytes();
     format!(
         "52:54:00:{:02x}:{:02x}:{:02x}",
         random[0], random[1], random[2]

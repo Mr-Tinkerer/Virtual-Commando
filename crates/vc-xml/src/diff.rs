@@ -154,7 +154,8 @@ fn is_runtime_setting(name: &str, value: &ValueChange) -> bool {
     match name {
         // What the guest has at the moment. It changes right away.
         "@id" | "currentMemory" => true,
-        "resource" | "seclabel" | "iothreadids" => value.new.is_none(),
+        // libvirt lists the vCPUs one by one after plugging one in.
+        "resource" | "seclabel" | "iothreadids" | "vcpus" => value.new.is_none(),
         _ => false,
     }
 }

@@ -6,7 +6,7 @@ use std::fmt;
 use crate::app_data::AppData;
 use crate::device::{
     Channel, Controller, ControllerType, DEVICE_ORDER, Disk, DiskBus, DiskDevice, Filesystem,
-    Graphics, HostDevice, Interface, Rng, Tpm, Video,
+    Graphics, HostDevice, Interface, Rng, Tpm, Video, random_serial,
 };
 use crate::fields::document;
 use crate::tree::Element;
@@ -233,11 +233,15 @@ impl DomainDef {
 
     // Disks
 
-    /// Adds a disk or drive with a free name on its bus.
+    /// Adds a disk or drive with a free name on its bus. NVMe disks lose their
+    /// serial number, because the controller has the only one.
     pub fn add_disk(&mut self, mut disk: Disk<Element>) -> DeviceRef {
         let bus = disk.bus().unwrap_or(DiskBus::Virtio);
         disk.set_target(Some(&self.free_target(&bus)));
-        self.add_scsi_controller(&bus);
+        if bus == DiskBus::Nvme {
+            disk.set_serial(None);
+        }
+        self.add_controller(&bus);
         self.add_device(disk.0)
     }
 
@@ -259,29 +263,42 @@ impl DomainDef {
         disk.element_mut().remove("address");
         disk.element_mut().remove_attribute("model");
         disk.set_bus(Some(bus.clone()));
-        self.add_scsi_controller(&bus);
+        if bus == DiskBus::Nvme {
+            disk.set_serial(None);
+        }
+        self.add_controller(&bus);
     }
 
-    /// libvirt adds missing controllers by itself, but its default for SCSI is
-    /// an old model that many guests have no driver for.
-    fn add_scsi_controller(&mut self, bus: &DiskBus) {
+    /// libvirt adds most missing controllers by itself. Not these two.
+    fn add_controller(&mut self, bus: &DiskBus) {
+        let (kind, new) = match bus {
+            // The default is an old model that many guests have no driver for.
+            DiskBus::Scsi => (
+                ControllerType::Scsi,
+                Element::new("controller").with("@model", "virtio-scsi"),
+            ),
+            // It needs a serial number, which its disks must not contradict.
+            DiskBus::Nvme => (
+                ControllerType::Nvme,
+                Element::new("controller").with("serial", &random_serial()),
+            ),
+            _ => return,
+        };
         let exists = self
             .controllers()
-            .any(|controller| controller.kind() == Some(ControllerType::Scsi));
-        if *bus == DiskBus::Scsi && !exists {
-            self.add_device(
-                Element::new("controller")
-                    .with("@type", "scsi")
-                    .with("@index", "0")
-                    .with("@model", "virtio-scsi"),
-            );
+            .any(|controller| controller.kind().as_ref() == Some(&kind));
+        if !exists {
+            let mut controller = Controller(new);
+            controller.set_kind(Some(kind));
+            controller.set_index(Some(0));
+            self.add_device(controller.0);
         }
     }
 
     /// The first name on `bus` that no disk has yet, such as `vdb`.
     pub fn free_target(&self, bus: &DiskBus) -> String {
         let name = |index| match bus {
-            DiskBus::Nvme => format!("nvme{index}n1"),
+            DiskBus::Nvme => format!("nvme0n{}", index + 1),
             _ => format!("{}{}", bus_prefix(bus), letters(index)),
         };
         (0..)
@@ -889,14 +906,15 @@ mod tests {
         domain.add_disk(new(DiskBus::Virtio));
         domain.add_disk(new(DiskBus::Sata));
         domain.add_disk(new(DiskBus::Nvme));
-        assert_eq!(domain.controllers().count(), 0);
+        assert_eq!(domain.controllers().count(), 1);
         domain.add_disk(new(DiskBus::Scsi));
         let targets: Vec<_> = domain
             .disks()
             .map(|disk| disk.target().unwrap().to_owned())
             .collect();
         assert_eq!(targets, ["vda", "vdb", "sda", "nvme0n1", "sdb"]);
-        assert_eq!(domain.controllers().count(), 1);
+        assert_eq!(domain.controllers().count(), 2);
+        assert_eq!(domain.free_target(&DiskBus::Nvme), "nvme0n2");
 
         domain.set_disk_bus(&first, DiskBus::Sata);
         domain.set_disk_bus(&first, DiskBus::Usb);
