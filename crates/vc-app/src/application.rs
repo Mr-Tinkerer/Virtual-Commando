@@ -49,7 +49,7 @@ mod imp {
             let app = self.obj();
             let window = app.active_window().unwrap_or_else(|| {
                 let view = self.view.get_or_init(|| VcMainView::new(library()));
-                let window = window::new(&app, view);
+                let window = window::new(app.upcast_ref(), view);
                 view.start();
                 window
             });
@@ -88,25 +88,6 @@ impl VcApplication {
         };
         apply_style(&settings);
         settings.connect_changed(Some("style"), move |settings, _| apply_style(settings));
-        settings.connect_changed(
-            Some("system-title-bar"),
-            glib::clone!(
-                #[weak(rename_to = app)]
-                self,
-                move |_, _| app.replace_window()
-            ),
-        );
-    }
-
-    /// The kind of title bar of a window cannot change.
-    fn replace_window(&self) {
-        let (Some(view), Some(old)) = (self.imp().view.get(), self.active_window()) else {
-            return;
-        };
-        // Keep the open tabs and connections.
-        window::release_view(&old);
-        window::new(self, view).present();
-        old.destroy();
     }
 
     /// Closes each window instead of quitting outright, so they save their state.

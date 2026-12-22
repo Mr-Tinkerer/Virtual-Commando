@@ -20,7 +20,7 @@ use crate::library::{ConnectionState, Library, Node, VcConnection, items};
 use crate::main_view::VcMainView;
 use crate::preferences::VcPreferences;
 use crate::providers::setup::{Check, CheckStatus, Fix};
-use crate::{config, look, settings, shortcuts};
+use crate::{config, look, settings, shortcuts, window};
 
 const URI: &str = "fake://host";
 
@@ -101,11 +101,20 @@ fn set_up() {
     }
 }
 
+thread_local! {
+    /// Only one can exist at a time.
+    static APPLICATION: gtk::Application = {
+        let app = gtk::Application::new(None::<&str>, gio::ApplicationFlags::NON_UNIQUE);
+        app.register(gio::Cancellable::NONE).unwrap();
+        app
+    };
+}
+
 struct App {
     host: Arc<FakeConnection>,
     connection: VcConnection,
     view: VcMainView,
-    window: adw::Window,
+    window: gtk::Window,
 }
 
 impl App {
@@ -118,14 +127,7 @@ impl App {
         let library = Rc::new(Library::new(registry));
         let connection = library.add(Uri::parse(URI).unwrap());
         let view = VcMainView::new(library);
-        let window = adw::Window::builder()
-            .default_width(1280)
-            .default_height(800)
-            .content(&view)
-            .build();
-        let actions = gio::SimpleActionGroup::new();
-        view.add_actions_to(&actions);
-        window.insert_action_group("win", Some(&actions));
+        let window = APPLICATION.with(|app| window::new(app, &view));
         window.present();
         Self {
             host,
@@ -449,6 +451,32 @@ fn dialogs_open() {
     shortcuts.present(Some(&app.view));
     wait_until(|| has_text(&shortcuts, "Show or hide the sidebar"));
     shortcuts.force_close();
+}
+
+#[gtk::test]
+fn dialogs_stay_inside_the_window_with_any_title_bar() {
+    set_up();
+    let app = App::new(FakeProvider::full_capabilities());
+    app.start();
+    let preferences = VcPreferences::default();
+    preferences.present(Some(&app.view));
+    let buttons = || app.view.imp().header.shows_end_title_buttons();
+    let is_inside = |dialog: &adw::Dialog| dialog.root().as_ref() == Some(app.window.upcast_ref());
+
+    for system_title_bar in [false, true, false, true] {
+        let settings = settings::app();
+        settings.set("system-title-bar", system_title_bar).unwrap();
+        settle();
+        assert_eq!(buttons(), !system_title_bar);
+        // The display of the tests lets the desktop draw them.
+        assert_eq!(app.window.is_decorated(), !system_title_bar);
+        assert!(is_inside(preferences.upcast_ref()));
+        let other = shortcuts::dialog();
+        other.present(Some(&app.view));
+        settle();
+        assert!(is_inside(other.upcast_ref()));
+        other.force_close();
+    }
 }
 
 #[gtk::test]

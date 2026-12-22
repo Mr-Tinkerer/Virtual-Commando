@@ -351,7 +351,7 @@ The goal is that the app works the same on every Linux desktop, not that it foll
 
 | Area | Rule |
 |---|---|
-| Window buttons | Follow the desktop's button layout setting (`gtk-decoration-layout`, which KDE, Xfce and Cinnamon set), so minimize and maximize appear where that desktop puts them. The mockups show GNOME's close-only default. Offer a "Use system title bar" option in Preferences for desktops and tiling WMs that prefer server-side decorations. |
+| Window buttons | Follow the desktop's button layout setting (`gtk-decoration-layout`, which KDE, Xfce and Cinnamon set), so minimize and maximize appear where that desktop puts them. The mockups show GNOME's close-only default. Offer a "Use system title bar" option in Preferences for desktops and tiling WMs that prefer server-side decorations. Dialogs stay inside the main window either way, so it is always an `AdwApplicationWindow`. |
 | Menus | Every action is reachable from a visible menu or button, not only from gestures, hover, or hidden shortcuts. Right-click menus exist everywhere a Windows or KDE user would expect them. |
 | Running in the background | Use the XDG Background portal and a StatusNotifierItem tray icon (P2) where the desktop has a tray (KDE, Xfce, Cinnamon, most WMs). On desktops without one, the app keeps running and shows a notification instead. No GNOME Shell extension needed. |
 | Files, notifications, auth | Use XDG portals for file choosers and notifications and polkit for privilege prompts, so each desktop shows its own native dialogs. |
