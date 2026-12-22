@@ -12,8 +12,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  # Every commit on main gets a result. New pushes only replace pull request runs.
+  # Every commit on main gets a result. New pushes only replace pull request
+  # runs. In a shared group, GitHub would also cancel the runs that wait.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
