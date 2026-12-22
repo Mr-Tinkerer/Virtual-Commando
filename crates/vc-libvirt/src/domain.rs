@@ -87,6 +87,12 @@ impl DomainState {
             autostart: self.autostart,
             has_saved_state: self.has_managed_save,
             agent_connected: definition.is_some_and(DomainDef::agent_connected),
+            // These come with the accessors of milestone M3.
+            vcpus: None,
+            memory: None,
+            icon: None,
+            folder: None,
+            notes: None,
             data: ProviderData::new(Arc::clone(self)),
         }
     }

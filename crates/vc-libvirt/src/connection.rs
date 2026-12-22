@@ -12,7 +12,7 @@ use virt::connect::Connect;
 use virt::error::Error;
 use virtual_commando_core::{
     AuthBroker, BoxFuture, Capabilities, Connection, ConsoleKind, ConsoleSource, ErrorKind,
-    ModelUpdate, PowerAction, ProviderId, Uri, VcError, VmId,
+    HostInfo, ModelUpdate, PowerAction, ProviderId, Uri, VcError, VmId,
 };
 use virtual_commando_xml::DomainDef;
 
@@ -195,6 +195,10 @@ impl Connection for LibvirtConnection {
                 })?;
             Ok(console::source(shared, id, kind, index as u32))
         })
+    }
+
+    fn host_info(&self) -> BoxFuture<'static, Result<HostInfo, VcError>> {
+        self.call(|connect| host::info(connect).map_err(|error| from_virt(&error)))
     }
 
     fn as_any(&self) -> &dyn Any {

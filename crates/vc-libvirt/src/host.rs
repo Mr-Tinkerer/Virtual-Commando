@@ -3,8 +3,13 @@
 
 use virt::connect::Connect;
 use virt::error::Error;
-use virtual_commando_core::{Capabilities, ConsoleKind, HotPlug, PowerAction, SnapshotSupport};
+use virt::sys;
+use virtual_commando_core::{
+    Capabilities, ConsoleKind, HostInfo, HotPlug, PoolUsage, PowerAction, SnapshotSupport, Usage,
+};
 use virtual_commando_xml::DomainCapabilities;
+
+use crate::stats;
 
 const AUTOSTART_ONCE: u32 = version(11, 2, 0);
 
@@ -23,6 +28,12 @@ pub fn capabilities(connect: &Connect) -> Result<Capabilities, Error> {
     tracing::info!("Connected to the {driver} driver of libvirt {host_version}");
 
     Ok(Capabilities {
+        software: software(&driver, host_version, connect.hyp_version().ok()),
+        hardware_acceleration: qemu.then(|| {
+            connect
+                .domain_capabilities(None, None, None, Some("kvm"), 0)
+                .is_ok()
+        }),
         power: PowerAction::ALL.to_vec(),
         autostart: true,
         autostart_once: qemu && host_version >= AUTOSTART_ONCE,
@@ -53,6 +64,56 @@ pub fn capabilities(connect: &Connect) -> Result<Capabilities, Error> {
         guest_agent: qemu,
         live_events: true,
         raw_config: true,
+    })
+}
+
+fn software(driver: &str, libvirt: u32, hypervisor: Option<u32>) -> String {
+    let text = |version: u32| format!("{}.{}", version / 1_000_000, version / 1000 % 1000);
+    let libvirt = format!("libvirt {}", text(libvirt));
+    match hypervisor {
+        Some(version) if version > 0 => format!("{libvirt} · {driver} {}", text(version)),
+        _ => format!("{libvirt} · {driver}"),
+    }
+}
+
+/// How busy the host is. Only fails when the connection is gone.
+pub fn info(connect: &Connect) -> Result<HostInfo, Error> {
+    let node = connect.node_info()?;
+    let total = |active: Result<u32, Error>, defined: Result<u32, Error>| {
+        Some(active.ok()? + defined.ok()?)
+    };
+    Ok(HostInfo {
+        cpu_threads: Some(node.cpus),
+        cpu_time: stats::cpu_time(connect),
+        memory: stats::memory(connect),
+        storage: default_pool(connect),
+        network_count: total(connect.num_of_networks(), connect.num_of_defined_networks()),
+        storage_pool_count: total(
+            connect.num_of_storage_pools(),
+            connect.num_of_defined_storage_pools(),
+        ),
+    })
+}
+
+/// The pool called "default" if it is running, otherwise the first one.
+fn default_pool(connect: &Connect) -> Option<PoolUsage> {
+    let pools = connect
+        .list_all_storage_pools(sys::VIR_CONNECT_LIST_STORAGE_POOLS_ACTIVE)
+        .ok()?;
+    let mut names: Vec<_> = pools
+        .iter()
+        .filter_map(|pool| Some((pool.name().ok()?, pool)))
+        .collect();
+    names.sort_by(|(a, _), (b, _)| (a != "default", a).cmp(&(b != "default", b)));
+    let (name, pool) = names.into_iter().next()?;
+    let info = pool.info().ok()?;
+    // What other files on the disk use counts too.
+    Some(PoolUsage {
+        name,
+        usage: Usage {
+            used: info.capacity.saturating_sub(info.available),
+            total: info.capacity,
+        },
     })
 }
 

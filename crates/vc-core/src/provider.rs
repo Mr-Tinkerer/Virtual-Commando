@@ -9,8 +9,8 @@ use std::sync::Arc;
 use async_channel::Receiver;
 
 use crate::{
-    AuthBroker, Capabilities, ConsoleKind, ConsoleSource, ModelUpdate, PowerAction, Uri, VcError,
-    VmId,
+    AuthBroker, Capabilities, ConsoleKind, ConsoleSource, HostInfo, ModelUpdate, PowerAction, Uri,
+    VcError, VmId,
 };
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -74,6 +74,10 @@ pub trait Connection: Send + Sync {
         vm: &VmId,
         kind: ConsoleKind,
     ) -> BoxFuture<'static, Result<ConsoleSource, VcError>>;
+
+    /// Reads how busy the host is. There are no events for this, so the UI asks
+    /// again while it shows it.
+    fn host_info(&self) -> BoxFuture<'static, Result<HostInfo, VcError>>;
 
     /// Lets a provider's own UI reach the methods that only it has.
     fn as_any(&self) -> &dyn Any;

@@ -9,6 +9,11 @@ use crate::{ConsoleKind, PowerAction};
 /// The default is a provider that can do nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Capabilities {
+    /// What runs the VMs, such as "libvirt 12.0 · QEMU 10.2".
+    pub software: String,
+    /// Whether VMs run at full speed (KVM). `None` when it does not apply.
+    pub hardware_acceleration: Option<bool>,
+
     pub power: Vec<PowerAction>,
     pub autostart: bool,
     /// Start with the host only the next time it boots.

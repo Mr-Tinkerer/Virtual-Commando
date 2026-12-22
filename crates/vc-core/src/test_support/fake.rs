@@ -10,8 +10,8 @@ use async_channel::{Receiver, Sender};
 
 use crate::{
     AuthBroker, BoxFuture, Capabilities, Connection, ConsoleKind, ConsoleSource, ErrorKind,
-    ModelUpdate, PowerAction, Provider, ProviderData, ProviderId, Uri, VcError, VmId, VmState,
-    VmSummary,
+    HostInfo, ModelUpdate, PowerAction, Provider, ProviderData, ProviderId, Uri, VcError, VmId,
+    VmState, VmSummary,
 };
 
 /// A provider without a hypervisor. Tests choose what it can do and change its
@@ -39,6 +39,8 @@ impl FakeProvider {
     /// Everything the generic app can show.
     pub fn full_capabilities() -> Capabilities {
         Capabilities {
+            software: "Fake 1.0".into(),
+            hardware_acceleration: Some(true),
             power: PowerAction::ALL.to_vec(),
             autostart: true,
             autostart_once: true,
@@ -173,6 +175,11 @@ impl FakeConnection {
             autostart: false,
             has_saved_state: false,
             agent_connected: false,
+            vcpus: Some(2),
+            memory: Some(4 << 30),
+            icon: None,
+            folder: None,
+            notes: None,
             data: ProviderData::new(Arc::new(())),
         };
         let mut state = self.host.lock();
@@ -283,6 +290,20 @@ impl Connection for FakeConnection {
             })
         } else {
             Err(VcError::unsupported())
+        };
+        Box::pin(ready(result))
+    }
+
+    fn host_info(&self) -> BoxFuture<'static, Result<HostInfo, VcError>> {
+        let result = if self.host.lock().connected {
+            Ok(HostInfo {
+                cpu_threads: Some(8),
+                network_count: Some(1),
+                storage_pool_count: Some(2),
+                ..HostInfo::default()
+            })
+        } else {
+            Err(VcError::connection_lost())
         };
         Box::pin(ready(result))
     }

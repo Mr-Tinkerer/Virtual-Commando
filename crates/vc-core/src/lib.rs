@@ -20,7 +20,10 @@ pub use auth::AuthBroker;
 pub use capabilities::{Capabilities, HotPlug, SnapshotSupport};
 pub use console::{ConsoleKind, ConsoleSource, OpenFd};
 pub use error::{ErrorDetail, ErrorKind, FixIt, VcError};
-pub use model::{ModelUpdate, ObjectKind, PowerAction, ProviderData, VmId, VmState, VmSummary};
+pub use model::{
+    CpuTime, HostInfo, ModelUpdate, ObjectKind, PoolUsage, PowerAction, ProviderData, Usage, VmId,
+    VmState, VmSummary,
+};
 pub use provider::{BoxFuture, Connection, Provider, ProviderId};
 pub use registry::ProviderRegistry;
 pub use uri::Uri;
