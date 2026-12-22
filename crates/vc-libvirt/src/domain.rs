@@ -79,6 +79,7 @@ impl DomainState {
 
     pub fn summary(self: &Arc<Self>) -> VmSummary {
         let definition = self.definition();
+        let app_data = definition.map(DomainDef::app_data).unwrap_or_default();
         let text = |text: Option<&str>| text.map(str::to_owned);
         VmSummary {
             id: self.id.clone(),
@@ -91,12 +92,11 @@ impl DomainState {
             has_saved_state: self.has_managed_save,
             agent_connected: definition.is_some_and(DomainDef::agent_connected),
             pending_changes: !self.pending.is_empty(),
-            // These come with the accessors of milestone M3.
-            vcpus: None,
-            memory: None,
-            icon: None,
-            folder: None,
-            notes: None,
+            vcpus: definition.map(DomainDef::vcpus),
+            memory: definition.and_then(DomainDef::memory),
+            icon: app_data.icon,
+            folder: app_data.folder.filter(|folder| !folder.is_empty()),
+            notes: text(definition.and_then(DomainDef::description)).or(app_data.notes),
             data: ProviderData::new(Arc::clone(self)),
         }
     }

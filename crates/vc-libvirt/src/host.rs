@@ -71,7 +71,7 @@ fn software(driver: &str, libvirt: u32, hypervisor: Option<u32>) -> String {
     let text = |version: u32| format!("{}.{}", version / 1_000_000, version / 1000 % 1000);
     let libvirt = format!("libvirt {}", text(libvirt));
     match hypervisor {
-        Some(version) if version > 0 => format!("{libvirt} · {driver} {}", text(version)),
+        Some(version) if version >= 1000 => format!("{libvirt} · {driver} {}", text(version)),
         _ => format!("{libvirt} · {driver}"),
     }
 }
