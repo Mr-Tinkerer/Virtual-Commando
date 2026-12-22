@@ -1185,7 +1185,6 @@ dependencies = [
  "tracing",
  "tracing-journald",
  "tracing-subscriber",
- "virtual-commando-console",
  "virtual-commando-core",
  "virtual-commando-libvirt",
  "virtual-commando-xml",
