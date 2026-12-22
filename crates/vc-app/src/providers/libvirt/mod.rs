@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+//! What the app shows about libvirt's domains.
+
+mod devices;
+
+use virtual_commando_core::VmSummary;
+use virtual_commando_libvirt::DomainState;
+pub use virtual_commando_libvirt::setup;
+use virtual_commando_xml::{DomainDef, VideoModel};
+
+use self::devices::Description;
+use super::{HardwareRow, ProviderUi};
+
+pub struct LibvirtUi;
+
+impl ProviderUi for LibvirtUi {
+    fn hardware(&self, vm: &VmSummary) -> Vec<HardwareRow> {
+        definition(vm).map(hardware).unwrap_or_default()
+    }
+
+    fn firmware(&self, vm: &VmSummary) -> Option<String> {
+        definition(vm)?.firmware().map(devices::firmware_name)
+    }
+}
+
+fn definition(vm: &VmSummary) -> Option<&DomainDef> {
+    vm.data.get::<DomainState>()?.definition()
+}
+
+fn hardware(domain: &DomainDef) -> Vec<HardwareRow> {
+    let mut rows = vec![devices::processor(domain)];
+    rows.extend(devices::memory(domain));
+    let mut others = Vec::new();
+    for device in domain
+        .devices()
+        .filter(|device| devices::is_important(device))
+    {
+        let drives = matches!(device.name(), "disk" | "interface");
+        let list = if drives { &mut rows } else { &mut others };
+        list.extend(devices::describe(device));
+    }
+    rows.extend(display(domain));
+    rows.extend(others);
+    let row = |description: Description| HardwareRow {
+        icon: description.icon,
+        title: description.title,
+        summary: description.summary,
+    };
+    rows.into_iter().map(row).collect()
+}
+
+/// The screens and the graphics card in one line.
+fn display(domain: &DomainDef) -> Option<Description> {
+    let screens: Vec<_> = domain
+        .graphics()
+        .filter_map(|graphics| graphics.kind())
+        .map(|kind| devices::graphics_name(&kind))
+        .collect();
+    let video = domain
+        .videos()
+        .filter_map(|video| video.model())
+        .find(|model| *model != VideoModel::None);
+    if screens.is_empty() && video.is_none() {
+        return None;
+    }
+    Some(Description {
+        icon: "video-display-symbolic",
+        title: gettextrs::gettext("Display"),
+        summary: devices::join(vec![
+            Some(screens.join(", ")),
+            video.map(|model| devices::video_name(&model)),
+        ]),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const XML: &str = r"<domain type='kvm'>
+  <name>web</name>
+  <memory unit='GiB'>12</memory>
+  <currentMemory unit='GiB'>8</currentMemory>
+  <vcpu current='2'>4</vcpu>
+  <os firmware='efi'><type>hvm</type></os>
+  <cpu mode='host-passthrough'/>
+  <devices>
+    <disk type='file' device='disk'>
+      <driver name='qemu' type='qcow2'/>
+      <source file='/images/web.qcow2'/>
+      <target dev='vda' bus='virtio'/>
+    </disk>
+    <disk type='file' device='cdrom'>
+      <driver name='qemu' type='raw'/>
+      <target dev='sda' bus='sata'/>
+    </disk>
+    <interface type='network'>
+      <source network='default'/>
+      <model type='virtio'/>
+      <link state='down'/>
+    </interface>
+    <graphics type='spice'/>
+    <video><model type='virtio'/></video>
+    <tpm model='tpm-crb'><backend type='emulator' version='2.0'/></tpm>
+    <filesystem type='mount'>
+      <driver type='virtiofs'/>
+      <source dir='/srv/share'/>
+      <target dir='share'/>
+    </filesystem>
+    <hostdev mode='subsystem' type='usb'>
+      <source><vendor id='0x046d'/><product id='0xc52b'/></source>
+    </hostdev>
+  </devices>
+</domain>";
+
+    #[test]
+    fn every_device_gets_a_line() {
+        let rows = hardware(&DomainDef::parse(XML).unwrap());
+        let lines: Vec<_> = rows
+            .iter()
+            .map(|row| (row.title.as_str(), row.summary.as_str()))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                ("Processor", "2 vCPUs · up to 4 · host-passthrough"),
+                ("Memory", "8 GiB · up to 12 GiB"),
+                ("Hard Disk", "web.qcow2 · VirtIO · qcow2"),
+                ("CD/DVD", "Empty · SATA"),
+                ("Network", "Virtual network “default” · virtio · unplugged"),
+                ("Display", "SPICE · VirtIO"),
+                ("TPM", "2.0 · emulated · tpm-crb"),
+                ("Shared Folder", "/srv/share · virtiofs"),
+                ("USB Device", "046d:c52b"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_minimal_vm_has_a_processor() {
+        let rows = hardware(&DomainDef::parse("<domain/>").unwrap());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].summary, "1 vCPU");
+    }
+}
