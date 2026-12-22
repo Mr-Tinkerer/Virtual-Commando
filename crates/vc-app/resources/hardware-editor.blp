@@ -10,20 +10,22 @@ template $VcHardwareEditor: Adw.Dialog {
   height-request: 294;
 
   Adw.Breakpoint {
-    condition ("max-width: 760sp")
+    condition ("max-width: 900sp")
 
     setters {
-      split_view.collapsed: true;
+      mode.visible: false;
+      more_buttons.visible: false;
+      narrow_bar.visible: true;
     }
   }
 
   Adw.Breakpoint {
-    condition ("max-width: 560sp")
+    condition ("max-width: 760sp")
 
     setters {
       split_view.collapsed: true;
       mode.visible: false;
-      revert_button.visible: false;
+      more_buttons.visible: false;
       narrow_bar.visible: true;
     }
   }
@@ -107,18 +109,21 @@ template $VcHardwareEditor: Adw.Dialog {
             }
 
             [end]
-            Button restart_button {
-              label: _("Apply & Re_boot");
-              use-underline: true;
-              visible: false;
-              tooltip-text: _("Apply everything, shut the virtual machine down and start it again");
-            }
+            Box more_buttons {
+              spacing: 6;
 
-            [end]
-            Button revert_button {
-              label: _("Re_vert");
-              use-underline: true;
-              tooltip-text: _("Go back to the saved settings");
+              Button revert_button {
+                label: _("Re_vert");
+                use-underline: true;
+                tooltip-text: _("Go back to the saved settings");
+              }
+
+              Button restart_button {
+                label: _("Apply & Re_boot");
+                use-underline: true;
+                visible: false;
+                tooltip-text: _("Apply everything, shut the virtual machine down and start it again");
+              }
             }
           }
 
@@ -178,10 +183,24 @@ template $VcHardwareEditor: Adw.Dialog {
 
             [end]
             Button {
-              label: _("Re_vert");
+              label: _("Apply & Re_boot");
               use-underline: true;
+              visible: bind restart_button.visible;
+              sensitive: bind restart_button.sensitive;
+              tooltip-text: bind restart_button.tooltip-text;
+              clicked => $restart_clicked() swapped;
+            }
+
+            [end]
+            Button {
+              icon-name: "edit-undo-symbolic";
               sensitive: bind revert_button.sensitive;
+              tooltip-text: bind revert_button.tooltip-text;
               clicked => $revert_clicked() swapped;
+
+              accessibility {
+                label: _("Revert");
+              }
             }
           }
 

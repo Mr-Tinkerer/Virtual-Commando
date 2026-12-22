@@ -229,6 +229,11 @@ impl VcHardwareEditor {
         self.revert();
     }
 
+    #[template_callback]
+    fn restart_clicked(&self) {
+        self.spawn(|editor| async move { editor.apply_and_restart().await });
+    }
+
     fn set_up(&self) {
         let imp = self.imp();
         let on_click = |button: &gtk::Button, react: fn(&Self)| {
@@ -245,9 +250,7 @@ impl VcHardwareEditor {
                 editor.apply().await;
             });
         });
-        on_click(&imp.restart_button, |editor| {
-            editor.spawn(|editor| async move { editor.apply_and_restart().await });
-        });
+        on_click(&imp.restart_button, Self::restart_clicked);
         on_click(&imp.shut_down_button, |editor| {
             editor.spawn(|editor| async move { editor.shut_down().await });
         });
@@ -883,20 +886,17 @@ impl VcHardwareEditor {
         if let [group] = groups.as_slice()
             && let [line] = group.lines.as_slice()
         {
-            let text = gettext("{vm} is running. {change} will change after it shuts down.");
+            let text = gettext("{change} will change after the VM shuts down");
             let what = format!("{} › {}", group.title, line.label);
-            let text = text.replace("{vm}", &name).replace("{change}", &what);
-            imp.waiting_text.set_label(&text);
+            imp.waiting_text.set_label(&text.replace("{change}", &what));
         } else if count > 0 {
             let text = ngettext(
-                "{vm} is running. {n} change will apply after it shuts down.",
-                "{vm} is running. {n} changes will apply after it shuts down.",
+                "{n} change will apply after the VM shuts down",
+                "{n} changes will apply after the VM shuts down",
                 count as u32,
             );
-            let text = text
-                .replace("{vm}", &name)
-                .replace("{n}", &count.to_string());
-            imp.waiting_text.set_label(&text);
+            imp.waiting_text
+                .set_label(&text.replace("{n}", &count.to_string()));
         }
         imp.waiting.set_reveal_child(count > 0);
         if *imp.groups.borrow() != groups {
