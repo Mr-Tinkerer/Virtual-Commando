@@ -3,13 +3,21 @@
 
 //! The libvirt XML model (doc 04, section 6).
 //!
-//! It can only read for now. Milestone M3 replaces the tree with one that can
-//! be edited, where XML the app does not understand survives every edit.
+//! The XML tree is what counts. The types here only read and change parts of
+//! it, so XML that the app does not understand survives every edit.
 
+mod app_data;
+mod device;
 mod domain;
+mod fields;
 mod host;
 mod tree;
+mod value;
 
-pub use domain::DomainDef;
+pub use app_data::AppData;
+pub use device::*;
+pub use domain::{BootClass, CpuModel, DeviceRef, DomainDef, Firmware};
+pub use fields::Coverage;
 pub use host::DomainCapabilities;
-pub use tree::XmlError;
+pub use tree::{Document, Element, XmlError};
+pub use value::Value;

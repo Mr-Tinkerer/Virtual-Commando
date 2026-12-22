@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Virtual Commando contributors
 
-use crate::{XmlError, tree::Element};
+use crate::tree::{Element, XmlError, invalid};
 
 /// What libvirt can give a VM on this host, as returned by
 /// `virConnectGetDomainCapabilities`.
@@ -12,13 +12,16 @@ pub struct DomainCapabilities {
 
 impl DomainCapabilities {
     pub fn parse(xml: &str) -> Result<Self, XmlError> {
-        let root = Element::parse(xml, "domainCapabilities")?;
+        let root = Element::parse(xml)?;
+        if root.name() != "domainCapabilities" {
+            return Err(invalid("expected <domainCapabilities>"));
+        }
         Ok(Self { root })
     }
 
     /// The usable `<graphics type='…'>` values.
     pub fn graphics_types(&self) -> Vec<&str> {
-        let Some(graphics) = self.root.find(&["devices", "graphics"]) else {
+        let Some(graphics) = self.root.find("devices/graphics") else {
             return Vec::new();
         };
         if graphics.attribute("supported") != Some("yes") {
@@ -28,7 +31,7 @@ impl DomainCapabilities {
             .all("enum")
             .filter(|options| options.attribute("name") == Some("type"))
             .flat_map(|options| options.all("value"))
-            .map(|value| value.text.as_str())
+            .map(Element::text)
             .collect()
     }
 }

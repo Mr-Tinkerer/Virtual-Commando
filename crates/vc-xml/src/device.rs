@@ -1,0 +1,994 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+//! The devices of a VM. Each type wraps the device's element: `&Element` to
+//! read it, `&mut Element` to change it in place, and `Element` for a new one.
+
+use std::borrow::{Borrow, BorrowMut};
+use std::hash::{BuildHasher, RandomState};
+
+use crate::fields::element;
+use crate::tree::Element;
+use crate::value::values;
+
+/// The order in which libvirt writes the devices.
+pub(crate) const DEVICE_ORDER: &[&str] = &[
+    "emulator",
+    "disk",
+    "controller",
+    "lease",
+    "filesystem",
+    "interface",
+    "smartcard",
+    "serial",
+    "parallel",
+    "console",
+    "channel",
+    "input",
+    "tpm",
+    "graphics",
+    "sound",
+    "audio",
+    "video",
+    "hostdev",
+    "redirdev",
+    "redirfilter",
+    "hub",
+    "watchdog",
+    "memballoon",
+    "rng",
+    "nvram",
+    "panic",
+    "shmem",
+    "memory",
+    "iommu",
+    "vsock",
+    "crypto",
+    "pstore",
+];
+
+values! {
+    DiskDevice {
+        Disk = "disk",
+        CdRom = "cdrom",
+        Floppy = "floppy",
+        /// A SCSI device of the host that the guest controls directly.
+        Lun = "lun",
+    }
+
+    DiskBus {
+        Virtio = "virtio",
+        Scsi = "scsi",
+        Sata = "sata",
+        Ide = "ide",
+        Usb = "usb",
+        Nvme = "nvme",
+        Fdc = "fdc",
+        Sd = "sd",
+        Xen = "xen",
+    }
+
+    DiskFormat {
+        Qcow2 = "qcow2",
+        Raw = "raw",
+        Vmdk = "vmdk",
+        Vdi = "vdi",
+        Vpc = "vpc",
+        Vhdx = "vhdx",
+        Qed = "qed",
+    }
+
+    CacheMode {
+        Default = "default",
+        None = "none",
+        WriteThrough = "writethrough",
+        WriteBack = "writeback",
+        DirectSync = "directsync",
+        Unsafe = "unsafe",
+    }
+
+    IoMode {
+        Threads = "threads",
+        Native = "native",
+        IoUring = "io_uring",
+    }
+
+    DiscardMode {
+        Unmap = "unmap",
+        Ignore = "ignore",
+    }
+
+    TrayState {
+        Closed = "closed",
+        Open = "open",
+    }
+}
+
+/// Where the contents of a disk are.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DiskSource {
+    File(String),
+    /// A block device of the host, such as `/dev/sdb`.
+    Block(String),
+    Volume {
+        pool: String,
+        volume: String,
+    },
+    /// Something the forms cannot show, such as a network disk. The text is
+    /// libvirt's name for the type.
+    Other(String),
+}
+
+element! {
+    Disk at "domain/devices/disk"
+        also "source@file" "source@dev" "source@pool" "source@volume" "@type";
+
+    device_type / set_device_type: [DiskDevice] "@device";
+    /// Use `DomainDef::set_disk_bus` to change it, because more has to change
+    /// with it.
+    bus / set_bus: [DiskBus] "target@bus";
+    /// Its name in this VM, such as `vda`. Every disk has a different one.
+    target / set_target: str "target@dev";
+    /// Whether the guest has opened the tray.
+    tray / set_tray: [TrayState] "target@tray";
+    format / set_format: [DiskFormat] "driver@type";
+    cache / set_cache: [CacheMode] "driver@cache";
+    io_mode / set_io_mode: [IoMode] "driver@io";
+    discard / set_discard: [DiscardMode] "driver@discard";
+    serial / set_serial: str "serial";
+    read_only / set_read_only: flag "readonly";
+    shareable / set_shareable: flag "shareable";
+    /// Its place in the boot order, from 1.
+    boot_order / set_boot_order: [u32] "boot@order";
+}
+
+impl<E: Borrow<Element>> Disk<E> {
+    /// Whether the guest sees a drive with removable media.
+    pub fn is_removable(&self) -> bool {
+        matches!(
+            self.device_type(),
+            Some(DiskDevice::CdRom | DiskDevice::Floppy)
+        )
+    }
+
+    /// `None` for an empty drive.
+    pub fn source(&self) -> Option<DiskSource> {
+        let element = self.element();
+        let text = |path| element.get(path).map(str::to_owned);
+        match element.get("@type").unwrap_or("file") {
+            "file" => text("source@file").map(DiskSource::File),
+            "block" => text("source@dev").map(DiskSource::Block),
+            "volume" => Some(DiskSource::Volume {
+                pool: text("source@pool")?,
+                volume: text("source@volume")?,
+            }),
+            other => Some(DiskSource::Other(other.into())),
+        }
+    }
+}
+
+impl Disk<Element> {
+    /// Add it with `DomainDef::add_disk`, which picks a free target name.
+    pub fn new(device: DiskDevice, bus: DiskBus, format: DiskFormat) -> Self {
+        let read_only = device == DiskDevice::CdRom;
+        let element = Element::new("disk")
+            .with("@type", "file")
+            .with("@device", device.as_str())
+            .with("driver@name", "qemu")
+            .with("driver@type", format.as_str())
+            .with("target@bus", bus.as_str());
+        let mut disk = Self(element);
+        disk.set_read_only(read_only);
+        disk
+    }
+}
+
+impl<E: BorrowMut<Element>> Disk<E> {
+    /// Points it at something else, or ejects the media with `None`.
+    ///
+    /// `DiskSource::Other` is only for reading and changes nothing here.
+    pub fn set_source(&mut self, source: Option<&DiskSource>) {
+        if self.source().as_ref() == source {
+            return;
+        }
+        let (kind, attributes): (_, &[_]) = match source {
+            None => (None, &[]),
+            Some(DiskSource::File(path)) => (Some("file"), &[("file", path)]),
+            Some(DiskSource::Block(path)) => (Some("block"), &[("dev", path)]),
+            Some(DiskSource::Volume { pool, volume }) => {
+                (Some("volume"), &[("pool", pool), ("volume", volume)])
+            }
+            Some(DiskSource::Other(_)) => return,
+        };
+        let element = self.element_mut();
+        // What libvirt found out about the old one does not apply any more.
+        element.remove("backingStore");
+        let Some(kind) = kind else {
+            element.remove("source");
+            // An empty drive of any other type is not valid.
+            element.set("@type", Some("file"));
+            return;
+        };
+        element.set("@type", Some(kind));
+        let mut new = Element::new("source");
+        // What to do when the file is missing is a setting of the drive.
+        let policy = element.get("source@startupPolicy").map(str::to_owned);
+        for (name, value) in attributes {
+            new.set_attribute(name, value);
+        }
+        if let Some(policy) = policy {
+            new.set_attribute("startupPolicy", &policy);
+        }
+        element.replace("source", new, &["driver", "source", "target"]);
+    }
+}
+
+values! {
+    ControllerType {
+        Usb = "usb",
+        Pci = "pci",
+        Scsi = "scsi",
+        Sata = "sata",
+        Ide = "ide",
+        Nvme = "nvme",
+        VirtioSerial = "virtio-serial",
+        Fdc = "fdc",
+        Ccid = "ccid",
+    }
+}
+
+element! {
+    Controller at "domain/devices/controller";
+    kind / set_kind: [ControllerType] "@type";
+    model / set_model: str "@model";
+    index / set_index: [u32] "@index";
+}
+
+values! {
+    NicModel {
+        Virtio = "virtio",
+        E1000e = "e1000e",
+        E1000 = "e1000",
+        Rtl8139 = "rtl8139",
+        Igb = "igb",
+        Vmxnet3 = "vmxnet3",
+        Pcnet = "pcnet",
+        Ne2kPci = "ne2k_pci",
+    }
+
+    /// What runs a user-mode network.
+    UserBackend {
+        Passt = "passt",
+        Slirp = "default",
+    }
+}
+
+/// What a network card is connected to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NicSource {
+    /// One of libvirt's virtual networks.
+    Network(String),
+    /// A bridge of the host.
+    Bridge(String),
+    /// A private network that needs no permissions on the host.
+    User(UserBackend),
+    /// Something the forms cannot show, such as macvtap. The text is
+    /// libvirt's name for the type.
+    Other(String),
+}
+
+element! {
+    Interface at "domain/devices/interface"
+        also "@type" "source@network" "source@bridge" "backend@type" "link@state";
+
+    mac / set_mac: str "mac@address";
+    model / set_model: [NicModel] "model@type";
+    /// The name of its network device on the host.
+    target / set_target: str "target@dev";
+    /// Its place in the boot order, from 1.
+    boot_order / set_boot_order: [u32] "boot@order";
+}
+
+impl<E: Borrow<Element>> Interface<E> {
+    pub fn source(&self) -> NicSource {
+        let element = self.element();
+        let text = |path| element.get(path).unwrap_or_default().to_owned();
+        match element.get("@type").unwrap_or_default() {
+            "network" => NicSource::Network(text("source@network")),
+            "bridge" => NicSource::Bridge(text("source@bridge")),
+            "user" => NicSource::User(
+                element
+                    .get("backend@type")
+                    .map_or(UserBackend::Slirp, UserBackend::from),
+            ),
+            other => NicSource::Other(other.into()),
+        }
+    }
+
+    /// Whether the virtual cable is plugged in.
+    pub fn link_up(&self) -> bool {
+        self.element().get("link@state") != Some("down")
+    }
+}
+
+impl Interface<Element> {
+    pub fn new(source: &NicSource, model: NicModel) -> Self {
+        let element = Element::new("interface")
+            .with("mac@address", &random_mac())
+            .with("model@type", model.as_str());
+        let mut interface = Self(element);
+        interface.set_source(source);
+        interface
+    }
+}
+
+impl<E: BorrowMut<Element>> Interface<E> {
+    /// `NicSource::Other` is only for reading and changes nothing here.
+    pub fn set_source(&mut self, source: &NicSource) {
+        if self.source() == *source {
+            return;
+        }
+        let kind = match source {
+            NicSource::Network(_) => "network",
+            NicSource::Bridge(_) => "bridge",
+            NicSource::User(_) => "user",
+            NicSource::Other(_) => return,
+        };
+        let element = self.element_mut();
+        let was_user = element.get("@type") == Some("user");
+        element.set("@type", Some(kind));
+        // These belong to the old connection.
+        element.remove("source");
+        element.remove("virtualport");
+        if was_user || kind == "user" {
+            element.remove("backend");
+            element.remove_all(|child| matches!(child.name(), "ip" | "portForward"));
+        }
+        const ORDER: &[&str] = &["mac", "source", "target", "model", "backend"];
+        match source {
+            NicSource::Network(name) | NicSource::Bridge(name) => {
+                let new = Element::new("source").with(&format!("@{kind}"), name);
+                element.insert_in_order(new, ORDER);
+            }
+            NicSource::User(UserBackend::Slirp) | NicSource::Other(_) => {}
+            NicSource::User(backend) => {
+                let new = Element::new("backend").with("@type", backend.as_str());
+                element.insert_in_order(new, ORDER);
+            }
+        }
+    }
+
+    pub fn set_link_up(&mut self, up: bool) {
+        if up != self.link_up() {
+            let state = if up { None } else { Some("down") };
+            self.element_mut().set("link@state", state);
+        }
+    }
+}
+
+/// A new address in the range that QEMU uses.
+pub fn random_mac() -> String {
+    // The standard library seeds this from the system's random numbers.
+    let random = RandomState::new().hash_one(0).to_ne_bytes();
+    format!(
+        "52:54:00:{:02x}:{:02x}:{:02x}",
+        random[0], random[1], random[2]
+    )
+}
+
+/// Whether libvirt accepts `text` as the address of a network card.
+pub fn is_valid_mac(text: &str) -> bool {
+    let bytes: Vec<_> = text.split(':').collect();
+    let first = bytes
+        .first()
+        .and_then(|byte| u8::from_str_radix(byte, 16).ok());
+    bytes.len() == 6
+        && bytes
+            .iter()
+            .all(|byte| byte.len() == 2 && byte.chars().all(|c| c.is_ascii_hexdigit()))
+        // An odd first byte is for messages to many cards.
+        && first.is_some_and(|byte| byte % 2 == 0)
+        && text != "00:00:00:00:00:00"
+}
+
+values! {
+    VideoModel {
+        Virtio = "virtio",
+        Qxl = "qxl",
+        Vga = "vga",
+        Bochs = "bochs",
+        Ramfb = "ramfb",
+        Cirrus = "cirrus",
+        /// No graphics card at all. libvirt would add one by itself.
+        None = "none",
+    }
+
+    GraphicsType {
+        Spice = "spice",
+        DBus = "dbus",
+        Vnc = "vnc",
+        Sdl = "sdl",
+        EglHeadless = "egl-headless",
+    }
+}
+
+element! {
+    Video at "domain/devices/video" also "model@type";
+    /// In KiB.
+    vram / set_vram: [u64] "model@vram";
+    /// In KiB. Only for QXL.
+    ram / set_ram: [u64] "model@ram";
+    /// In KiB. Only for QXL.
+    vga_memory / set_vga_memory: [u64] "model@vgamem";
+    /// How many screens it can have.
+    heads / set_heads: [u32] "model@heads";
+    primary / set_primary: yes_no "model@primary";
+    accel_3d / set_accel_3d: yes_no "model/acceleration@accel3d";
+}
+
+impl<E: Borrow<Element>> Video<E> {
+    pub fn model(&self) -> Option<VideoModel> {
+        self.element().get("model@type").map(VideoModel::from)
+    }
+}
+
+impl Video<Element> {
+    pub fn new(model: VideoModel) -> Self {
+        Self(Element::new("video").with("model@type", model.as_str()))
+    }
+}
+
+impl<E: BorrowMut<Element>> Video<E> {
+    /// Also forgets the memory sizes and other options, because each model
+    /// has its own.
+    pub fn set_model(&mut self, model: &VideoModel) {
+        if self.model().as_ref() == Some(model) {
+            return;
+        }
+        let heads = self.heads();
+        let element = self.element_mut();
+        element.remove("address");
+        element.remove("driver");
+        let new = Element::new("model").with("@type", model.as_str());
+        element.replace("model", new, &[]);
+        if matches!(model, VideoModel::Virtio | VideoModel::Qxl) {
+            self.set_heads(heads);
+        }
+    }
+}
+
+element! {
+    Graphics at "domain/devices/graphics";
+    kind / set_kind: [GraphicsType] "@type";
+    port / set_port: [i32] "@port";
+    tls_port / set_tls_port: [i32] "@tlsPort";
+    auto_port / set_auto_port: yes_no "@autoport";
+    password / set_password: str "@passwd";
+    /// `none` when only this computer can connect, through libvirt.
+    listen_type / set_listen_type: str "listen@type";
+    listen_address / set_listen_address: str "listen@address";
+    /// Only for D-Bus: connect through libvirt instead of a message bus.
+    peer_to_peer / set_peer_to_peer: yes_no "@p2p";
+    gl / set_gl: yes_no "gl@enable";
+    gl_device / set_gl_device: str "gl@rendernode";
+}
+
+impl Graphics<Element> {
+    /// A SPICE display that is not reachable from the network.
+    pub fn spice() -> Self {
+        Self(
+            Element::new("graphics")
+                .with("@type", "spice")
+                .with("listen@type", "none"),
+        )
+    }
+
+    /// A D-Bus display, as libmks (Beta) needs it.
+    pub fn dbus() -> Self {
+        Self(
+            Element::new("graphics")
+                .with("@type", "dbus")
+                .with("@p2p", "yes"),
+        )
+    }
+}
+
+/// Which device of the host a `<hostdev>` passes to the VM.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UsbDevice {
+    /// Any device with these IDs, whichever port it is in.
+    Id { vendor: u16, product: u16 },
+    /// Whatever has this address now. It changes when it is plugged in again.
+    Address { bus: u32, device: u32 },
+}
+
+element! {
+    HostDevice at "domain/devices/hostdev"
+        also "@mode" "source/vendor@id" "source/product@id"
+             "source/address@bus" "source/address@device";
+    /// `usb`, `pci`, `mdev` and so on.
+    kind / set_kind: str "@type";
+    managed / set_managed: yes_no "@managed";
+    startup_policy / set_startup_policy: str "source@startupPolicy";
+    /// Its place in the boot order, from 1.
+    boot_order / set_boot_order: [u32] "boot@order";
+}
+
+fn number(text: &str) -> Option<u32> {
+    match text.strip_prefix("0x") {
+        Some(hex) => u32::from_str_radix(hex, 16).ok(),
+        None => text.parse().ok(),
+    }
+}
+
+impl<E: Borrow<Element>> HostDevice<E> {
+    /// `None` when it is not a USB device.
+    pub fn usb(&self) -> Option<UsbDevice> {
+        if self.kind() != Some("usb") {
+            return None;
+        }
+        let get = |path| self.element().get(path).and_then(number);
+        // libvirt adds the address to an ID while the VM runs.
+        match (get("source/vendor@id"), get("source/product@id")) {
+            (Some(vendor), Some(product)) => Some(UsbDevice::Id {
+                vendor: vendor.try_into().ok()?,
+                product: product.try_into().ok()?,
+            }),
+            _ => Some(UsbDevice::Address {
+                bus: get("source/address@bus")?,
+                device: get("source/address@device")?,
+            }),
+        }
+    }
+}
+
+impl HostDevice<Element> {
+    pub fn new_usb(device: &UsbDevice) -> Self {
+        let element = Element::new("hostdev")
+            .with("@mode", "subsystem")
+            .with("@type", "usb")
+            .with("@managed", "yes");
+        Self(match device {
+            UsbDevice::Id { vendor, product } => element
+                .with("source/vendor@id", &format!("{vendor:#06x}"))
+                .with("source/product@id", &format!("{product:#06x}")),
+            UsbDevice::Address { bus, device } => element
+                .with("source/address@bus", &bus.to_string())
+                .with("source/address@device", &device.to_string()),
+        })
+    }
+}
+
+values! {
+    TpmModel {
+        Tis = "tpm-tis",
+        Crb = "tpm-crb",
+        Spapr = "tpm-spapr",
+    }
+
+    TpmVersion {
+        V2 = "2.0",
+        V1 = "1.2",
+    }
+}
+
+/// What is behind a TPM.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TpmBackend {
+    /// A software TPM that libvirt runs. No version means libvirt's default.
+    Emulator(Option<TpmVersion>),
+    /// The TPM of the host, such as `/dev/tpm0`.
+    Passthrough(String),
+    /// A software TPM that something else runs, at this socket.
+    External(String),
+    Other(String),
+}
+
+element! {
+    Tpm at "domain/devices/tpm"
+        also "backend@type" "backend@version" "backend/device@path"
+             "backend/source@path" "backend/source@type" "backend/source@mode";
+    model / set_model: [TpmModel] "@model";
+}
+
+impl<E: Borrow<Element>> Tpm<E> {
+    pub fn backend(&self) -> TpmBackend {
+        let element = self.element();
+        let text = |path| element.get(path).unwrap_or_default().to_owned();
+        match element.get("backend@type").unwrap_or_default() {
+            "emulator" => {
+                TpmBackend::Emulator(element.get("backend@version").map(TpmVersion::from))
+            }
+            "passthrough" => TpmBackend::Passthrough(text("backend/device@path")),
+            "external" => TpmBackend::External(text("backend/source@path")),
+            other => TpmBackend::Other(other.into()),
+        }
+    }
+}
+
+impl Tpm<Element> {
+    pub fn new(model: TpmModel, backend: &TpmBackend) -> Self {
+        let mut tpm = Self(Element::new("tpm").with("@model", model.as_str()));
+        tpm.set_backend(backend);
+        tpm
+    }
+}
+
+impl<E: BorrowMut<Element>> Tpm<E> {
+    /// `TpmBackend::Other` is only for reading and changes nothing here.
+    pub fn set_backend(&mut self, backend: &TpmBackend) {
+        if self.backend() == *backend {
+            return;
+        }
+        let element = self.element_mut();
+        if let (TpmBackend::Emulator(version), Some("emulator")) =
+            (backend, element.get("backend@type"))
+        {
+            // Keeps other options, such as the encryption.
+            let version = version.as_ref().map(TpmVersion::as_str);
+            element.set("backend@version", version);
+            // Profiles only exist for the version they were made with.
+            if let Some(backend) = element.find_mut("backend") {
+                backend.remove("profile");
+                backend.remove("active_pcr_banks");
+            }
+            return;
+        }
+        let new = Element::new("backend");
+        let new = match backend {
+            TpmBackend::Emulator(version) => {
+                let mut new = new.with("@type", "emulator");
+                new.set("@version", version.as_ref().map(TpmVersion::as_str));
+                new
+            }
+            TpmBackend::Passthrough(path) => {
+                new.with("@type", "passthrough").with("device@path", path)
+            }
+            TpmBackend::External(path) => new
+                .with("@type", "external")
+                .with("source@type", "unix")
+                .with("source@mode", "connect")
+                .with("source@path", path),
+            TpmBackend::Other(_) => return,
+        };
+        element.replace("backend", new, &[]);
+    }
+}
+
+/// Where a random number generator gets its numbers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RngBackend {
+    /// A device of the host, such as `/dev/urandom`.
+    Random(String),
+    /// QEMU's own generator.
+    Builtin,
+    /// A daemon that speaks the EGD protocol.
+    Egd { host: String, port: String },
+    /// Such as an EGD daemon at a socket.
+    Other(String),
+}
+
+element! {
+    Rng at "domain/devices/rng"
+        also "backend@model" "backend" "backend@type" "backend/source@mode"
+             "backend/source@host" "backend/source@service";
+    model / set_model: str "@model";
+    /// At most this many bytes in each period.
+    rate_bytes / set_rate_bytes: [u32] "rate@bytes";
+    /// In milliseconds.
+    rate_period / set_rate_period: [u32] "rate@period";
+}
+
+impl<E: Borrow<Element>> Rng<E> {
+    pub fn backend(&self) -> RngBackend {
+        let element = self.element();
+        let model = element.get("backend@model").unwrap_or_default();
+        match model {
+            "random" => RngBackend::Random(element.get("backend").unwrap_or("/dev/random").into()),
+            "builtin" => RngBackend::Builtin,
+            "egd" if element.get("backend@type") == Some("tcp") => {
+                let source = element.find("backend/source");
+                let get = |path| source.and_then(|source| source.get(path));
+                match (get("@host"), get("@service")) {
+                    (Some(host), Some(port)) => RngBackend::Egd {
+                        host: host.into(),
+                        port: port.into(),
+                    },
+                    _ => RngBackend::Other(model.into()),
+                }
+            }
+            other => RngBackend::Other(other.into()),
+        }
+    }
+}
+
+impl Rng<Element> {
+    pub fn new(backend: &RngBackend) -> Self {
+        let mut rng = Self(Element::new("rng").with("@model", "virtio"));
+        rng.set_backend(backend);
+        rng
+    }
+}
+
+impl<E: BorrowMut<Element>> Rng<E> {
+    /// `RngBackend::Other` is only for reading and changes nothing here.
+    pub fn set_backend(&mut self, backend: &RngBackend) {
+        if self.backend() == *backend {
+            return;
+        }
+        let new = Element::new("backend");
+        let new = match backend {
+            RngBackend::Random(path) => new.with("@model", "random").with("", path),
+            RngBackend::Builtin => new.with("@model", "builtin"),
+            RngBackend::Egd { host, port } => new
+                .with("@model", "egd")
+                .with("@type", "tcp")
+                .with("source@mode", "connect")
+                .with("source@host", host)
+                .with("source@service", port),
+            RngBackend::Other(_) => return,
+        };
+        self.element_mut()
+            .replace("backend", new, &["rate", "backend"]);
+    }
+}
+
+element! {
+    /// A line between the host and a program in the guest.
+    Channel at "domain/devices/channel";
+    kind / set_kind: str "@type";
+    target_type / set_target_type: str "target@type";
+    /// What the guest program looks for, such as `org.qemu.guest_agent.0`.
+    name / set_name: str "target@name";
+    /// Whether a program in the guest uses it. Only known while the VM runs.
+    state / set_state: str "target@state";
+}
+
+impl Channel<Element> {
+    pub(crate) const GUEST_AGENT: &str = "org.qemu.guest_agent.0";
+    pub(crate) const SPICE_AGENT: &str = "com.redhat.spice.0";
+
+    fn virtio(kind: &str, name: &str) -> Self {
+        Self(
+            Element::new("channel")
+                .with("@type", kind)
+                .with("target@type", "virtio")
+                .with("target@name", name),
+        )
+    }
+
+    pub fn guest_agent() -> Self {
+        Self::virtio("unix", Self::GUEST_AGENT)
+    }
+
+    /// For the clipboard and for changing the guest's resolution.
+    pub fn spice_agent() -> Self {
+        Self::virtio("spicevmc", Self::SPICE_AGENT)
+    }
+}
+
+values! {
+    FilesystemDriver {
+        Virtiofs = "virtiofs",
+        /// Shares over 9p, which needs no other settings but is slower.
+        Path = "path",
+    }
+
+    /// Whose permissions apply to files on the host.
+    AccessMode {
+        Passthrough = "passthrough",
+        Mapped = "mapped",
+        Squash = "squash",
+    }
+}
+
+element! {
+    /// A folder of the host that the guest can use.
+    Filesystem at "domain/devices/filesystem" also "driver@type";
+    kind / set_kind: str "@type";
+    access_mode / set_access_mode: [AccessMode] "@accessmode";
+    source / set_source: str "source@dir";
+    /// The name that the guest mounts it by.
+    target / set_target: str "target@dir";
+    read_only / set_read_only: flag "readonly";
+}
+
+impl<E: Borrow<Element>> Filesystem<E> {
+    pub fn driver(&self) -> FilesystemDriver {
+        self.element()
+            .get("driver@type")
+            .map_or(FilesystemDriver::Path, FilesystemDriver::from)
+    }
+}
+
+impl Filesystem<Element> {
+    /// virtiofs also needs `DomainDef::set_shared_memory`.
+    pub fn new(driver: &FilesystemDriver, source: &str, target: &str) -> Self {
+        let access = match driver {
+            FilesystemDriver::Virtiofs => AccessMode::Passthrough,
+            _ => AccessMode::Mapped,
+        };
+        Self(
+            Element::new("filesystem")
+                .with("@type", "mount")
+                .with("@accessmode", access.as_str())
+                .with("driver@type", driver.as_str())
+                .with("source@dir", source)
+                .with("target@dir", target),
+        )
+    }
+}
+
+impl<E: BorrowMut<Element>> Filesystem<E> {
+    /// Also drops the options of the old driver.
+    pub fn set_driver(&mut self, driver: &FilesystemDriver) {
+        if self.driver() == *driver {
+            return;
+        }
+        if *driver == FilesystemDriver::Virtiofs {
+            // It supports nothing else.
+            self.set_access_mode(Some(AccessMode::Passthrough));
+        }
+        let element = self.element_mut();
+        element.remove("binary");
+        let new = Element::new("driver").with("@type", driver.as_str());
+        element.replace("driver", new, &["driver", "binary", "source", "target"]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changing_media_keeps_the_drive() {
+        let xml = "<disk type='file' device='cdrom'>\n  \
+                   <driver name='qemu' type='raw'/>\n  \
+                   <source file='/a.iso' startupPolicy='optional' index='2'/>\n  \
+                   <backingStore/>\n  \
+                   <target dev='sda' bus='sata'/>\n  \
+                   <readonly/>\n\
+                   </disk>";
+        let mut disk = Disk(Element::parse(xml).unwrap());
+        assert!(disk.is_removable() && disk.read_only());
+        let iso = DiskSource::File("/a.iso".into());
+        assert_eq!(disk.source().as_ref(), Some(&iso));
+        disk.set_source(Some(&iso));
+        assert_eq!(disk.element().to_string(), xml);
+
+        disk.set_source(Some(&DiskSource::Block("/dev/sr0".into())));
+        assert_eq!(
+            disk.element().to_string(),
+            "<disk type='block' device='cdrom'>\n  \
+             <driver name='qemu' type='raw'/>\n  \
+             <source dev='/dev/sr0' startupPolicy='optional'/>\n  \
+             <target dev='sda' bus='sata'/>\n  \
+             <readonly/>\n\
+             </disk>"
+        );
+        disk.set_source(None);
+        assert_eq!(disk.source(), None);
+        assert_eq!(disk.element().get("@type"), Some("file"));
+        assert_eq!(disk.target(), Some("sda"));
+    }
+
+    #[test]
+    fn a_source_the_forms_do_not_know_stays() {
+        let xml = "<disk type='network'><source protocol='nbd'><host name='a'/></source></disk>";
+        let mut disk = Disk(Element::parse(xml).unwrap());
+        let source = disk.source();
+        assert_eq!(source, Some(DiskSource::Other("network".into())));
+        disk.set_source(source.as_ref());
+        assert_eq!(disk.element().to_string(), xml);
+    }
+
+    #[test]
+    fn network_cards_switch_between_connections() {
+        let network = NicSource::Network("default".into());
+        let mut nic = Interface::new(&network, NicModel::Virtio);
+        assert!(is_valid_mac(nic.mac().unwrap()));
+        assert_eq!(nic.source(), network);
+        for source in [
+            NicSource::User(UserBackend::Passt),
+            NicSource::User(UserBackend::Slirp),
+            NicSource::Bridge("br0".into()),
+            network,
+        ] {
+            nic.set_source(&source);
+            assert_eq!(nic.source(), source);
+        }
+        assert!(nic.element().find("backend").is_none());
+        let before = nic.element().to_string();
+        nic.set_link_up(false);
+        assert!(!nic.link_up());
+        nic.set_link_up(true);
+        assert_eq!(nic.element().to_string(), before);
+    }
+
+    #[test]
+    fn mac_addresses_are_checked() {
+        assert!(is_valid_mac("52:54:00:aB:cd:ef"));
+        for mac in [
+            "",
+            "52:54:00:ab:cd",
+            "52:54:00:ab:cd:e",
+            "53:54:00:ab:cd:ef",
+            "52-54-00-ab-cd-ef",
+            "00:00:00:00:00:00",
+            "52:54:00:ab:cd:+1",
+        ] {
+            assert!(!is_valid_mac(mac), "{mac}");
+        }
+        assert_ne!(random_mac(), random_mac());
+    }
+
+    #[test]
+    fn usb_devices_are_read_in_both_forms() {
+        let id = UsbDevice::Id {
+            vendor: 0x046d,
+            product: 0xc52b,
+        };
+        let device = HostDevice::new_usb(&id);
+        assert_eq!(device.element().get("source/vendor@id"), Some("0x046d"));
+        assert_eq!(device.usb(), Some(id));
+        let address = UsbDevice::Address { bus: 1, device: 12 };
+        assert_eq!(HostDevice::new_usb(&address).usb(), Some(address));
+        let pci = "<hostdev type='pci'><source><address bus='1' device='2'/></source></hostdev>";
+        assert_eq!(HostDevice(Element::parse(pci).unwrap()).usb(), None);
+    }
+
+    #[test]
+    fn backends_are_written_and_read_back() {
+        let tpms = [
+            TpmBackend::Emulator(Some(TpmVersion::V2)),
+            TpmBackend::Emulator(None),
+            TpmBackend::Passthrough("/dev/tpm0".into()),
+            TpmBackend::External("/run/tpm.sock".into()),
+        ];
+        let mut tpm = Tpm::new(TpmModel::Crb, &TpmBackend::Emulator(Some(TpmVersion::V1)));
+        for backend in tpms {
+            tpm.set_backend(&backend);
+            assert_eq!(tpm.backend(), backend);
+        }
+        assert_eq!(tpm.model(), Some(TpmModel::Crb));
+
+        let rngs = [
+            RngBackend::Random("/dev/urandom".into()),
+            RngBackend::Egd {
+                host: "localhost".into(),
+                port: "1234".into(),
+            },
+            RngBackend::Builtin,
+        ];
+        let mut rng = Rng::new(&RngBackend::Builtin);
+        for backend in rngs {
+            rng.set_backend(&backend);
+            assert_eq!(rng.backend(), backend);
+        }
+    }
+
+    #[test]
+    fn a_tpm_keeps_its_encryption_when_the_version_changes() {
+        let xml = "<tpm model='tpm-crb'><backend type='emulator' version='1.2'>\
+                   <encryption secret='x'/><profile name='y'/></backend></tpm>";
+        let mut tpm = Tpm(Element::parse(xml).unwrap());
+        tpm.set_backend(&TpmBackend::Emulator(Some(TpmVersion::V2)));
+        assert_eq!(
+            tpm.element().to_string(),
+            xml.replace("1.2", "2.0").replace("<profile name='y'/>", "")
+        );
+    }
+
+    #[test]
+    fn switching_the_video_model_drops_its_options() {
+        let xml = "<video><model type='qxl' ram='65536' vram='65536' vgamem='16384' heads='2'/>\
+                   <address type='pci'/></video>";
+        let mut video = Video(Element::parse(xml).unwrap());
+        assert_eq!((video.vram(), video.heads()), (Some(65536), Some(2)));
+        video.set_model(&VideoModel::Virtio);
+        assert_eq!(
+            video.element().to_string(),
+            "<video><model type='virtio' heads='2'/></video>"
+        );
+    }
+}

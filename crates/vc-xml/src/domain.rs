@@ -3,82 +3,756 @@
 
 use std::fmt;
 
-use crate::{XmlError, tree::Element};
+use crate::app_data::AppData;
+use crate::device::{
+    Channel, Controller, ControllerType, DEVICE_ORDER, Disk, DiskBus, DiskDevice, Filesystem,
+    Graphics, HostDevice, Interface, Rng, Tpm, Video,
+};
+use crate::fields::document;
+use crate::tree::Element;
+use crate::value::{read_size, values, write_size};
 
-/// The definition of a VM, as returned by `virDomainGetXMLDesc`.
-#[derive(Clone, PartialEq, Eq)]
-pub struct DomainDef {
-    xml: String,
-    root: Element,
+/// The order in which libvirt writes the parts of a VM.
+pub(crate) const DOMAIN_ORDER: &[&str] = &[
+    "name",
+    "uuid",
+    "genid",
+    "title",
+    "description",
+    "metadata",
+    "maxMemory",
+    "memory",
+    "currentMemory",
+    "blkiotune",
+    "memtune",
+    "memoryBacking",
+    "vcpu",
+    "vcpus",
+    "iothreads",
+    "iothreadids",
+    "defaultiothread",
+    "cputune",
+    "numatune",
+    "resource",
+    "sysinfo",
+    "bootloader",
+    "bootloader_args",
+    "os",
+    "idmap",
+    "features",
+    "cpu",
+    "clock",
+    "on_poweroff",
+    "on_reboot",
+    "on_crash",
+    "on_lockfailure",
+    "pm",
+    "perf",
+    "devices",
+    "seclabel",
+    "keywrap",
+    "launchSecurity",
+];
+
+const LIBOSINFO: &str = "http://libosinfo.org/xmlns/libvirt/domain/1.0";
+
+/// What starts the VM's operating system.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Firmware {
+    Bios,
+    Uefi { secure_boot: bool },
+}
+
+/// The processor that the guest sees.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CpuModel {
+    /// Whatever the hypervisor uses when nothing is set.
+    Default,
+    /// The host's processor as it is.
+    HostPassthrough,
+    /// The closest model to the host's that libvirt knows.
+    HostModel,
+    /// Everything that this host can emulate.
+    Maximum,
+    /// A named model, such as `Skylake-Client`.
+    Custom(String),
+}
+
+values! {
+    /// What `<boot dev='…'/>` can start from.
+    BootClass {
+        HardDisk = "hd",
+        CdRom = "cdrom",
+        Network = "network",
+        Floppy = "fd",
+    }
+}
+
+/// Points at a device of one definition: the `index`th with this tag, from 0.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct DeviceRef {
+    pub tag: String,
+    pub index: usize,
+}
+
+impl DeviceRef {
+    pub fn new(tag: &str, index: usize) -> Self {
+        Self {
+            tag: tag.into(),
+            index,
+        }
+    }
+}
+
+document! {
+    /// The definition of a VM, as returned by `virDomainGetXMLDesc`.
+    DomainDef root "domain"
+        also "currentMemory" "vcpu" "vcpu@current" "metadata" "os@firmware"
+             "os/firmware/feature@name" "os/firmware/feature@enabled"
+             "os/loader" "os/loader@type" "os/loader@secure" "os/boot@dev"
+             "cpu@mode" "cpu@match" "cpu/model" "memoryBacking/source@type"
+             "memoryBacking/access@mode" "devices";
+
+    /// Changing it needs a rename, which `apply_changes` does not do.
+    name / set_name: str "name";
+    title / set_title: str "title";
+    description / set_description: str "description";
+    uuid / set_uuid: str "uuid";
+    /// Such as `kvm`.
+    hypervisor / set_hypervisor: str "@type";
+
+    architecture / set_architecture: str "os/type@arch";
+    machine / set_machine: str "os/type@machine";
+    /// The firmware image. libvirt picks it when the firmware is UEFI.
+    loader / set_loader: str "os/loader";
+    loader_read_only / set_loader_read_only: yes_no "os/loader@readonly";
+    /// The file with the VM's UEFI settings.
+    nvram / set_nvram: str "os/nvram";
+    /// What a new `nvram` file starts as.
+    nvram_template / set_nvram_template: str "os/nvram@template";
+    boot_menu / set_boot_menu: yes_no "os/bootmenu@enable";
+
+    /// The most memory it can have without a restart.
+    max_memory / set_only_max_memory: (size "KiB") "memory";
+}
+
+/// Lists the devices of one type.
+macro_rules! lists {
+    ($($(#[$doc:meta])* $get:ident / $get_mut:ident: $type:ident $tag:literal;)*) => {
+        $(
+            $(#[$doc])*
+            pub fn $get(&self) -> impl DoubleEndedIterator<Item = $type<&Element>> {
+                self.devices().filter(|device| device.name() == $tag).map($type)
+            }
+
+            pub fn $get_mut(&mut self) -> impl DoubleEndedIterator<Item = $type<&mut Element>> {
+                self.element_mut()
+                    .elements_mut()
+                    .filter(|child| child.name() == "devices")
+                    .flat_map(Element::elements_mut)
+                    .filter(|device| device.name() == $tag)
+                    .map($type)
+            }
+        )*
+    };
 }
 
 impl DomainDef {
-    pub fn parse(xml: impl Into<String>) -> Result<Self, XmlError> {
-        let xml = xml.into();
-        let root = Element::parse(&xml, "domain")?;
-        Ok(Self { xml, root })
+    lists! {
+        disks / disks_mut: Disk "disk";
+        controllers / controllers_mut: Controller "controller";
+        interfaces / interfaces_mut: Interface "interface";
+        videos / videos_mut: Video "video";
+        graphics / graphics_mut: Graphics "graphics";
+        host_devices / host_devices_mut: HostDevice "hostdev";
+        tpms / tpms_mut: Tpm "tpm";
+        rngs / rngs_mut: Rng "rng";
+        channels / channels_mut: Channel "channel";
+        filesystems / filesystems_mut: Filesystem "filesystem";
     }
 
-    /// The text it was read from.
-    pub fn xml(&self) -> &str {
-        &self.xml
+    /// Every device, in the order of the definition.
+    pub fn devices(&self) -> impl DoubleEndedIterator<Item = &Element> {
+        self.element()
+            .find("devices")
+            .into_iter()
+            .flat_map(Element::elements)
     }
 
-    fn text(&self, path: &[&str]) -> Option<&str> {
-        let text = self.root.find(path)?.text.trim();
-        (!text.is_empty()).then_some(text)
+    pub fn device(&self, device: &DeviceRef) -> Option<&Element> {
+        self.element()
+            .find("devices")?
+            .elements()
+            .filter(|child| child.name() == device.tag)
+            .nth(device.index)
     }
 
-    pub fn name(&self) -> Option<&str> {
-        self.text(&["name"])
+    pub fn device_mut(&mut self, device: &DeviceRef) -> Option<&mut Element> {
+        self.element_mut()
+            .find_mut("devices")?
+            .elements_mut()
+            .filter(|child| child.name() == device.tag)
+            .nth(device.index)
     }
 
-    pub fn title(&self) -> Option<&str> {
-        self.text(&["title"])
+    /// Adds any device after the others of its kind.
+    pub fn add_device(&mut self, device: Element) -> DeviceRef {
+        let tag = device.name().to_owned();
+        let devices = self.devices_element();
+        devices.insert_in_order(device, DEVICE_ORDER);
+        DeviceRef {
+            index: devices.all(&tag).count() - 1,
+            tag,
+        }
     }
 
-    /// The libosinfo ID that virt-manager, GNOME Boxes and this app store.
-    pub fn os_id(&self) -> Option<&str> {
-        self.root
-            .find(&["metadata", "libosinfo", "os"])?
-            .attribute("id")
+    pub fn remove_device(&mut self, device: &DeviceRef) -> Option<Element> {
+        let copy = self.device(device)?.clone();
+        let mut index = 0;
+        self.devices_element().remove_all(|other| {
+            other.name() == device.tag && {
+                index += 1;
+                index - 1 == device.index
+            }
+        });
+        Some(copy)
+    }
+
+    pub(crate) fn devices_element(&mut self) -> &mut Element {
+        self.top_level("devices")
+    }
+
+    /// The part of the definition called `name`, which is added when missing.
+    fn top_level(&mut self, name: &str) -> &mut Element {
+        let root = self.element_mut();
+        if root.find(name).is_none() {
+            root.insert_in_order(Element::new(name), DOMAIN_ORDER);
+        }
+        root.find_or_add(name)
+    }
+
+    // Disks
+
+    /// Adds a disk or drive with a free name on its bus.
+    pub fn add_disk(&mut self, mut disk: Disk<Element>) -> DeviceRef {
+        let bus = disk.bus().unwrap_or(DiskBus::Virtio);
+        disk.set_target(Some(&self.free_target(&bus)));
+        self.add_scsi_controller(&bus);
+        self.add_device(disk.0)
+    }
+
+    /// Moves a disk to another bus, where it gets a new name.
+    pub fn set_disk_bus(&mut self, disk: &DeviceRef, bus: DiskBus) {
+        let target = self.free_target(&bus);
+        let Some(element) = self.device_mut(disk) else {
+            return;
+        };
+        let mut disk = Disk(element);
+        if disk.bus().as_ref() == Some(&bus) {
+            return;
+        }
+        let old = disk.target().unwrap_or_default();
+        if prefix(old) != bus_prefix(&bus) {
+            disk.set_target(Some(&target));
+        }
+        // The address and model are for the old bus.
+        disk.element_mut().remove("address");
+        disk.element_mut().remove_attribute("model");
+        disk.set_bus(Some(bus.clone()));
+        self.add_scsi_controller(&bus);
+    }
+
+    /// libvirt adds missing controllers by itself, but its default for SCSI is
+    /// an old model that many guests have no driver for.
+    fn add_scsi_controller(&mut self, bus: &DiskBus) {
+        let exists = self
+            .controllers()
+            .any(|controller| controller.kind() == Some(ControllerType::Scsi));
+        if *bus == DiskBus::Scsi && !exists {
+            self.add_device(
+                Element::new("controller")
+                    .with("@type", "scsi")
+                    .with("@index", "0")
+                    .with("@model", "virtio-scsi"),
+            );
+        }
+    }
+
+    /// The first name on `bus` that no disk has yet, such as `vdb`.
+    pub fn free_target(&self, bus: &DiskBus) -> String {
+        let name = |index| match bus {
+            DiskBus::Nvme => format!("nvme{index}n1"),
+            _ => format!("{}{}", bus_prefix(bus), letters(index)),
+        };
+        (0..)
+            .map(name)
+            .find(|name| !self.disks().any(|disk| disk.target() == Some(name)))
+            .expect("there are more names than disks")
+    }
+
+    // Firmware and boot order
+
+    /// `None` when it starts a kernel or uses firmware the forms do not know.
+    pub fn firmware(&self) -> Option<Firmware> {
+        let os = self.element().find("os")?;
+        let feature = |name| {
+            os.find("firmware")?
+                .all("feature")
+                .find(|feature| feature.attribute("name") == Some(name))?
+                .attribute("enabled")
+        };
+        let uefi = Firmware::Uefi {
+            secure_boot: match feature("secure-boot") {
+                // Without its keys, the firmware starts anything.
+                Some("yes") => feature("enrolled-keys") != Some("no"),
+                Some(_) => false,
+                None => os.get("loader@secure") == Some("yes"),
+            },
+        };
+        match os.get("@firmware") {
+            Some("efi") => Some(uefi),
+            Some("bios") => Some(Firmware::Bios),
+            Some(_) => None,
+            None if os.find("kernel").is_some() => None,
+            None if os.get("loader@type") == Some("pflash") => Some(uefi),
+            None if os.find("loader").is_some() => None,
+            None => Some(Firmware::Bios),
+        }
+    }
+
+    /// Lets libvirt find the right firmware image. The VM gets new UEFI
+    /// settings when it next starts with `nvram` reset.
+    pub fn set_firmware(&mut self, firmware: Firmware) {
+        if self.firmware() == Some(firmware) {
+            return;
+        }
+        let os = self.top_level("os");
+        // libvirt stores the image it found here, and would keep using it.
+        for name in ["firmware", "loader", "nvram"] {
+            os.remove(name);
+        }
+        match firmware {
+            Firmware::Bios => os.remove_attribute("firmware"),
+            Firmware::Uefi { secure_boot } => {
+                os.set_attribute("firmware", "efi");
+                let enabled = if secure_boot { "yes" } else { "no" };
+                let feature = |name| {
+                    Element::new("feature")
+                        .with("@enabled", enabled)
+                        .with("@name", name)
+                };
+                let choice = Element::new("firmware")
+                    .with_child(feature("enrolled-keys"))
+                    .with_child(feature("secure-boot"));
+                os.insert_in_order(choice, &["type", "firmware", "loader", "nvram"]);
+            }
+        }
+    }
+
+    /// The devices it tries to start from, in order.
+    pub fn boot_order(&self) -> Vec<DeviceRef> {
+        let mut ordered: Vec<(u32, DeviceRef)> = self
+            .device_refs()
+            .filter_map(|(device, element)| {
+                Some((element.get("boot@order")?.parse().ok()?, device))
+            })
+            .collect();
+        if !ordered.is_empty() {
+            ordered.sort_by_key(|(order, _)| *order);
+            return ordered.into_iter().map(|(_, device)| device).collect();
+        }
+        // The older way only names kinds of devices.
+        let os = self.element().find("os");
+        os.into_iter()
+            .flat_map(|os| os.all("boot"))
+            .filter_map(|boot| boot.attribute("dev").map(BootClass::from))
+            .flat_map(|class| {
+                self.device_refs()
+                    .filter(move |(_, element)| boot_class(element).as_ref() == Some(&class))
+                    .map(|(device, _)| device)
+            })
+            .collect()
+    }
+
+    pub fn set_boot_order(&mut self, order: &[DeviceRef]) {
+        if self.boot_order() == order {
+            return;
+        }
+        // libvirt refuses a mix of both ways.
+        if let Some(os) = self.element_mut().find_mut("os") {
+            os.remove_all(|child| child.name() == "boot");
+        }
+        let all: Vec<_> = self.device_refs().map(|(device, _)| device).collect();
+        for device in all {
+            let place = order.iter().position(|other| *other == device);
+            let place = place.map(|place| (place + 1).to_string());
+            if let Some(element) = self.device_mut(&device) {
+                element.set("boot@order", place.as_deref());
+            }
+        }
+    }
+
+    pub(crate) fn device_refs(&self) -> impl Iterator<Item = (DeviceRef, &Element)> {
+        let mut counts = std::collections::HashMap::new();
+        self.devices().map(move |element| {
+            let count = counts.entry(element.name()).or_insert(0);
+            let device = DeviceRef::new(element.name(), *count);
+            *count += 1;
+            (device, element)
+        })
+    }
+
+    // Processor and memory
+
+    /// The most vCPUs it can have without a restart.
+    pub fn max_vcpus(&self) -> u32 {
+        let count = self.element().get("vcpu");
+        count
+            .and_then(|count| count.trim().parse().ok())
+            .unwrap_or(1)
+    }
+
+    /// The vCPUs it starts with. In the live definition, what it has now.
+    pub fn vcpus(&self) -> u32 {
+        self.element()
+            .get("vcpu@current")
+            .and_then(|count| count.parse().ok())
+            .unwrap_or_else(|| self.max_vcpus())
+    }
+
+    /// `max` is at least `current`, and both are at least 1.
+    pub fn set_vcpus(&mut self, current: u32, max: u32) {
+        let current = current.max(1);
+        let max = max.max(current);
+        if (current, max) == (self.vcpus(), self.max_vcpus()) {
+            return;
+        }
+        let new_max = max != self.max_vcpus();
+        let vcpu = self.top_level("vcpu");
+        vcpu.set_text(&max.to_string());
+        let current = (current != max).then(|| current.to_string());
+        vcpu.set("@current", current.as_deref());
+        // Says which vCPUs are plugged in, for the old counts.
+        self.element_mut().remove("vcpus");
+        if new_max {
+            self.fit_topology(max);
+        }
+    }
+
+    /// libvirt refuses a topology that does not add up to the vCPU count.
+    fn fit_topology(&mut self, vcpus: u32) {
+        let Some(topology) = self.element_mut().find_mut("cpu/topology") else {
+            return;
+        };
+        let count = |name| -> u32 {
+            let value = topology.attribute(name);
+            value.and_then(|value| value.parse().ok()).unwrap_or(1)
+        };
+        let per_socket = ["dies", "clusters", "cores", "threads"]
+            .into_iter()
+            .map(count)
+            .fold(1, u32::saturating_mul);
+        if per_socket > 0 && vcpus.is_multiple_of(per_socket) {
+            topology.set_attribute("sockets", &(vcpus / per_socket).to_string());
+            return;
+        }
+        for name in ["sockets", "dies", "clusters", "threads"] {
+            if topology.attribute(name).is_some() {
+                topology.set_attribute(name, "1");
+            }
+        }
+        topology.set_attribute("cores", &vcpus.to_string());
+    }
+
+    pub fn cpu(&self) -> CpuModel {
+        let element = self.element();
+        let model = || element.get("cpu/model").unwrap_or_default().to_owned();
+        match element.get("cpu@mode") {
+            Some("host-passthrough") => CpuModel::HostPassthrough,
+            Some("host-model") => CpuModel::HostModel,
+            Some("maximum") => CpuModel::Maximum,
+            _ if element.find("cpu/model").is_some() => CpuModel::Custom(model()),
+            _ => CpuModel::Default,
+        }
+    }
+
+    /// Keeps the topology, but not the features, because each model has its own.
+    pub fn set_cpu(&mut self, model: &CpuModel) {
+        if self.cpu() == *model {
+            return;
+        }
+        let cpu = self.top_level("cpu");
+        for name in ["mode", "match", "check", "migratable"] {
+            cpu.remove_attribute(name);
+        }
+        cpu.remove_all(|child| matches!(child.name(), "model" | "vendor" | "feature"));
+        match model {
+            CpuModel::Default => {
+                if cpu.is_empty() {
+                    self.element_mut().remove("cpu");
+                }
+            }
+            CpuModel::HostPassthrough => cpu.set_attribute("mode", "host-passthrough"),
+            CpuModel::HostModel => cpu.set_attribute("mode", "host-model"),
+            CpuModel::Maximum => cpu.set_attribute("mode", "maximum"),
+            CpuModel::Custom(name) => {
+                cpu.set_attribute("mode", "custom");
+                cpu.set_attribute("match", "exact");
+                let model = Element::new("model")
+                    .with("@fallback", "allow")
+                    .with("", name);
+                cpu.insert_in_order(model, &["model"]);
+            }
+        }
+    }
+
+    /// The memory it starts with, in bytes. In the live definition, what the
+    /// guest has now.
+    pub fn memory(&self) -> Option<u64> {
+        self.element()
+            .find("currentMemory")
+            .and_then(|element| read_size(element, "KiB"))
+            .or_else(|| self.max_memory())
+    }
+
+    /// Both are in bytes, and `max` is at least `current`.
+    pub fn set_memory(&mut self, current: u64, max: u64) {
+        let max = max.max(current);
+        write_size(self.top_level("memory"), max, "KiB");
+        write_size(self.top_level("currentMemory"), current, "KiB");
+        let root = self.element_mut();
+        // The limit for adding memory modules.
+        if let Some(limit) = root.find_mut("maxMemory")
+            && read_size(limit, "KiB").is_some_and(|limit| limit < max)
+        {
+            write_size(limit, max, "KiB");
+        }
+        // libvirt adds up the NUMA cells and ignores <memory>. How to divide
+        // it is only clear when there is one.
+        if let Some(numa) = root.find_mut("cpu/numa") {
+            let mut cells: Vec<_> = numa.all_mut("cell").collect();
+            if let [cell] = cells.as_mut_slice() {
+                cell.set_attribute("memory", &max.div_ceil(1024).to_string());
+                cell.set_attribute("unit", "KiB");
+            }
+        }
+    }
+
+    /// Whether other processes on the host can use the VM's memory, which
+    /// virtiofs needs.
+    pub fn shared_memory(&self) -> bool {
+        self.element().get("memoryBacking/access@mode") == Some("shared")
+    }
+
+    pub fn set_shared_memory(&mut self, shared: bool) {
+        if shared == self.shared_memory() {
+            return;
+        }
+        let backing = self.top_level("memoryBacking");
+        if shared {
+            if backing.find("source").is_none() && backing.find("hugepages").is_none() {
+                backing.set("source@type", Some("memfd"));
+            }
+            backing.set("access@mode", Some("shared"));
+        } else {
+            backing.remove("access");
+            if backing.get("source@type") == Some("memfd") {
+                backing.remove("source");
+            }
+            if backing.is_empty() {
+                self.element_mut().remove("memoryBacking");
+            }
+        }
+    }
+
+    // Channels
+
+    pub fn has_channel(&self, name: &str) -> bool {
+        self.channels().any(|channel| channel.name() == Some(name))
+    }
+
+    pub fn has_guest_agent(&self) -> bool {
+        self.has_channel(Channel::GUEST_AGENT)
+    }
+
+    pub fn has_spice_agent(&self) -> bool {
+        self.has_channel(Channel::SPICE_AGENT)
     }
 
     /// Only the definition of a running VM knows this.
     pub fn agent_connected(&self) -> bool {
-        self.root.find(&["devices"]).is_some_and(|devices| {
-            devices
-                .all("channel")
-                .filter_map(|channel| channel.find(&["target"]))
-                .any(|target| {
-                    target.attribute("name") == Some("org.qemu.guest_agent.0")
-                        && target.attribute("state") == Some("connected")
-                })
+        self.channels().any(|channel| {
+            channel.name() == Some(Channel::GUEST_AGENT) && channel.state() == Some("connected")
         })
     }
 
     /// The type of each graphics device, such as `spice`, in libvirt's order.
     pub fn graphics_types(&self) -> Vec<&str> {
-        self.root
-            .find(&["devices"])
-            .map_or_else(Vec::new, |devices| {
-                devices
-                    .all("graphics")
-                    .map(|graphics| graphics.attribute("type").unwrap_or_default())
-                    .collect()
-            })
+        self.devices()
+            .filter(|device| device.name() == "graphics")
+            .map(|graphics| graphics.attribute("type").unwrap_or_default())
+            .collect()
+    }
+
+    // Metadata
+
+    /// The part of `<metadata>` that belongs to `namespace`.
+    pub fn metadata(&self, namespace: &str) -> Option<&Element> {
+        let root = self.element();
+        let metadata = root.find("metadata")?;
+        metadata
+            .elements()
+            .find(|child| namespace_in(child, &[metadata, root]) == Some(namespace))
+    }
+
+    /// Replaces or removes the part of `<metadata>` that belongs to `namespace`.
+    pub(crate) fn set_metadata(&mut self, namespace: &str, new: Option<Element>) {
+        let position = self.metadata_position(namespace);
+        let Some(new) = new else {
+            if let Some(position) = position {
+                let metadata = self.top_level("metadata");
+                let mut index = 0;
+                metadata.remove_all(|_| {
+                    index += 1;
+                    index - 1 == position
+                });
+                if metadata.is_empty() {
+                    self.element_mut().remove("metadata");
+                }
+            }
+            return;
+        };
+        let metadata = self.top_level("metadata");
+        match position.and_then(|position| metadata.elements_mut().nth(position)) {
+            Some(old) => *old = new,
+            None => metadata.push(new),
+        }
+    }
+
+    fn metadata_position(&self, namespace: &str) -> Option<usize> {
+        let ours = self.metadata(namespace)?;
+        self.element()
+            .find("metadata")?
+            .elements()
+            .position(|child| std::ptr::eq(child, ours))
+    }
+
+    /// The `<metadata>` of `namespace` in the form that
+    /// `virDomainSetMetadata` wants, which adds the prefix itself.
+    pub fn plain_metadata(&self, namespace: &str) -> Option<String> {
+        let element = self.metadata(namespace)?;
+        Some(element.without_namespace(namespace).to_string())
+    }
+
+    /// The libosinfo ID that virt-manager, GNOME Boxes and this app store.
+    pub fn os_id(&self) -> Option<&str> {
+        self.metadata(LIBOSINFO)?
+            .elements()
+            .find(|child| child.local_name() == "os")?
+            .attribute("id")
+    }
+
+    pub fn set_os_id(&mut self, id: Option<&str>) {
+        if id == self.os_id() {
+            return;
+        }
+        let new = id.map(|id| {
+            Element::new("libosinfo:libosinfo")
+                .with("@xmlns:libosinfo", LIBOSINFO)
+                .with("libosinfo:os@id", id)
+        });
+        self.set_metadata(LIBOSINFO, new);
+    }
+
+    /// What this app stored in the definition.
+    pub fn app_data(&self) -> AppData {
+        self.metadata(AppData::NAMESPACE)
+            .map(AppData::read)
+            .unwrap_or_default()
+    }
+
+    pub fn set_app_data(&mut self, data: &AppData) {
+        if self.app_data() == *data {
+            return;
+        }
+        let mut element = match self.metadata(AppData::NAMESPACE) {
+            Some(element) => element.clone(),
+            None => Element::new(&format!("{}:app", AppData::PREFIX))
+                .with(&format!("@xmlns:{}", AppData::PREFIX), AppData::NAMESPACE),
+        };
+        data.write(&mut element);
+        let keep = element.elements().next().is_some();
+        self.set_metadata(AppData::NAMESPACE, keep.then_some(element));
     }
 }
 
-impl fmt::Debug for DomainDef {
+impl fmt::Display for DomainDef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "DomainDef({:?})", self.name())
+        self.0.fmt(f)
     }
+}
+
+/// `parents` are the elements around `element`, from the inside.
+fn namespace_in<'a>(element: &'a Element, parents: &[&'a Element]) -> Option<&'a str> {
+    let prefix = element.prefix();
+    std::iter::once(element)
+        .chain(parents.iter().copied())
+        .find_map(|element| element.namespace(prefix))
+}
+
+fn boot_class(device: &Element) -> Option<BootClass> {
+    match device.name() {
+        "disk" => Some(match Disk(device).device_type() {
+            Some(DiskDevice::CdRom) => BootClass::CdRom,
+            Some(DiskDevice::Floppy) => BootClass::Floppy,
+            _ => BootClass::HardDisk,
+        }),
+        "interface" => Some(BootClass::Network),
+        _ => None,
+    }
+}
+
+fn bus_prefix(bus: &DiskBus) -> &'static str {
+    match bus {
+        DiskBus::Virtio | DiskBus::Other(_) => "vd",
+        DiskBus::Scsi | DiskBus::Sata | DiskBus::Usb => "sd",
+        DiskBus::Ide => "hd",
+        DiskBus::Fdc => "fd",
+        DiskBus::Sd => "mmcblk",
+        DiskBus::Xen => "xvd",
+        DiskBus::Nvme => "nvme",
+    }
+}
+
+/// `vda` → `vd`, `nvme0n1` → `nvme`.
+fn prefix(target: &str) -> &str {
+    if target.starts_with("nvme") {
+        return "nvme";
+    }
+    if target.starts_with("mmcblk") {
+        return "mmcblk";
+    }
+    let letters = if target.starts_with("xvd") { 3 } else { 2 };
+    target.get(..letters).unwrap_or(target)
+}
+
+/// 0 → a, 25 → z, 26 → aa.
+fn letters(mut index: usize) -> String {
+    let mut name = Vec::new();
+    loop {
+        name.push(b'a' + (index % 26) as u8);
+        if index < 26 {
+            break;
+        }
+        index = index / 26 - 1;
+    }
+    name.iter().rev().map(|byte| char::from(*byte)).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::device::{DiskFormat, DiskSource, NicModel, NicSource};
 
     const XML: &str = r#"<domain type='kvm' id='1'>
   <name>fedora</name>
@@ -95,6 +769,10 @@ mod tests {
     <graphics type='spice'><listen type='none'/></graphics>
   </devices>
 </domain>"#;
+
+    fn domain(inside: &str) -> DomainDef {
+        DomainDef::parse(format!("<domain>\n  <name>a</name>\n{inside}</domain>")).unwrap()
+    }
 
     #[test]
     fn summary_fields_are_read() {
@@ -116,6 +794,10 @@ mod tests {
         );
         assert!(!domain.agent_connected());
         assert!(domain.graphics_types().is_empty());
+        assert_eq!(domain.disks().count(), 0);
+        assert_eq!((domain.vcpus(), domain.memory()), (1, None));
+        assert_eq!(domain.cpu(), CpuModel::Default);
+        assert!(domain.boot_order().is_empty());
         assert!(DomainDef::parse("<network/>").is_err());
     }
 
@@ -125,6 +807,274 @@ mod tests {
             "name='org.qemu.guest_agent.0' state='connected'",
             "name='org.qemu.guest_agent.0' state='disconnected'",
         );
-        assert!(!DomainDef::parse(xml).unwrap().agent_connected());
+        let domain = DomainDef::parse(xml).unwrap();
+        assert!(!domain.agent_connected());
+        assert!(domain.has_guest_agent());
+    }
+
+    #[test]
+    fn app_data_survives_next_to_other_metadata() {
+        let mut domain = DomainDef::parse(XML).unwrap();
+        let data = AppData {
+            icon: Some("server".into()),
+            folder: Some("Work/Dev & test".into()),
+            favourite: true,
+            notes: Some("line 1\nline 2".into()),
+            pending_rename: Some("new".into()),
+            console: None,
+        };
+        domain.set_app_data(&data);
+        assert_eq!(domain.app_data(), data);
+        assert!(domain.os_id().is_some());
+        assert!(domain.xml().contains(
+            "\n    <vc:app xmlns:vc='https://github.com/Mr-Tinkerer/virtual-commando/xmlns/1'>\n      \
+             <vc:icon>server</vc:icon>\n"
+        ));
+        let again = DomainDef::parse(domain.xml()).unwrap();
+        assert_eq!(again.app_data(), data);
+        let plain = domain.plain_metadata(AppData::NAMESPACE).unwrap();
+        assert!(plain.starts_with("<app>\n  <icon>server</icon>"), "{plain}");
+
+        domain.set_app_data(&AppData::default());
+        assert_eq!(domain.xml(), XML);
+    }
+
+    #[test]
+    fn app_data_from_a_newer_version_is_kept() {
+        let mut domain = domain(&format!(
+            "<metadata><x:app xmlns:x='{}'><x:future a='1'/><x:icon>old</x:icon></x:app></metadata>",
+            AppData::NAMESPACE
+        ));
+        let mut data = domain.app_data();
+        assert_eq!(data.icon.as_deref(), Some("old"));
+        data.icon = Some("new".into());
+        domain.set_app_data(&data);
+        assert!(
+            domain
+                .xml()
+                .contains("<x:future a='1'/><x:icon>new</x:icon>")
+        );
+    }
+
+    #[test]
+    fn the_os_can_be_changed_and_removed() {
+        let mut domain = domain("");
+        let before = domain.xml();
+        domain.set_os_id(Some("http://alpinelinux.org/alpinelinux/3.23"));
+        assert_eq!(
+            domain.os_id(),
+            Some("http://alpinelinux.org/alpinelinux/3.23")
+        );
+        domain.set_os_id(None);
+        assert_eq!(domain.xml(), before);
+    }
+
+    #[test]
+    fn disks_get_free_names_and_the_right_controller() {
+        let mut domain = domain("");
+        let new = |bus| Disk::new(DiskDevice::Disk, bus, DiskFormat::Qcow2);
+        let first = domain.add_disk(new(DiskBus::Virtio));
+        domain.add_disk(new(DiskBus::Virtio));
+        domain.add_disk(new(DiskBus::Sata));
+        domain.add_disk(new(DiskBus::Nvme));
+        assert_eq!(domain.controllers().count(), 0);
+        domain.add_disk(new(DiskBus::Scsi));
+        let targets: Vec<_> = domain
+            .disks()
+            .map(|disk| disk.target().unwrap().to_owned())
+            .collect();
+        assert_eq!(targets, ["vda", "vdb", "sda", "nvme0n1", "sdb"]);
+        assert_eq!(domain.controllers().count(), 1);
+
+        domain.set_disk_bus(&first, DiskBus::Sata);
+        domain.set_disk_bus(&first, DiskBus::Usb);
+        let disk = domain.disks().next().unwrap();
+        assert_eq!(
+            (disk.target(), disk.bus()),
+            (Some("sdc"), Some(DiskBus::Usb))
+        );
+
+        domain.remove_device(&first);
+        assert_eq!(domain.disks().next().unwrap().target(), Some("vdb"));
+        assert_eq!(domain.free_target(&DiskBus::Virtio), "vda");
+    }
+
+    #[test]
+    fn names_go_on_after_z() {
+        let names = [0, 25, 26, 51, 52, 701, 702].map(letters);
+        assert_eq!(names, ["a", "z", "aa", "az", "ba", "zz", "aaa"]);
+    }
+
+    #[test]
+    fn firmware_changes_forget_the_old_image() {
+        let mut domain = domain(
+            "  <os firmware='efi'>\n    <type arch='x86_64' machine='q35'>hvm</type>\n    \
+             <firmware>\n      <feature enabled='yes' name='enrolled-keys'/>\n      \
+             <feature enabled='yes' name='secure-boot'/>\n    </firmware>\n    \
+             <loader readonly='yes' secure='yes' type='pflash'>/code.fd</loader>\n    \
+             <nvram template='/vars.fd'>/a_VARS.fd</nvram>\n  </os>\n",
+        );
+        let secure = Firmware::Uefi { secure_boot: true };
+        let uefi = Firmware::Uefi { secure_boot: false };
+        let before = domain.xml();
+        assert_eq!(domain.firmware(), Some(secure));
+        assert_eq!(domain.nvram_template(), Some("/vars.fd"));
+        domain.set_firmware(secure);
+        assert_eq!(domain.xml(), before);
+
+        domain.set_firmware(uefi);
+        assert_eq!(domain.firmware(), Some(uefi));
+        assert_eq!((domain.loader(), domain.nvram()), (None, None));
+        domain.set_firmware(Firmware::Bios);
+        assert_eq!(
+            domain.element().find("os").unwrap().to_string(),
+            "<os>\n    <type arch='x86_64' machine='q35'>hvm</type>\n  </os>"
+        );
+        assert_eq!(domain.firmware(), Some(Firmware::Bios));
+    }
+
+    #[test]
+    fn firmware_set_by_hand_is_recognized() {
+        let firmware = |os: &str| domain(&format!("<os>{os}</os>")).firmware();
+        let uefi = |secure_boot| Some(Firmware::Uefi { secure_boot });
+        assert_eq!(firmware("<loader type='pflash'>/x</loader>"), uefi(false));
+        assert_eq!(
+            firmware("<loader type='pflash' secure='yes'>/x</loader>"),
+            uefi(true)
+        );
+        assert_eq!(firmware("<loader>/hvmloader</loader>"), None);
+        assert_eq!(firmware("<kernel>/vmlinuz</kernel>"), None);
+    }
+
+    #[test]
+    fn the_boot_order_moves_to_the_devices() {
+        let mut domain = domain(
+            "<os><boot dev='cdrom'/><boot dev='hd'/></os><devices>\
+             <disk device='disk'/><disk device='cdrom'/><interface/></devices>",
+        );
+        let [disk, cdrom] = [0, 1].map(|index| DeviceRef::new("disk", index));
+        let nic = DeviceRef::new("interface", 0);
+        assert_eq!(domain.boot_order(), [cdrom.clone(), disk.clone()]);
+        let before = domain.xml();
+        domain.set_boot_order(&[cdrom, disk.clone()]);
+        assert_eq!(domain.xml(), before);
+
+        domain.set_boot_order(&[nic.clone(), disk.clone()]);
+        assert_eq!(domain.boot_order(), [nic, disk]);
+        assert!(domain.element().find("os/boot").is_none());
+        assert!(domain.disks().nth(1).unwrap().boot_order().is_none());
+        domain.set_boot_order(&[]);
+        assert!(domain.boot_order().is_empty());
+    }
+
+    #[test]
+    fn vcpus_and_topology_stay_consistent() {
+        let mut domain = domain(
+            "<vcpu placement='static'>4</vcpu><vcpus><vcpu id='0'/></vcpus>\
+             <cpu><topology sockets='1' dies='1' cores='2' threads='2'/></cpu>",
+        );
+        assert_eq!((domain.vcpus(), domain.max_vcpus()), (4, 4));
+        domain.set_vcpus(2, 8);
+        assert_eq!((domain.vcpus(), domain.max_vcpus()), (2, 8));
+        assert!(domain.element().find("vcpus").is_none());
+        assert!(domain.xml().contains(
+            "<vcpu placement='static' current='2'>8</vcpu>\
+             <cpu><topology sockets='2' dies='1' cores='2' threads='2'/></cpu>"
+        ));
+        domain.set_vcpus(3, 3);
+        assert!(domain.xml().contains(
+            "<vcpu placement='static'>3</vcpu>\
+             <cpu><topology sockets='1' dies='1' cores='3' threads='1'/></cpu>"
+        ));
+        domain.set_vcpus(6, 2);
+        assert_eq!((domain.vcpus(), domain.max_vcpus()), (6, 6));
+    }
+
+    #[test]
+    fn cpu_models_keep_the_topology() {
+        let mut domain = domain("<cpu><topology sockets='1' cores='1' threads='1'/></cpu>");
+        let before = domain.xml();
+        for model in [
+            CpuModel::HostPassthrough,
+            CpuModel::Custom("EPYC".into()),
+            CpuModel::HostModel,
+            CpuModel::Maximum,
+        ] {
+            domain.set_cpu(&model);
+            assert_eq!(domain.cpu(), model);
+            assert!(domain.element().find("cpu/topology").is_some());
+        }
+        domain.set_cpu(&CpuModel::Default);
+        assert_eq!(domain.xml(), before);
+    }
+
+    #[test]
+    fn memory_is_in_bytes() {
+        let mut domain = domain("<memory unit='GiB'>4</memory>");
+        assert_eq!(domain.memory(), Some(4 << 30));
+        domain.set_memory(2 << 30, 8 << 30);
+        assert_eq!(domain.memory(), Some(2 << 30));
+        assert_eq!(domain.max_memory(), Some(8 << 30));
+        assert!(domain.xml().contains("<memory unit='GiB'>8</memory>"));
+        domain.set_memory(9 << 30, 1 << 30);
+        assert_eq!(domain.max_memory(), Some(9 << 30));
+    }
+
+    #[test]
+    fn shared_memory_leaves_huge_pages_alone() {
+        let mut plain = domain("");
+        let before = plain.xml();
+        plain.set_shared_memory(true);
+        assert!(plain.shared_memory());
+        assert!(plain.xml().contains("<source type='memfd'/>"));
+        plain.set_shared_memory(false);
+        assert_eq!(plain.xml(), before);
+
+        let mut huge = domain("<memoryBacking><hugepages/></memoryBacking>");
+        huge.set_shared_memory(true);
+        assert!(huge.xml().contains("<hugepages/><access mode='shared'/>"));
+    }
+
+    #[test]
+    fn new_parts_go_where_libvirt_puts_them() {
+        let mut domain = domain("  <vcpu>1</vcpu>\n  <devices>\n    <video/>\n  </devices>\n");
+        domain.set_memory(1 << 20, 1 << 20);
+        let nic = Interface::new(&NicSource::Network("default".into()), NicModel::Virtio);
+        domain.add_device(nic.0);
+        let mut disk = Disk::new(DiskDevice::CdRom, DiskBus::Sata, DiskFormat::Raw);
+        disk.set_source(Some(&DiskSource::File("/a.iso".into())));
+        domain.add_disk(disk);
+        let mac = domain
+            .interfaces()
+            .next()
+            .unwrap()
+            .mac()
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            domain.xml(),
+            format!(
+                "<domain>
+  <name>a</name>
+  <memory unit='KiB'>1024</memory>
+  <currentMemory unit='KiB'>1024</currentMemory>
+  <vcpu>1</vcpu>
+  <devices>
+    <disk type='file' device='cdrom'>
+      <driver name='qemu' type='raw'/>
+      <source file='/a.iso'/>
+      <target bus='sata' dev='sda'/>
+      <readonly/>
+    </disk>
+    <interface type='network'>
+      <mac address='{mac}'/>
+      <source network='default'/>
+      <model type='virtio'/>
+    </interface>
+    <video/>
+  </devices>
+</domain>"
+            )
+        );
     }
 }
