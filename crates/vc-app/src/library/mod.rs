@@ -8,6 +8,7 @@
 mod activity;
 mod connection;
 mod job;
+mod renames;
 mod search;
 mod status;
 #[cfg(test)]
@@ -74,6 +75,7 @@ impl Library {
         }
         let connection =
             VcConnection::new(uri, Rc::clone(&self.registry), Rc::clone(&self.activity));
+        renames::finish(&connection, &self.jobs);
         self.connections.append(&connection);
         connection
     }

@@ -10,7 +10,7 @@ use adw::subclass::prelude::*;
 use gettextrs::gettext;
 use gtk::{CompositeTemplate, glib};
 
-use super::VcMeter;
+use super::{VcMeter, while_mapped};
 use crate::format;
 use crate::library::{VcConnection, VcVm, items};
 
@@ -44,7 +44,6 @@ mod imp {
         pub connection: RefCell<Option<VcConnection>>,
         /// Only connected to the current connection.
         pub signals: std::cell::OnceCell<glib::SignalGroup>,
-        pub timer: RefCell<Option<glib::SourceId>>,
     }
 
     #[glib::object_subclass]
@@ -80,33 +79,11 @@ mod imp {
                 );
             }
             let _ = self.signals.set(signals);
+            while_mapped(&*self.obj(), INTERVAL, super::VcHostCard::read);
         }
     }
 
-    impl WidgetImpl for VcHostCard {
-        /// Only asks while someone can see the answer.
-        fn map(&self) {
-            self.parent_map();
-            self.obj().read();
-            let card = self.obj().downgrade();
-            let timer = glib::timeout_add_local(INTERVAL, move || {
-                let Some(card) = card.upgrade() else {
-                    return glib::ControlFlow::Break;
-                };
-                card.read();
-                glib::ControlFlow::Continue
-            });
-            self.timer.replace(Some(timer));
-        }
-
-        fn unmap(&self) {
-            if let Some(timer) = self.timer.take() {
-                timer.remove();
-            }
-            self.parent_unmap();
-        }
-    }
-
+    impl WidgetImpl for VcHostCard {}
     impl BinImpl for VcHostCard {}
 }
 

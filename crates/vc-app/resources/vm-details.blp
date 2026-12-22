@@ -47,6 +47,13 @@ template $VcVmDetails: Adw.Bin {
               Adw.ActionRow name_row {
                 title: _("Name");
 
+                [suffix]
+                Button rename {
+                  label: _("Rename…");
+                  valign: center;
+                  action-name: "vm.rename";
+                }
+
                 styles [
                   "property",
                 ]
@@ -59,6 +66,8 @@ template $VcVmDetails: Adw.Bin {
                   "property",
                 ]
               }
+
+              $VcAddressRow address_row {}
 
               Adw.ActionRow agent_row {
                 title: _("Guest agent");
@@ -76,6 +85,8 @@ template $VcVmDetails: Adw.Bin {
                 ]
               }
             }
+
+            $VcAutostartGroup autostart {}
 
             Adw.PreferencesGroup notes_group {
               title: _("Notes");

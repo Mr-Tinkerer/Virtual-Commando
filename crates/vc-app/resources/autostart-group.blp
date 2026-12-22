@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+using Gtk 4.0;
+using Adw 1;
+
+template $VcAutostartGroup: Adw.PreferencesGroup {
+  Adw.SwitchRow always {
+    title: _("Start automatically");
+    subtitle: _("When the host starts");
+  }
+
+  Adw.SwitchRow once {
+    title: _("Only the next time");
+    subtitle: _("Turns itself off after that");
+  }
+}

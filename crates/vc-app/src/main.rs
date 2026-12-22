@@ -15,6 +15,7 @@ mod main_view;
 mod os;
 mod preferences;
 mod providers;
+mod rename_dialog;
 mod settings;
 mod shortcuts;
 mod sidebar;

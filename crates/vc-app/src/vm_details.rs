@@ -14,7 +14,7 @@ use virtual_commando_core::Autostart;
 
 use crate::library::{VcVm, watch};
 use crate::providers::{self, HardwareRow};
-use crate::widgets::{VcOsTile, set_status_class};
+use crate::widgets::{VcAddressRow, VcAutostartGroup, VcOsTile, set_status_class};
 
 mod imp {
     use super::*;
@@ -28,6 +28,12 @@ mod imp {
         pub pills: TemplateChild<adw::WrapBox>,
         #[template_child]
         pub name_row: TemplateChild<adw::ActionRow>,
+        #[template_child]
+        pub rename: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub address_row: TemplateChild<VcAddressRow>,
+        #[template_child]
+        pub autostart: TemplateChild<VcAutostartGroup>,
         #[template_child]
         pub os_row: TemplateChild<adw::ActionRow>,
         #[template_child]
@@ -51,6 +57,8 @@ mod imp {
         type ParentType = adw::Bin;
 
         fn class_init(klass: &mut Self::Class) {
+            VcAddressRow::ensure_type();
+            VcAutostartGroup::ensure_type();
             VcOsTile::ensure_type();
             klass.bind_template();
         }
@@ -85,6 +93,8 @@ impl VcVmDetails {
             // Names can contain "&".
             row.set_use_markup(false);
         }
+        imp.address_row.set_vm(vm, self);
+        imp.autostart.set_vm(vm);
         watch(vm, "changed", self, Self::update);
         if let Some(connection) = vm.connection() {
             watch(&connection, "changed", self, Self::update);
@@ -124,9 +134,13 @@ impl VcVmDetails {
         let title = summary.display_name();
         imp.name_row.set_subtitle(&if title == summary.name {
             title.to_owned()
+        } else if summary.pending_rename.is_some() {
+            let waits = gettext("Still called “{name}” in other tools until it shuts down");
+            format!("{title}\n{}", waits.replace("{name}", &summary.name))
         } else {
             format!("{title} ({})", summary.name)
         });
+        imp.rename.set_visible(connection.capabilities().rename);
         imp.os_row.set_subtitle(&vm.os_name());
         imp.agent_row
             .set_visible(connection.capabilities().guest_agent);

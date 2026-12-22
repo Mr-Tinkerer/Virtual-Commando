@@ -7,13 +7,17 @@ use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gettextrs::gettext;
 use gtk::{gio, glib, prelude::*};
 
 use crate::format;
-use crate::library::{VcVm, sort_key};
-use crate::widgets::{VcOsTile, set_status_class};
+use crate::library::{VcVm, items, sort_key};
+use crate::widgets::{VcOsTile, set_status_class, while_mapped};
+
+/// How often to read the IP addresses of all VMs.
+const ADDRESS_INTERVAL: Duration = Duration::from_secs(15);
 
 pub fn set_up(table: &gtk::ColumnView, vms: &gio::ListStore) {
     let name = column(
@@ -70,6 +74,29 @@ pub fn set_up(table: &gtk::ColumnView, vms: &gio::ListStore) {
         },
         |a, b| a.with(|vm| vm.memory).cmp(&b.with(|vm| vm.memory)),
     ));
+
+    let address = |vm: &VcVm| vm.addresses().map(|known| known.addresses[0]);
+    table.append_column(&column(
+        gettext("IP Address"),
+        move |cell, vm| {
+            let address = address(vm).map(|address| address.to_string());
+            cell.append(&text(&address.unwrap_or_default()));
+        },
+        move |a, b| address(a).cmp(&address(b)),
+    ));
+    while_mapped(
+        table,
+        ADDRESS_INTERVAL,
+        glib::clone!(
+            #[strong]
+            vms,
+            move |_| {
+                for vm in items::<VcVm>(&vms) {
+                    vm.read_addresses();
+                }
+            }
+        ),
+    );
 
     let sorted = gtk::SortListModel::new(Some(vms.clone()), table.sorter());
     table.set_model(Some(&gtk::NoSelection::new(Some(sorted))));

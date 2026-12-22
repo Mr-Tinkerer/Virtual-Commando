@@ -12,7 +12,7 @@ use virtual_commando_core::{Capabilities, PowerAction, VmState};
 use crate::library::{ConnectionState, Node, Status, VcVm, watch};
 use crate::main_view::VcMainView;
 use crate::widgets::{VcOsTile, VcVmCard};
-use crate::{errors, settings};
+use crate::{errors, rename_dialog, settings};
 
 /// Everything in the group but `vm.run`, which depends on the state.
 const POWER: [(&str, PowerAction); 7] = [
@@ -42,6 +42,8 @@ pub fn group(vm: &VcVm, view: &VcMainView) -> gio::SimpleActionGroup {
         });
     }
 
+    add(&group, "rename", vm, view, rename_dialog::ask);
+
     let update = glib::clone!(
         #[strong]
         vm,
@@ -53,6 +55,8 @@ pub fn group(vm: &VcVm, view: &VcMainView) -> gio::SimpleActionGroup {
                 }
             };
             enable("run", can_run(&vm));
+            let renames = has(&vm, |capabilities| capabilities.rename);
+            enable("rename", is_ready(&vm) && renames);
             for (name, action) in POWER {
                 enable(name, can_power(&vm, action));
             }
@@ -354,11 +358,14 @@ pub fn menu(vm: &VcVm, view: &VcMainView, is_open: bool) -> gio::Menu {
     }
     menu.append_section(None, &power);
 
+    let edit = gio::Menu::new();
     if view.has_window_action("vm-settings") {
-        let edit = gio::Menu::new();
         edit.append(Some(&gettext("Se_ttings")), Some("vm.settings"));
-        menu.append_section(None, &edit);
     }
+    if has(vm, |capabilities| capabilities.rename) {
+        edit.append(Some(&gettext("Re_name…")), Some("vm.rename"));
+    }
+    menu.append_section(None, &edit);
     menu
 }
 

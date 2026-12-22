@@ -6,9 +6,9 @@ use std::sync::OnceLock;
 
 use gtk::subclass::prelude::*;
 use gtk::{glib, prelude::*};
-use virtual_commando_core::{VmId, VmSummary};
+use virtual_commando_core::{GuestAddresses, VmId, VmSummary};
 
-use super::{Status, VcConnection};
+use super::{ConnectionState, Status, VcConnection};
 use crate::os;
 
 mod imp {
@@ -22,6 +22,8 @@ mod imp {
         /// What the app is doing with it, newest last.
         pub(super) busy: RefCell<Vec<(u32, String)>>,
         pub(super) next_busy: Cell<u32>,
+        pub(super) addresses: RefCell<Option<GuestAddresses>>,
+        pub(super) is_reading: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -58,6 +60,9 @@ impl VcVm {
 
     /// Returns what it was before.
     pub(super) fn update(&self, summary: VmSummary) -> VmSummary {
+        if !summary.state.is_active() {
+            self.imp().addresses.take();
+        }
         let old = self.imp().summary.replace(Some(summary));
         self.emit_by_name::<()>("changed", &[]);
         old.expect("set by new()")
@@ -116,6 +121,48 @@ impl VcVm {
     /// Its state, or what the app is doing with it.
     pub fn status_text(&self) -> String {
         self.busy().unwrap_or_else(|| self.status().text())
+    }
+
+    /// Its IP addresses, as of the last `read_addresses`.
+    pub fn addresses(&self) -> Option<GuestAddresses> {
+        self.imp().addresses.borrow().clone()
+    }
+
+    /// Asks the host for the IP addresses. There are no events for them, so
+    /// whoever shows them calls this from time to time.
+    pub fn read_addresses(&self) {
+        let is_active = self.with(|vm| vm.state.is_active());
+        let connection = self.connection();
+        let connection = connection.filter(|c| c.state() == ConnectionState::Connected);
+        let Some(provider) = connection.and_then(|connection| connection.provider()) else {
+            return;
+        };
+        // A guest agent that hangs takes a while to give up on.
+        if !is_active || self.imp().is_reading.replace(true) {
+            return;
+        }
+        let work = provider.guest_addresses(&self.id());
+        glib::spawn_future_local(glib::clone!(
+            #[weak(rename_to = vm)]
+            self,
+            async move {
+                let result = work.await;
+                vm.imp().is_reading.set(false);
+                let addresses = match result {
+                    Ok(addresses) => addresses,
+                    Err(error) => {
+                        tracing::debug!("Could not read the IP addresses: {error}");
+                        None
+                    }
+                };
+                // It can have turned off meanwhile.
+                let addresses = addresses.filter(|_| vm.with(|vm| vm.state.is_active()));
+                if *vm.imp().addresses.borrow() != addresses {
+                    vm.imp().addresses.replace(addresses);
+                    vm.emit_by_name::<()>("changed", &[]);
+                }
+            }
+        ));
     }
 
     /// Such as "4 vCPUs · 8 GiB · Debian 13".

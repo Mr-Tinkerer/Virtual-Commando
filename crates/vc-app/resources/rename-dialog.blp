@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+using Gtk 4.0;
+using Adw 1;
+
+template $VcRenameDialog: Adw.Dialog {
+  title: _("Rename VM");
+  content-width: 460;
+  focus-widget: name;
+
+  child: Adw.ToolbarView {
+    [top]
+    Adw.HeaderBar {
+      show-start-title-buttons: false;
+      show-end-title-buttons: false;
+
+      [start]
+      Button cancel {
+        label: _("_Cancel");
+        use-underline: true;
+      }
+
+      [end]
+      Button rename {
+        label: _("_Rename");
+        use-underline: true;
+
+        styles [
+          "suggested-action",
+        ]
+      }
+    }
+
+    [top]
+    Adw.Banner waits {
+      use-markup: false;
+    }
+
+    content: Box {
+      orientation: vertical;
+      spacing: 6;
+      margin-start: 18;
+      margin-end: 18;
+      margin-top: 18;
+      margin-bottom: 24;
+
+      Adw.PreferencesGroup {
+        Adw.EntryRow name {
+          title: _("Name");
+        }
+      }
+
+      Label hint {
+        xalign: 0;
+        wrap: true;
+        margin-start: 12;
+        margin-end: 12;
+
+        styles [
+          "caption",
+        ]
+      }
+    };
+  };
+}

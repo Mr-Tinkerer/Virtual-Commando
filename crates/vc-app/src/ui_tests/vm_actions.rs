@@ -3,10 +3,11 @@
 
 //! What the user can do with a VM.
 
-use virtual_commando_core::PowerAction;
+use virtual_commando_core::{AddressSource, Autostart, GuestAddresses, PowerAction};
 
 use super::*;
 use crate::library::{Status, VcVm};
+use crate::rename_dialog::VcRenameDialog;
 use crate::vm_actions;
 
 /// An app with one VM, whose tab is open.
@@ -167,4 +168,97 @@ fn the_menu_shows_what_fits_the_state() {
     app.host.change_vm(&vm.id(), |vm| vm.has_saved_state = true);
     wait_until(|| vm.status() == Status::Suspended);
     assert_eq!(menu(true)[..2], ["Restore", "Discard Saved State"]);
+}
+
+fn details(app: &App) -> crate::vm_details::VcVmDetails {
+    let page = app.view.imp().tab_view.selected_page().unwrap().child();
+    let page = page.downcast::<crate::tab::VcTab>().unwrap();
+    page.vm_page().unwrap().imp().details.get()
+}
+
+#[gtk::test]
+fn a_new_name_is_checked_and_waits_for_the_vm() {
+    let (app, vm) = app_with_vm(VmState::Running, FakeProvider::full_capabilities());
+    let other = app.host.add_vm("mail", VmState::Off);
+    app.host
+        .change_vm(&other, |vm| vm.pending_rename = Some("post".into()));
+    // Now "post" is its real name.
+    let other = || app.connection.vm(&other);
+    wait_until(|| other().is_some_and(|vm| vm.with(|vm| vm.name == "post")));
+
+    app.vm_action("rename").activate(None);
+    settle();
+    let dialog = app.dialog().and_downcast::<VcRenameDialog>();
+    let dialog = dialog.expect("the rename dialog");
+    let imp = dialog.imp();
+    assert!(imp.waits.is_revealed());
+    for (name, hint, is_good) in [
+        (
+            "web",
+            "Letters, numbers, dots, dashes and underscores",
+            false,
+        ),
+        ("post", "Another virtual machine has this name", false),
+        ("web 2", "Spaces are not possible, but dashes are", false),
+        (
+            "web-2",
+            "Letters, numbers, dots, dashes and underscores",
+            true,
+        ),
+    ] {
+        imp.name_row.set_text(name);
+        assert_eq!(imp.hint.label(), hint, "{name}");
+        assert_eq!(imp.rename.is_sensitive(), is_good, "{name}");
+    }
+    imp.rename.emit_clicked();
+    wait_until(|| vm.display_name() == "web-2" && vm.busy().is_none());
+    assert_eq!(vm.with(|vm| vm.name.clone()), "web");
+    let details = details(&app);
+    let row = &details.imp().name_row;
+    assert!(row.subtitle().unwrap().contains("Still called “web”"));
+
+    app.vm_action("shut-down").activate(None);
+    wait_until(|| vm.with(|vm| vm.name == "web-2" && vm.pending_rename.is_none()));
+    assert_eq!(row.subtitle().unwrap(), "web-2");
+}
+
+#[gtk::test]
+fn autostart_follows_the_switches() {
+    let (app, vm) = app_with_vm(VmState::Off, FakeProvider::full_capabilities());
+    let autostart = || vm.with(|vm| vm.autostart);
+    let group = details(&app).imp().autostart.get();
+    let (always, once) = (group.imp().always.get(), group.imp().once.get());
+    assert!(!once.is_mapped());
+    always.set_active(true);
+    wait_until(|| autostart() == Autostart::Always);
+    once.set_active(true);
+    wait_until(|| autostart() == Autostart::Once);
+    // It was the next time.
+    app.host
+        .change_vm(&vm.id(), |vm| vm.autostart = Autostart::Never);
+    wait_until(|| !always.is_active());
+    assert_eq!(autostart(), Autostart::Never);
+}
+
+#[gtk::test]
+fn addresses_show_while_the_vm_runs() {
+    set_up();
+    let app = App::new(FakeProvider::full_capabilities());
+    let id = app.host.add_vm("web", VmState::Running);
+    app.host.set_addresses(
+        &id,
+        GuestAddresses {
+            addresses: vec!["192.0.2.7".parse().unwrap(), "2001:db8::7".parse().unwrap()],
+            source: AddressSource::GuestAgent,
+        },
+    );
+    settings::app().set_string("vm-view", "list").unwrap();
+    app.start();
+    wait_until(|| has_text(&app.view, "192.0.2.7"));
+
+    app.view.open(app.vm(&id), true);
+    let row = details(&app).imp().address_row.get();
+    wait_until(|| has_text(&row, "IP address · from the guest agent · +1"));
+    app.host.change_vm(&id, |vm| vm.state = VmState::Off);
+    wait_until(|| !row.is_visible());
 }

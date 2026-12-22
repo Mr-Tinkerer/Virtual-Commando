@@ -4,6 +4,8 @@
 //! Small building blocks used by several pages.
 
 mod action_tile;
+mod address_row;
+mod autostart_group;
 mod host_card;
 mod job_row;
 mod jobs_card;
@@ -11,9 +13,15 @@ mod meter;
 mod os_tile;
 mod vm_card;
 
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
+
 use gtk::{gdk, glib, prelude::*};
 
 pub use action_tile::VcActionTile;
+pub use address_row::VcAddressRow;
+pub use autostart_group::VcAutostartGroup;
 pub use host_card::VcHostCard;
 pub use job_row::VcJobRow;
 pub use jobs_card::VcJobsCard;
@@ -22,6 +30,36 @@ pub use os_tile::VcOsTile;
 pub use vm_card::VcVmCard;
 
 use crate::library::Status;
+
+/// Runs `read` whenever `widget` appears on the screen, and again and again
+/// while it stays there. For things that have no events. Called once, right
+/// after the widget was created.
+pub fn while_mapped<W: IsA<gtk::Widget>>(widget: &W, every: Duration, read: impl Fn(&W) + 'static) {
+    let read = Rc::new(read);
+    let timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
+    widget.connect_map(glib::clone!(
+        #[strong]
+        timer,
+        move |widget| {
+            read(widget);
+            let (weak, read) = (widget.downgrade(), Rc::clone(&read));
+            let id = glib::timeout_add_local(every, move || {
+                if let Some(widget) = weak.upgrade() {
+                    read(&widget);
+                }
+                glib::ControlFlow::Continue
+            });
+            if let Some(old) = timer.replace(Some(id)) {
+                old.remove();
+            }
+        }
+    ));
+    widget.connect_unmap(move |_| {
+        if let Some(timer) = timer.take() {
+            timer.remove();
+        }
+    });
+}
 
 /// Colors a dot or pill.
 pub fn set_status_class(widget: &impl IsA<gtk::Widget>, status: Status) {

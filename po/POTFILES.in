@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+crates/vc-app/resources/autostart-group.blp
 crates/vc-app/resources/first-run.blp
 crates/vc-app/resources/host-card.blp
 crates/vc-app/resources/job-row.blp
@@ -7,6 +8,7 @@ crates/vc-app/resources/jobs-card.blp
 crates/vc-app/resources/library-page.blp
 crates/vc-app/resources/main-view.blp
 crates/vc-app/resources/preferences.blp
+crates/vc-app/resources/rename-dialog.blp
 crates/vc-app/resources/sidebar-row.blp
 crates/vc-app/resources/sidebar.blp
 crates/vc-app/resources/vm-details.blp
@@ -18,18 +20,22 @@ crates/vc-app/src/labels.rs
 crates/vc-app/src/library/activity.rs
 crates/vc-app/src/library/connection.rs
 crates/vc-app/src/library/job.rs
+crates/vc-app/src/library/renames.rs
 crates/vc-app/src/library/status.rs
 crates/vc-app/src/library_page.rs
 crates/vc-app/src/library_page/table.rs
 crates/vc-app/src/main_view.rs
 crates/vc-app/src/os.rs
 crates/vc-app/src/providers/libvirt.rs
+crates/vc-app/src/rename_dialog.rs
 crates/vc-app/src/shortcuts.rs
 crates/vc-app/src/sidebar_row.rs
 crates/vc-app/src/tab.rs
 crates/vc-app/src/vm_actions.rs
 crates/vc-app/src/vm_details.rs
 crates/vc-app/src/vm_page.rs
+crates/vc-app/src/widgets/address_row.rs
+crates/vc-app/src/widgets/autostart_group.rs
 crates/vc-app/src/widgets/host_card.rs
 crates/vc-app/src/widgets/job_row.rs
 crates/vc-app/src/widgets/jobs_card.rs

@@ -3,6 +3,7 @@
 
 blueprint_names = [
   'action-tile',
+  'autostart-group',
   'first-run',
   'host-card',
   'job-row',
@@ -11,6 +12,7 @@ blueprint_names = [
   'main-view',
   'meter',
   'preferences',
+  'rename-dialog',
   'sidebar-row',
   'sidebar',
   'vm-card',
