@@ -1,0 +1,460 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+//! What the user can do with a VM. The same actions, all called `vm.…`, are
+//! behind the header bar, its menus, the shortcuts and the context menu.
+
+use adw::prelude::*;
+use gettextrs::gettext;
+use gtk::{gdk, gio, glib};
+use virtual_commando_core::{Capabilities, PowerAction, VmState};
+
+use crate::library::{ConnectionState, Node, Status, VcVm, watch};
+use crate::main_view::VcMainView;
+use crate::widgets::{VcOsTile, VcVmCard};
+use crate::{errors, settings};
+
+/// Everything in the group but `vm.run`, which depends on the state.
+const POWER: [(&str, PowerAction); 7] = [
+    ("pause", PowerAction::Pause),
+    ("shut-down", PowerAction::ShutDown),
+    ("reboot", PowerAction::Reboot),
+    ("save", PowerAction::Save),
+    ("force-off", PowerAction::ForceOff),
+    ("force-reset", PowerAction::ForceReset),
+    ("discard-saved-state", PowerAction::DiscardSavedState),
+];
+
+/// The actions of `vm`. They follow its state for as long as the group exists.
+pub fn group(vm: &VcVm, view: &VcMainView) -> gio::SimpleActionGroup {
+    let group = gio::SimpleActionGroup::new();
+    add(&group, "open", vm, view, |view, vm| {
+        view.open(Node::Vm(vm.clone()), true);
+    });
+    add(&group, "settings", vm, view, |view, vm| {
+        view.open(Node::Vm(vm.clone()), true);
+        let _ = view.activate_action("win.vm-settings", None);
+    });
+    add(&group, "run", vm, view, run);
+    for (name, action) in POWER {
+        add(&group, name, vm, view, move |view, vm| {
+            ask_and_power(view, vm, action);
+        });
+    }
+
+    let update = glib::clone!(
+        #[strong]
+        vm,
+        move |group: &gio::SimpleActionGroup| {
+            let enable = |name: &str, enabled: bool| {
+                let action = group.lookup_action(name);
+                if let Some(action) = action.and_downcast::<gio::SimpleAction>() {
+                    action.set_enabled(enabled);
+                }
+            };
+            enable("run", can_run(&vm));
+            for (name, action) in POWER {
+                enable(name, can_power(&vm, action));
+            }
+        }
+    );
+    update(&group);
+    if let Some(connection) = vm.connection() {
+        watch(&connection, "changed", &group, update.clone());
+    }
+    watch(vm, "changed", &group, update);
+    group
+}
+
+fn add(
+    group: &gio::SimpleActionGroup,
+    name: &str,
+    vm: &VcVm,
+    view: &VcMainView,
+    react: impl Fn(&VcMainView, &VcVm) + 'static,
+) {
+    let action = gio::SimpleAction::new(name, None);
+    action.connect_activate(glib::clone!(
+        #[weak]
+        view,
+        #[strong]
+        vm,
+        move |_, _| react(&view, &vm)
+    ));
+    group.add_action(&action);
+}
+
+// Power
+
+/// Start, Restore or Resume, whichever gets this VM going.
+fn run_action(vm: &VcVm) -> Option<PowerAction> {
+    [PowerAction::Start, PowerAction::Resume]
+        .into_iter()
+        .find(|&action| fits(action, vm))
+}
+
+/// Whether `action` makes sense in the state that the VM is in.
+fn fits(action: PowerAction, vm: &VcVm) -> bool {
+    let state = vm.with(|vm| vm.state);
+    match action {
+        PowerAction::Start => matches!(state, VmState::Off | VmState::Crashed),
+        PowerAction::Resume => matches!(state, VmState::Paused | VmState::Asleep),
+        PowerAction::Pause | PowerAction::ShutDown | PowerAction::Reboot => {
+            state == VmState::Running
+        }
+        PowerAction::Save | PowerAction::ForceReset => {
+            matches!(state, VmState::Running | VmState::Paused)
+        }
+        PowerAction::ForceOff => state.is_active(),
+        PowerAction::DiscardSavedState => vm.status() == Status::Suspended,
+    }
+}
+
+/// Whether anything can be done with the VM right now.
+pub fn is_ready(vm: &VcVm) -> bool {
+    let connected = vm
+        .connection()
+        .is_some_and(|connection| connection.state() == ConnectionState::Connected);
+    connected && vm.busy().is_none()
+}
+
+fn can_power(vm: &VcVm, action: PowerAction) -> bool {
+    is_ready(vm) && fits(action, vm) && has(vm, |capabilities| capabilities.can(action))
+}
+
+pub fn can_run(vm: &VcVm) -> bool {
+    run_action(vm).is_some_and(|action| can_power(vm, action))
+}
+
+fn has(vm: &VcVm, check: impl Fn(&Capabilities) -> bool) -> bool {
+    vm.connection()
+        .is_some_and(|connection| check(&connection.capabilities()))
+}
+
+pub fn run(view: &VcMainView, vm: &VcVm) {
+    if let Some(action) = run_action(vm) {
+        power(view, vm, action);
+    }
+}
+
+fn ask_and_power(view: &VcMainView, vm: &VcVm, action: PowerAction) {
+    let name = vm.display_name();
+    let (setting, heading, body, button) = match action {
+        PowerAction::ForceOff => (
+            "ask-force-off",
+            gettext("Force Off “{vm}”?"),
+            gettext(
+                "This is like pulling the power plug. Anything that is not saved inside the VM is lost.",
+            ),
+            gettext("_Force Off"),
+        ),
+        PowerAction::DiscardSavedState => (
+            "ask-discard-saved-state",
+            gettext("Discard the Saved State of “{vm}”?"),
+            gettext(
+                "The VM will boot the next time instead of going on where it was. Anything that was not saved inside it is lost.",
+            ),
+            gettext("_Discard"),
+        ),
+        _ => return power(view, vm, action),
+    };
+    if !settings::app().boolean(setting) {
+        return power(view, vm, action);
+    }
+    let dont_ask = gtk::CheckButton::builder()
+        .label(gettext("Don't _ask again"))
+        .use_underline(true)
+        .halign(gtk::Align::Center)
+        .build();
+    let dialog = adw::AlertDialog::builder()
+        .heading(heading.replace("{vm}", &name))
+        .body(body)
+        .extra_child(&dont_ask)
+        .close_response("cancel")
+        .default_response("cancel")
+        .build();
+    dialog.add_response("cancel", &gettext("_Cancel"));
+    dialog.add_response("go", &button);
+    dialog.set_response_appearance("go", adw::ResponseAppearance::Destructive);
+    dialog.connect_response(
+        Some("go"),
+        glib::clone!(
+            #[weak]
+            view,
+            #[strong]
+            vm,
+            move |_, _| {
+                if dont_ask.is_active()
+                    && let Err(error) = settings::app().set_boolean(setting, false)
+                {
+                    tracing::warn!("Could not save {setting}: {error}");
+                }
+                // It may have turned off by itself meanwhile.
+                if can_power(&vm, action) {
+                    power(&view, &vm, action);
+                }
+            }
+        ),
+    );
+    dialog.present(Some(view));
+}
+
+/// Asks the host. Its events then update the VM.
+fn power(view: &VcMainView, vm: &VcVm, action: PowerAction) {
+    let Some(provider) = vm.connection().and_then(|connection| connection.provider()) else {
+        return;
+    };
+    let is_saved = vm.status() == Status::Suspended;
+    let (busy, failed) = texts(action, is_saved);
+    let failed = failed.replace("{vm}", &vm.display_name());
+    let busy = vm.mark_busy(busy);
+    let work = provider.power(&vm.id(), action);
+    glib::spawn_future_local(glib::clone!(
+        #[weak]
+        view,
+        #[strong]
+        vm,
+        async move {
+            let result = work.await;
+            drop(busy);
+            let asked = match action {
+                PowerAction::ShutDown => gettext("Asked “{vm}” to shut down"),
+                PowerAction::Reboot => gettext("Asked “{vm}” to restart"),
+                _ => String::new(),
+            };
+            match result {
+                Err(error) => errors::show_with_heading(&view, &failed, &error),
+                // The guest can take its time, or not listen at all.
+                Ok(()) if !asked.is_empty() => {
+                    view.show_toast(&asked.replace("{vm}", &vm.display_name()));
+                }
+                Ok(()) => {}
+            }
+        }
+    ));
+}
+
+/// What to show while it runs, and when it failed.
+fn texts(action: PowerAction, is_saved: bool) -> (String, String) {
+    match action {
+        PowerAction::Start if is_saved => {
+            (gettext("Restoring…"), gettext("Could Not Restore “{vm}”"))
+        }
+        PowerAction::Start => (gettext("Starting…"), gettext("Could Not Start “{vm}”")),
+        PowerAction::ShutDown => (
+            gettext("Shutting down…"),
+            gettext("Could Not Shut Down “{vm}”"),
+        ),
+        PowerAction::Reboot => (gettext("Rebooting…"), gettext("Could Not Reboot “{vm}”")),
+        PowerAction::ForceOff => (
+            gettext("Turning off…"),
+            gettext("Could Not Force Off “{vm}”"),
+        ),
+        PowerAction::ForceReset => (gettext("Resetting…"), gettext("Could Not Reset “{vm}”")),
+        PowerAction::Pause => (gettext("Pausing…"), gettext("Could Not Pause “{vm}”")),
+        PowerAction::Resume => (gettext("Resuming…"), gettext("Could Not Resume “{vm}”")),
+        PowerAction::Save => (gettext("Suspending…"), gettext("Could Not Suspend “{vm}”")),
+        PowerAction::DiscardSavedState => (
+            gettext("Discarding…"),
+            gettext("Could Not Discard the Saved State of “{vm}”"),
+        ),
+    }
+}
+
+// Menus
+
+/// The first button of the header bar.
+pub struct Primary {
+    pub action: &'static str,
+    pub icon: &'static str,
+    pub label: String,
+    pub power: PowerAction,
+}
+
+pub fn primary(vm: &VcVm) -> Primary {
+    let (label, power) = match vm.status() {
+        Status::Running | Status::ShuttingDown | Status::Unknown => {
+            return Primary {
+                action: "vm.pause",
+                icon: "media-playback-pause-symbolic",
+                label: gettext("Pause"),
+                power: PowerAction::Pause,
+            };
+        }
+        Status::Paused | Status::Asleep => (gettext("Resume"), PowerAction::Resume),
+        Status::Suspended => (gettext("Restore"), PowerAction::Start),
+        Status::Off | Status::Crashed => (gettext("Start"), PowerAction::Start),
+    };
+    Primary {
+        action: "vm.run",
+        icon: "media-playback-start-symbolic",
+        label,
+        power,
+    }
+}
+
+/// The menu of the power button. Its entries stay in place, and are greyed out
+/// when they do not fit.
+pub fn power_menu() -> gio::Menu {
+    let menu = gio::Menu::new();
+    let graceful = gio::Menu::new();
+    graceful.append(Some(&gettext("_Shut Down")), Some("vm.shut-down"));
+    graceful.append(Some(&gettext("_Reboot")), Some("vm.reboot"));
+    graceful.append(Some(&gettext("Suspend to _Disk")), Some("vm.save"));
+    menu.append_section(None, &graceful);
+    let forceful = gio::Menu::new();
+    forceful.append(Some(&gettext("_Force Off")), Some("vm.force-off"));
+    forceful.append(Some(&gettext("Force R_eset")), Some("vm.force-reset"));
+    menu.append_section(None, &forceful);
+    let saved = gio::Menu::new();
+    let discard = gio::MenuItem::new(
+        Some(&gettext("Discard Saved S_tate")),
+        Some("vm.discard-saved-state"),
+    );
+    discard.set_attribute_value("hidden-when", Some(&"action-disabled".to_variant()));
+    saved.append_item(&discard);
+    menu.append_section(None, &saved);
+    menu
+}
+
+/// Everything for a VM in the state that it is in now (doc 03, section 4.6).
+/// `is_open` leaves out what opens its tab.
+pub fn menu(vm: &VcVm, view: &VcMainView, is_open: bool) -> gio::Menu {
+    let menu = gio::Menu::new();
+    if !is_open {
+        let open = gio::Menu::new();
+        open.append(Some(&gettext("_Open in New Tab")), Some("vm.open"));
+        menu.append_section(None, &open);
+    }
+
+    let power = gio::Menu::new();
+    let primary = primary(vm);
+    if run_action(vm).is_some() || fits(PowerAction::Pause, vm) {
+        power.append(Some(&primary.label), Some(primary.action));
+    }
+    for (action, name, label) in [
+        (PowerAction::ShutDown, "vm.shut-down", gettext("_Shut Down")),
+        (PowerAction::Reboot, "vm.reboot", gettext("_Reboot")),
+        (PowerAction::Save, "vm.save", gettext("Suspend to _Disk")),
+        (PowerAction::ForceOff, "vm.force-off", gettext("_Force Off")),
+        (
+            PowerAction::ForceReset,
+            "vm.force-reset",
+            gettext("Force R_eset"),
+        ),
+        (
+            PowerAction::DiscardSavedState,
+            "vm.discard-saved-state",
+            gettext("Discard Saved S_tate"),
+        ),
+    ] {
+        if fits(action, vm) {
+            power.append(Some(&label), Some(name));
+        }
+    }
+    menu.append_section(None, &power);
+
+    if view.has_window_action("vm-settings") {
+        let edit = gio::Menu::new();
+        edit.append(Some(&gettext("Se_ttings")), Some("vm.settings"));
+        menu.append_section(None, &edit);
+    }
+    menu
+}
+
+/// Shows the menu of a VM on right-click, on a long press and with the
+/// keyboard, wherever `view` shows a VM as a row or card.
+pub fn add_context_menus(view: &VcMainView) {
+    let click = gtk::GestureClick::builder()
+        .button(gdk::BUTTON_SECONDARY)
+        .build();
+    click.connect_pressed(|click, _, x, y| {
+        if show_menu_at(click, x, y) {
+            click.set_state(gtk::EventSequenceState::Claimed);
+        }
+    });
+    view.add_controller(click);
+
+    let press = gtk::GestureLongPress::builder().touch_only(true).build();
+    press.connect_pressed(|press, x, y| {
+        if show_menu_at(press, x, y) {
+            press.set_state(gtk::EventSequenceState::Claimed);
+        }
+    });
+    view.add_controller(press);
+
+    let keys = gtk::ShortcutController::new();
+    keys.add_shortcut(gtk::Shortcut::new(
+        gtk::ShortcutTrigger::parse_string("<Shift>F10|Menu"),
+        Some(gtk::CallbackAction::new(|view, _| {
+            let view: &VcMainView = view.downcast_ref().expect("added to it");
+            let Some(place) = view.root().and_then(|root| root.focus()) else {
+                return glib::Propagation::Proceed;
+            };
+            let Some((vm, place)) = vm_at(&place) else {
+                return glib::Propagation::Proceed;
+            };
+            if let Some(bounds) = place.compute_bounds(view) {
+                let (x, y) = (bounds.x() + 24.0, bounds.y() + bounds.height() / 2.0);
+                show_menu(view, &vm, x.into(), y.into());
+            }
+            glib::Propagation::Stop
+        })),
+    ));
+    view.add_controller(keys);
+}
+
+fn show_menu_at(gesture: &impl IsA<gtk::EventController>, x: f64, y: f64) -> bool {
+    let Some(view) = gesture.widget().and_downcast::<VcMainView>() else {
+        return false;
+    };
+    let vm = view
+        .pick(x, y, gtk::PickFlags::DEFAULT)
+        .and_then(|widget| vm_at(&widget));
+    if let Some((vm, _)) = &vm {
+        show_menu(&view, vm, x, y);
+    }
+    vm.is_some()
+}
+
+/// The VM of the row or card around `widget`, and that row or card.
+fn vm_at(widget: &gtk::Widget) -> Option<(VcVm, gtk::Widget)> {
+    let mut place = Some(widget.clone());
+    while let Some(widget) = place {
+        if widget.css_name() == "row" || widget.is::<VcVmCard>() {
+            return Some((vm_in(&widget)?, widget));
+        }
+        place = widget.parent();
+    }
+    None
+}
+
+fn vm_in(widget: &gtk::Widget) -> Option<VcVm> {
+    if let Some(tile) = widget.downcast_ref::<VcOsTile>() {
+        // Rows without a VM hide theirs.
+        return tile.vm().filter(|_| tile.is_visible());
+    }
+    let mut child = widget.first_child();
+    while let Some(widget) = child {
+        if let Some(vm) = vm_in(&widget) {
+            return Some(vm);
+        }
+        child = widget.next_sibling();
+    }
+    None
+}
+
+fn show_menu(view: &VcMainView, vm: &VcVm, x: f64, y: f64) {
+    let popover = gtk::PopoverMenu::from_model(Some(&menu(vm, view, false)));
+    popover.insert_action_group("vm", Some(&group(vm, view)));
+    popover.set_parent(view);
+    popover.set_has_arrow(false);
+    popover.set_halign(gtk::Align::Start);
+    popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+    popover.connect_closed(|popover| {
+        // The chosen action only runs after this.
+        let popover = popover.clone();
+        glib::idle_add_local_once(move || popover.unparent());
+    });
+    popover.popup();
+}

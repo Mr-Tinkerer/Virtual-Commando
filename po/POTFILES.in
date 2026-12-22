@@ -27,7 +27,9 @@ crates/vc-app/src/providers/libvirt.rs
 crates/vc-app/src/shortcuts.rs
 crates/vc-app/src/sidebar_row.rs
 crates/vc-app/src/tab.rs
+crates/vc-app/src/vm_actions.rs
 crates/vc-app/src/vm_details.rs
+crates/vc-app/src/vm_page.rs
 crates/vc-app/src/widgets/host_card.rs
 crates/vc-app/src/widgets/job_row.rs
 crates/vc-app/src/widgets/jobs_card.rs

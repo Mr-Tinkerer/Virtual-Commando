@@ -18,7 +18,7 @@ use crate::library::{ConnectionState, Library, LibraryTree, Node, VcJob, VcVm, i
 use crate::preferences::VcPreferences;
 use crate::sidebar::VcSidebar;
 use crate::tab::VcTab;
-use crate::{config, errors, settings, shortcuts};
+use crate::{config, errors, settings, shortcuts, vm_actions};
 
 mod imp {
     use super::*;
@@ -37,6 +37,12 @@ mod imp {
         #[template_child]
         pub header: TemplateChild<adw::HeaderBar>,
         #[template_child]
+        pub header_start: TemplateChild<adw::Bin>,
+        #[template_child]
+        pub settings_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub vm_menu: TemplateChild<gtk::MenuButton>,
+        #[template_child]
         pub header_end: TemplateChild<adw::Bin>,
         #[template_child]
         pub settings_banner: TemplateChild<adw::Banner>,
@@ -47,6 +53,8 @@ mod imp {
 
         pub library: OnceCell<Rc<Library>>,
         pub actions: gio::SimpleActionGroup,
+        /// Those of the VM in the current tab.
+        pub vm_actions: RefCell<Option<(VcVm, gio::SimpleActionGroup)>>,
         /// Tabs from last time whose VM or connection is not there yet.
         pub waiting_tabs: RefCell<Vec<String>>,
         /// All tabs from last time, for their order.
@@ -106,6 +114,7 @@ impl VcMainView {
             .set_revealed(settings::settings_will_be_lost());
         view.set_up_tabs();
         view.set_up_actions();
+        vm_actions::add_context_menus(&view);
         imp.first_run.connect_closure(
             "continue",
             false,
@@ -418,7 +427,16 @@ impl VcMainView {
         let is_narrow = imp.split_view.is_collapsed();
         imp.header
             .set_title_widget(Some(&tab.title_widget(is_narrow)));
+        imp.header_start.set_child(tab.start_widget().as_ref());
         imp.header_end.set_child(tab.end_widget().as_ref());
+        let vm = match tab.node() {
+            Node::Vm(vm) => Some(vm),
+            _ => None,
+        };
+        imp.vm_menu.set_visible(vm.is_some());
+        imp.settings_button
+            .set_visible(vm.is_some() && self.has_window_action("vm-settings"));
+        self.use_vm(vm);
 
         let vm_page = tab.vm_page();
         for name in ["console", "details", "snapshots"] {
@@ -434,6 +452,28 @@ impl VcMainView {
                 _ => format!("{} – Virtual Commando", tab.title()),
             }));
         }
+    }
+
+    /// Points the `vm.…` actions of the window at the VM of the current tab.
+    fn use_vm(&self, vm: Option<VcVm>) {
+        let imp = self.imp();
+        let Some(window) = self.root() else { return };
+        let is_same = match (&*imp.vm_actions.borrow(), &vm) {
+            (Some((old, _)), Some(new)) => old == new,
+            (None, None) => true,
+            _ => false,
+        };
+        if is_same {
+            return;
+        }
+        let actions = vm.map(|vm| (vm.clone(), vm_actions::group(&vm, self)));
+        window.insert_action_group("vm", actions.as_ref().map(|(_, group)| group));
+        imp.vm_actions.replace(actions);
+    }
+
+    /// Whether the action `win.name` exists.
+    pub fn has_window_action(&self, name: &str) -> bool {
+        self.imp().actions.lookup_action(name).is_some()
     }
 
     // Tabs from last time
@@ -538,6 +578,16 @@ impl VcMainView {
     // Actions
 
     fn set_up_actions(&self) {
+        self.imp().vm_menu.set_create_popup_func(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |button| {
+                let vm_actions = view.imp().vm_actions.borrow();
+                let vm = vm_actions.as_ref().map(|(vm, _)| vm);
+                let menu = vm.map(|vm| vm_actions::menu(vm, &view, true));
+                button.set_menu_model(menu.as_ref());
+            }
+        ));
         let add = |name: &str, react: fn(&Self)| {
             let action = gio::SimpleAction::new(name, None);
             action.connect_activate(glib::clone!(

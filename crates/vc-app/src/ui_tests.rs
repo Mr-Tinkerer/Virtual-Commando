@@ -4,6 +4,8 @@
 //! The real widgets on a fake provider. They need a display, such as the
 //! virtual one of `xvfb-run`, and the blueprint compiler.
 
+mod vm_actions;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
@@ -159,6 +161,19 @@ impl App {
     fn is_enabled(&self, action: &str) -> bool {
         let action = self.view.imp().actions.lookup_action(action);
         action.expect("the action").is_enabled()
+    }
+
+    /// The action `vm.name` of the current tab.
+    fn vm_action(&self, name: &str) -> gio::Action {
+        let actions = self.view.imp().vm_actions.borrow();
+        let (_, actions) = actions.as_ref().expect("the tab of a VM");
+        actions.lookup_action(name).expect("the action")
+    }
+
+    /// The dialog in front.
+    fn dialog(&self) -> Option<adw::Dialog> {
+        let window = self.window.downcast_ref::<adw::ApplicationWindow>();
+        window.expect("our window").visible_dialog()
     }
 
     /// The titles, with a star at the selected one.
@@ -559,7 +574,15 @@ fn every_shortcut_has_an_action() {
     set_up();
     let app = App::new(FakeProvider::full_capabilities());
     let actions = &app.view.imp().actions;
-    for name in shortcuts::window_actions() {
+    for name in shortcuts::actions("win.") {
+        assert!(actions.lookup_action(name).is_some(), "{name}");
+    }
+    let vm = app.host.add_vm("web", VmState::Off);
+    app.start();
+    app.view.open(app.vm(&vm), true);
+    let vm_actions = app.view.imp().vm_actions.borrow();
+    let (_, actions) = vm_actions.as_ref().expect("actions of the VM");
+    for name in shortcuts::actions("vm.") {
         assert!(actions.lookup_action(name).is_some(), "{name}");
     }
 }

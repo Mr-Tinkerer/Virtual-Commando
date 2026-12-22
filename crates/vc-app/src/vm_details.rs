@@ -106,7 +106,7 @@ impl VcVmDetails {
         while let Some(pill) = imp.pills.first_child() {
             imp.pills.remove(&pill);
         }
-        let status = pill(&vm.status().text());
+        let status = pill(&vm.status_text());
         set_status_class(&status, vm.status());
         imp.pills.append(&status);
         if summary.autostart != Autostart::Never {

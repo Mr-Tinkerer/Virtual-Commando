@@ -231,9 +231,11 @@ impl VcSidebarRow {
             Node::Vm(vm) => {
                 imp.tile.set_visible(true);
                 imp.tile.set_vm(vm);
-                imp.dot.set_visible(true);
+                let is_busy = vm.busy().is_some();
+                imp.spinner.set_visible(is_busy);
+                imp.dot.set_visible(!is_busy);
                 set_status_class(&*imp.dot, vm.status());
-                subtitle = Some(vm.status().text());
+                subtitle = Some(vm.status_text());
                 vm.display_name()
             }
             Node::Networks(connection) => {

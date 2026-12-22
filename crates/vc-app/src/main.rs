@@ -22,6 +22,7 @@ mod sidebar_row;
 mod tab;
 #[cfg(test)]
 mod ui_tests;
+mod vm_actions;
 mod vm_details;
 mod vm_page;
 mod widgets;

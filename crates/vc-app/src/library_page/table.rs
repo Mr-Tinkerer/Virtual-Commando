@@ -33,13 +33,17 @@ pub fn set_up(table: &gtk::ColumnView, vms: &gio::ListStore) {
     table.append_column(&column(
         gettext("State"),
         |cell, vm| {
-            let dot = gtk::Box::builder()
-                .valign(gtk::Align::Center)
-                .css_classes(["status-dot"])
-                .build();
-            set_status_class(&dot, vm.status());
-            cell.append(&dot);
-            let status = text(&vm.status().text());
+            if vm.busy().is_some() {
+                cell.append(&adw::Spinner::new());
+            } else {
+                let dot = gtk::Box::builder()
+                    .valign(gtk::Align::Center)
+                    .css_classes(["status-dot"])
+                    .build();
+                set_status_class(&dot, vm.status());
+                cell.append(&dot);
+            }
+            let status = text(&vm.status_text());
             status.set_ellipsize(gtk::pango::EllipsizeMode::None);
             cell.append(&status);
         },

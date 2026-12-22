@@ -1,64 +1,85 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Virtual Commando contributors
 using Gtk 4.0;
+using Adw 1;
 
-template $VcVmCard: Button {
-  styles [
-    "card",
-    "vm-card",
-  ]
+template $VcVmCard: Adw.Bin {
+  child: Overlay {
+    child: Button card {
+      styles [
+        "card",
+        "vm-card",
+      ]
 
-  child: Box {
-    orientation: vertical;
+      child: Box {
+        orientation: vertical;
 
-    Overlay {
-      child: $VcOsTile tile {
-        height-request: 120;
+        Overlay {
+          child: $VcOsTile tile {
+            height-request: 120;
 
-        styles [
-          "large",
-          "vm-screen",
-        ]
+            styles [
+              "large",
+              "vm-screen",
+            ]
+          };
+
+          [overlay]
+          Label pill {
+            halign: start;
+            valign: start;
+            margin-start: 8;
+            margin-top: 8;
+
+            styles [
+              "pill-label",
+            ]
+          }
+        }
+
+        Box {
+          orientation: vertical;
+          margin-start: 12;
+          margin-end: 12;
+          margin-top: 10;
+          margin-bottom: 10;
+
+          Label name {
+            xalign: 0;
+            ellipsize: end;
+
+            styles [
+              "heading",
+            ]
+          }
+
+          Label hardware {
+            xalign: 0;
+            ellipsize: end;
+
+            styles [
+              "caption",
+              "dimmed",
+            ]
+          }
+        }
       };
+    };
 
-      [overlay]
-      Label pill {
-        halign: start;
-        valign: start;
-        margin-start: 8;
-        margin-top: 8;
+    // Not inside the other button, which would take its clicks.
+    [overlay]
+    Button run {
+      icon-name: "media-playback-start-symbolic";
+      halign: end;
+      valign: start;
+      margin-end: 8;
+      margin-top: 8;
+      visible: false;
 
-        styles [
-          "pill-label",
-        ]
-      }
-    }
-
-    Box {
-      orientation: vertical;
-      margin-start: 12;
-      margin-end: 12;
-      margin-top: 10;
-      margin-bottom: 10;
-
-      Label name {
-        xalign: 0;
-        ellipsize: end;
-
-        styles [
-          "heading",
-        ]
-      }
-
-      Label hardware {
-        xalign: 0;
-        ellipsize: end;
-
-        styles [
-          "caption",
-          "dimmed",
-        ]
-      }
+      styles [
+        "circular",
+        "suggested-action",
+      ]
     }
   };
 }

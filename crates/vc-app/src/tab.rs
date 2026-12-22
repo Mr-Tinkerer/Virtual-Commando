@@ -203,6 +203,11 @@ impl VcTab {
         title.clone().upcast()
     }
 
+    /// For the start of the header bar.
+    pub fn start_widget(&self) -> Option<gtk::Widget> {
+        self.vm_page().map(|page| page.start_widget())
+    }
+
     /// For the end of the header bar.
     pub fn end_widget(&self) -> Option<gtk::Widget> {
         self.library_page().map(|page| page.end_widget())
@@ -217,6 +222,7 @@ impl VcTab {
         page.set_title(&self.title());
         page.set_loading(match self.node() {
             Node::Connection(connection) => connection.state() == ConnectionState::Connecting,
+            Node::Vm(vm) => vm.busy().is_some(),
             _ => false,
         });
         let icon = |name| Some(gtk::gio::ThemedIcon::new(name));
@@ -235,7 +241,7 @@ impl VcTab {
         if let Node::Vm(vm) = self.node() {
             let status = vm.status();
             page.set_indicator_icon(Some(&status_icon(status)));
-            page.set_indicator_tooltip(&status.text());
+            page.set_indicator_tooltip(&vm.status_text());
         } else {
             page.set_indicator_icon(gtk::gio::Icon::NONE);
         }

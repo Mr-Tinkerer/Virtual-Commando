@@ -16,7 +16,7 @@ struct Shortcut {
 }
 
 /// Groups as shown in the dialog. Actions that do not exist yet have no line.
-fn groups() -> [(String, Vec<Shortcut>); 3] {
+fn groups() -> [(String, Vec<Shortcut>); 4] {
     let shortcut = |action, keys, title| Shortcut {
         action,
         keys,
@@ -53,6 +53,22 @@ fn groups() -> [(String, Vec<Shortcut>); 3] {
             ],
         ),
         (
+            gettext("Virtual Machine"),
+            vec![
+                shortcut("vm.run", &["<Control>b"], || {
+                    gettext("Start, resume or restore")
+                }),
+                shortcut("vm.pause", &["<Control><Shift>p"], || gettext("Pause")),
+                shortcut("vm.shut-down", &["<Control><Shift>q"], || {
+                    gettext("Shut down")
+                }),
+                shortcut("vm.reboot", &["<Control><Shift>r"], || gettext("Reboot")),
+                shortcut("vm.save", &["<Control><Shift>s"], || {
+                    gettext("Suspend to disk")
+                }),
+            ],
+        ),
+        (
             gettext("General"),
             vec![
                 shortcut("win.preferences", &["<Control>comma"], || {
@@ -74,12 +90,20 @@ pub fn set_accelerators(app: &VcApplication) {
 }
 
 #[cfg(test)]
-pub fn window_actions() -> Vec<&'static str> {
+pub fn actions(prefix: &str) -> Vec<&'static str> {
     let groups = groups();
     let shortcuts = groups.iter().flat_map(|(_, shortcuts)| shortcuts);
     shortcuts
-        .filter_map(|shortcut| shortcut.action.strip_prefix("win."))
+        .filter_map(|shortcut| shortcut.action.strip_prefix(prefix))
         .collect()
+}
+
+/// The keys of an action as the user sees them, or nothing.
+pub fn keys_of(action: &str) -> String {
+    let groups = groups();
+    let mut shortcuts = groups.iter().flat_map(|(_, shortcuts)| shortcuts);
+    let shortcut = shortcuts.find(|shortcut| shortcut.action == action);
+    shortcut.map_or_else(String::new, |shortcut| label(shortcut.keys[0]))
 }
 
 /// How the keys are written on this keyboard, such as "Ctrl+N".

@@ -7,10 +7,12 @@ use std::cell::OnceCell;
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
+use gettextrs::gettext;
 use gtk::{CompositeTemplate, glib};
 
 use crate::library::{VcConnection, VcVm, watch};
 use crate::vm_details::VcVmDetails;
+use crate::{shortcuts, vm_actions};
 
 mod imp {
     use super::*;
@@ -32,6 +34,10 @@ mod imp {
         pub switcher_bar: TemplateChild<adw::ViewSwitcherBar>,
         pub switcher: adw::ViewSwitcher,
         pub title: adw::WindowTitle,
+        /// The header bar shows these, so they are not in the template.
+        pub power: gtk::Box,
+        pub primary: gtk::Button,
+        pub power_menu: gtk::MenuButton,
         pub vm: OnceCell<VcVm>,
     }
 
@@ -69,6 +75,7 @@ impl VcVmPage {
         let _ = imp.vm.set(vm.clone());
         imp.switcher.set_stack(Some(&*imp.stack));
         imp.switcher.set_policy(adw::ViewSwitcherPolicy::Wide);
+        page.set_up_power();
         imp.details.set_vm(vm);
         // The console comes first, but it has nothing to show yet.
         imp.stack.set_visible_child_name("details");
@@ -90,6 +97,38 @@ impl VcVmPage {
         page
     }
 
+    fn set_up_power(&self) {
+        let imp = self.imp();
+        imp.power.add_css_class("linked");
+        imp.power_menu.set_icon_name("system-shutdown-symbolic");
+        imp.power_menu.set_always_show_arrow(true);
+        imp.power_menu
+            .set_tooltip_text(Some(&gettext("Power Options")));
+        imp.power_menu
+            .set_menu_model(Some(&vm_actions::power_menu()));
+        imp.power.append(&imp.primary);
+        imp.power.append(&imp.power_menu);
+    }
+
+    fn update_power(&self, vm: &VcVm, connection: &VcConnection) {
+        let imp = self.imp();
+        let primary = vm_actions::primary(vm);
+        imp.primary.set_icon_name(primary.icon);
+        imp.primary.set_action_name(Some(primary.action));
+        let label = &primary.label;
+        imp.primary
+            .update_property(&[gtk::accessible::Property::Label(label)]);
+        let capabilities = connection.capabilities();
+        let tooltip = if connection.provider().is_none() || capabilities.can(primary.power) {
+            let keys = shortcuts::keys_of(primary.action);
+            format!("{label} ({keys})")
+        } else {
+            gettext("{provider} can't do this").replace("{provider}", &connection.provider_name())
+        };
+        imp.primary.set_tooltip_text(Some(&tooltip));
+        imp.power.set_visible(!capabilities.power.is_empty());
+    }
+
     fn update(&self) {
         let imp = self.imp();
         let vm = imp.vm.get().expect("set by new()");
@@ -97,7 +136,8 @@ impl VcVmPage {
             return;
         };
         imp.title.set_title(&vm.display_name());
-        imp.title.set_subtitle(&vm.status().text());
+        imp.title.set_subtitle(&vm.status_text());
+        self.update_power(vm, &connection);
 
         let capabilities = connection.capabilities();
         let has_console = !capabilities.consoles.is_empty() || capabilities.serial_console;
@@ -121,6 +161,11 @@ impl VcVmPage {
         } else {
             imp.switcher.clone().upcast()
         }
+    }
+
+    /// The power buttons.
+    pub fn start_widget(&self) -> gtk::Widget {
+        self.imp().power.clone().upcast()
     }
 
     /// Whether this host has the view called `name`.

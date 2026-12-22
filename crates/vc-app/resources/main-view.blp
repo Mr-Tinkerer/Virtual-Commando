@@ -33,8 +33,28 @@ template $VcMainView: Adw.Bin {
                   visible: bind split_view.collapsed;
                 }
 
+                [start]
+                Adw.Bin header_start {}
+
                 [end]
-                Adw.Bin header_end {}
+                Box {
+                  spacing: 6;
+
+                  Adw.Bin header_end {}
+
+                  Button settings_button {
+                    icon-name: "applications-engineering-symbolic";
+                    tooltip-text: _("VM Settings");
+                    action-name: "win.vm-settings";
+                    visible: false;
+                  }
+
+                  MenuButton vm_menu {
+                    icon-name: "view-more-symbolic";
+                    tooltip-text: _("More");
+                    visible: false;
+                  }
+                }
               }
 
               [top]

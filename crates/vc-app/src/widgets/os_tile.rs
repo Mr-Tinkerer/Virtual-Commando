@@ -17,6 +17,7 @@ mod imp {
     pub struct VcOsTile {
         pub(super) letter: gtk::Label,
         pub(super) image: gtk::Image,
+        pub(super) vm: glib::WeakRef<VcVm>,
     }
 
     #[glib::object_subclass]
@@ -61,8 +62,13 @@ impl Default for VcOsTile {
 }
 
 impl VcOsTile {
+    pub fn vm(&self) -> Option<VcVm> {
+        self.imp().vm.upgrade()
+    }
+
     pub fn set_vm(&self, vm: &VcVm) {
         let imp = self.imp();
+        imp.vm.set(Some(vm));
         let is_windows = vm.with(|vm| vm.os.as_deref().is_some_and(os::is_windows));
         let color = if is_windows {
             imp.image.set_icon_name(Some("vc-window-symbolic"));

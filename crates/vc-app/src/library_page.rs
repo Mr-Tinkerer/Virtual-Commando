@@ -516,7 +516,7 @@ impl VcLibraryPage {
                 page,
                 #[weak]
                 vm,
-                move |_| {
+                move || {
                     if let Some(page) = page.upgrade() {
                         page.open_vm(&vm);
                     }
