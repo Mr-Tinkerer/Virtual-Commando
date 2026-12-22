@@ -16,7 +16,7 @@ A Linux desktop app for managing QEMU/KVM virtual machines through libvirt. It a
 **The app shows your virtual machines and keeps up with changes, but can't create, start or change them yet** (milestones M1 to M4 are finished).
 
 - **Works now:** a sidebar with your system and user VMs in folders, search, tabs, a Home page with the state of every VM and how busy the host is, a read-only Details page for each VM, reconnecting when libvirt restarts, and a first-run check that can fix common setup problems. Changes made with other tools, such as `virsh` or virt-manager, show up within a second.
-- **Not tested yet:** KDE Plasma, and asking for the administrator's password to fix a setup problem.
+- **Not tested yet:** asking for the administrator's password to fix a setup problem.
 - **Done but not in the app yet:** the code that edits VM settings and applies them to stopped and running VMs.
 - **Next:** [M5](planning/06-P1-roadmap.md#m5--lifecycle-power-and-jobs), which starts, stops, renames and deletes VMs. The console comes after that, in M6.
 

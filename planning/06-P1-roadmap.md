@@ -159,12 +159,13 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 
 - **New shortcuts** go into `groups()` in `shortcuts.rs`, and the action into `VcMainView::set_up_actions`. The shortcuts window follows.
 - **The Create and Import tiles** on empty pages are greyed out until the actions `win.new-vm` and `win.import` exist. The sidebar's "+" menu and the New VM button on the connection view come with the first thing that they can open (M9).
+- **`vc-app` doesn't depend on `vc-console` yet,** because newer versions of Cargo warn about unused dependencies. M6 adds it back.
 - **A VM's tab opens on Details.** M6 changes that to Console in `VcVmPage::new`. Console, Snapshots, Networks and Storage show a note that they aren't ready.
 - **`ProviderUi`** (`providers/mod.rs`) describes the hardware and firmware of a VM. Editors and wizards get added to it.
 - **IP addresses** have no row on Details yet. M5 adds it with the addresses.
 - **Left for later:** OS logos (every VM has a letter tile, or a window for Windows), "Keep running in the background", the `tag:` filter, and passwords for remote hosts (all P2 or without a milestone). Connections can only be added in GSettings, under `connections`.
 - **The Ask Before switches** in Preferences are saved, but nothing asks yet. M5 and M9 use them.
-- **Checked on a real libvirt** with software emulation: define, start, pause, stop, undefine and a libvirt restart. The owner checked the pages on Arch Linux with KVM and Niri. **Not tested yet:** the polkit password dialog of the fixes, KDE Plasma, and a screen reader.
+- **Checked on a real libvirt** with software emulation: define, start, pause, stop, undefine and a libvirt restart. The owner checked the pages on Arch Linux with KVM, on Niri and KDE Plasma. **Not tested yet:** the polkit password dialog of the fixes, and a screen reader.
 
 **Builds:** the main window from doc 03 §2 on top of M2. Mockups: 01, 01-dark, 01b, 01c, 01d, 03 (read-only parts), 11, 13 (General page).
 
