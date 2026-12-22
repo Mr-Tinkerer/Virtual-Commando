@@ -391,7 +391,7 @@ impl VcLibraryPage {
                 imp.empty.set_title(&connection.label());
                 imp.empty.set_description(Some(&format!(
                     "{}\n{}",
-                    connection.uri(),
+                    glib::markup_escape_text(connection.uri()),
                     gettext("No virtual machines on this connection yet")
                 )));
                 let note = if connection.is_user_session() {

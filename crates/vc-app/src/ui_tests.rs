@@ -22,7 +22,8 @@ use crate::preferences::VcPreferences;
 use crate::providers::setup::{Check, CheckStatus, Fix};
 use crate::{config, look, settings, shortcuts, window};
 
-const URI: &str = "fake://host";
+/// With something that needs escaping in markup.
+const URI: &str = "fake://host/?a=1&b=2";
 
 /// The compiled settings schema and resources, made from the source files so
 /// that `cargo test` works without Meson.
@@ -307,6 +308,19 @@ fn changes_on_the_host_reach_home() {
     settings::app().set_string("vm-view", "list").unwrap();
     wait_until(|| has_text(&home, "Operating System"));
     assert!(has_text(&home, "Running"));
+}
+
+#[gtk::test]
+fn an_empty_connection_shows_its_address() {
+    set_up();
+    let app = App::new(FakeProvider::full_capabilities());
+    app.start();
+    app.view
+        .open(Node::Connection(app.connection.clone()), true);
+    settle();
+    let page = app.view.imp().tab_view.selected_page().unwrap().child();
+    let expected = format!("{URI}\nNo virtual machines on this connection yet");
+    assert!(has_text(&page, &expected), "{:?}", texts(&page));
 }
 
 #[gtk::test]
