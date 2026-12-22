@@ -108,6 +108,11 @@ fn power_actions_follow_the_state() {
 #[gtk::test]
 fn losing_data_needs_a_yes() {
     let (app, vm) = app_with_vm(VmState::Running, FakeProvider::full_capabilities());
+    app.vm_action("force-reset").activate(None);
+    settle();
+    let question = app.dialog().expect("the question");
+    wait_until(|| has_text(&question, "Force Reset “web”?"));
+    answer(&app, "cancel");
     app.vm_action("force-off").activate(None);
     settle();
     answer(&app, "cancel");

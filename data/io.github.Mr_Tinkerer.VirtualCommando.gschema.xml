@@ -62,7 +62,7 @@
     </key>
     <key name="ask-force-off" type="b">
       <default>true</default>
-      <summary>Whether to ask before forcing a VM off</summary>
+      <summary>Whether to ask before forcing a VM off or resetting it</summary>
     </key>
     <key name="ask-revert-snapshot" type="b">
       <default>true</default>

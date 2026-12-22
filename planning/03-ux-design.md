@@ -146,7 +146,7 @@ Selecting a connection row in the sidebar (for example "This Computer") opens th
 
 ![Power menu](mockups/02b-power-menu.png)
 
-The power menu groups graceful actions first (Shut Down, Reboot, Suspend to Disk), then forceful ones (Force Off, Force Reset), then submenus for the shutdown method (ACPI, guest agent, …; P3) and start options. Force Off asks for confirmation unless "Don't ask again" was ticked.
+The power menu groups graceful actions first (Shut Down, Reboot, Suspend to Disk), then forceful ones (Force Off, Force Reset), then submenus for the shutdown method (ACPI, guest agent, …; P3) and start options. Force Off and Force Reset ask for confirmation unless "Don't ask again" was ticked.
 
 ### 3.3 VM tab · Fullscreen
 

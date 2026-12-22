@@ -167,6 +167,14 @@ fn ask_and_power(view: &VcMainView, vm: &VcVm, action: PowerAction) {
             ),
             gettext("_Force Off"),
         ),
+        PowerAction::ForceReset => (
+            "ask-force-off",
+            gettext("Force Reset “{vm}”?"),
+            gettext(
+                "This is like pressing the reset button. Anything that is not saved inside the VM is lost.",
+            ),
+            gettext("_Force Reset"),
+        ),
         PowerAction::DiscardSavedState => (
             "ask-discard-saved-state",
             gettext("Discard the Saved State of “{vm}”?"),
