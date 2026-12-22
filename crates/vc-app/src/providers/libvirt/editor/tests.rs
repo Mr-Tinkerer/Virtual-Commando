@@ -229,8 +229,8 @@ fn forms_and_xml_stay_in_sync() {
         view.type_text(&text.replace(from, to));
         settle();
     };
-    edit("e1000e", "virtio");
-    assert_eq!(setup.device("interface").get("model@type"), Some("virtio"));
+    edit("e1000e", "rtl8139");
+    assert_eq!(setup.device("interface").get("model@type"), Some("rtl8139"));
 
     // Half of a tag.
     edit("</interface>", "</inter");
@@ -243,7 +243,7 @@ fn forms_and_xml_stay_in_sync() {
     settle();
     let model: adw::ComboRow = setup.row("Model");
     let selected = model.selected_item().and_downcast::<gtk::StringObject>();
-    assert_eq!(selected.unwrap().string(), "virtio");
+    assert_eq!(selected.unwrap().string(), "rtl8139");
 
     // A wrong text blocks Apply, and changes nothing.
     let mac: adw::EntryRow = setup.row("MAC address");

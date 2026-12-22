@@ -40,6 +40,7 @@ use self::form::Form;
 use super::devices::{self, Description};
 use crate::errors;
 use crate::library::{VcVm, watch};
+use crate::main_view::VcMainView;
 use crate::widgets::VcXmlView;
 
 /// One line in the list on the left.
@@ -125,6 +126,8 @@ mod imp {
         pub xml_view: TemplateChild<VcXmlView>,
 
         pub vm: std::cell::OnceCell<VcVm>,
+        /// What it was opened over.
+        pub opened_from: glib::WeakRef<gtk::Widget>,
         pub state: RefCell<Option<DomainState>>,
         /// `None` while it is read.
         pub edit: RefCell<Option<DomainEdit>>,
@@ -192,6 +195,7 @@ glib::wrapper! {
 pub fn open(parent: &gtk::Widget, vm: &VcVm, page: Option<&str>) -> VcHardwareEditor {
     let editor: VcHardwareEditor = glib::Object::new();
     let _ = editor.imp().vm.set(vm.clone());
+    editor.imp().opened_from.set(Some(parent));
     editor.update_titles();
     editor.read_state();
     let page = page.map_or(Page::Overview, Page::from_key);
@@ -288,6 +292,11 @@ impl VcHardwareEditor {
 
     pub fn vm(&self) -> &VcVm {
         self.imp().vm.get().expect("set by open()")
+    }
+
+    fn main_view(&self) -> Option<VcMainView> {
+        let widget = self.imp().opened_from.upgrade()?;
+        widget.ancestor(VcMainView::static_type()).and_downcast()
     }
 
     /// Fails when the connection was never open.
@@ -400,7 +409,14 @@ impl VcHardwareEditor {
         self.update_titles();
         let old = imp.state.borrow().clone();
         self.read_state();
-        if old == *imp.state.borrow() || imp.edit.borrow().is_none() {
+        if imp.edit.borrow().is_none() {
+            return;
+        }
+        if old == *imp.state.borrow() {
+            // Only its name or what the app does with it.
+            if let Some(form) = imp.current_form.borrow().clone() {
+                form.sync(self);
+            }
             return;
         }
         let saved = |state: Option<&DomainState>| state.and_then(|state| state.inactive.clone());
@@ -713,8 +729,8 @@ impl VcHardwareEditor {
         let button = adw::ButtonRow::builder()
             .title(gettext("_Remove Device…"))
             .use_underline(true)
-            .css_classes(["destructive-action"])
             .build();
+        button.add_css_class("destructive-action");
         let device = device.clone();
         button.connect_activated(glib::clone!(
             #[weak(rename_to = editor)]
@@ -1147,6 +1163,7 @@ fn fill_list_row(row: &gtk::ListBoxRow, description: &Description, mark: Mark) {
     {
         if let Some(label) = label.and_downcast::<gtk::Label>() {
             label.set_label(text);
+            label.set_visible(!text.is_empty());
             label.set_tooltip_text(Some(text));
         }
     }

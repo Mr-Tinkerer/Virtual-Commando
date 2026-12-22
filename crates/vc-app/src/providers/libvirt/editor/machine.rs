@@ -13,12 +13,23 @@ use virtual_commando_xml::{DeviceRef, DomainDef, Element, Firmware};
 use super::super::devices;
 use super::VcHardwareEditor;
 use super::form::{self, Form, Key};
-use crate::os;
+use crate::{os, rename_dialog};
 
 pub fn overview(form: &Rc<Form>, editor: &VcHardwareEditor) {
     form.group("", "");
-    form.info(&gettext("Name"), Key::None, |editor| {
-        editor.vm().with(|vm| vm.name.clone())
+    let name = form.info(&gettext("Name"), Key::None, |editor| {
+        editor.vm().with(|vm| match &vm.pending_rename {
+            Some(new) => gettext("{old}, “{new}” after it shuts down")
+                .replace("{old}", &vm.name)
+                .replace("{new}", new),
+            None => vm.name.clone(),
+        })
+    });
+    // Renaming is not part of the settings, and happens right away.
+    form.button(&name, &gettext("_Rename…"), |editor| {
+        if let Some(view) = editor.main_view() {
+            rename_dialog::ask(&view, editor.vm());
+        }
     });
     form.text(
         &gettext("Title"),
@@ -50,8 +61,8 @@ pub fn overview(form: &Rc<Form>, editor: &VcHardwareEditor) {
     form.group(&gettext("Firmware"), "");
     firmware(form, editor);
 
-    form.group("", "");
     form.advanced();
+    template(form);
     form.info("UUID", Key::None, |editor| {
         let uuid = editor.read(|edit| edit.definition.uuid().map(str::to_owned));
         uuid.flatten().unwrap_or_default()
@@ -109,7 +120,6 @@ fn firmware(form: &Rc<Form>, editor: &VcHardwareEditor) {
             }
         },
     );
-    let is_uefi = |domain: &DomainDef| matches!(domain.firmware(), Some(Firmware::Uefi { .. }));
     let row = form.info(
         &gettext("UEFI settings file"),
         Key::Setting("os", &["nvram"]),
@@ -119,7 +129,7 @@ fn firmware(form: &Rc<Form>, editor: &VcHardwareEditor) {
                 .unwrap_or_else(|| gettext("Created when it first starts"))
         },
     );
-    form.show_if(&row, move |edit| is_uefi(&edit.definition));
+    form.show_if(&row, |edit| is_uefi(&edit.definition));
     let button = form.button(&row, &gettext("_Reset"), |editor| {
         editor.change(|edit| {
             edit.definition.reset_nvram();
@@ -129,7 +139,13 @@ fn firmware(form: &Rc<Form>, editor: &VcHardwareEditor) {
         "Start with new UEFI settings. The old file stays.",
     )));
     form.show_if(&button, |edit| edit.definition.nvram().is_some());
-    form.advanced();
+}
+
+fn is_uefi(domain: &DomainDef) -> bool {
+    matches!(domain.firmware(), Some(Firmware::Uefi { .. }))
+}
+
+fn template(form: &Rc<Form>) {
     let template = form.text(
         &gettext("Template for new UEFI settings"),
         Key::Setting("os", &["nvram@template"]),
@@ -140,7 +156,7 @@ fn firmware(form: &Rc<Form>, editor: &VcHardwareEditor) {
         |edit| edit.definition.nvram_template().unwrap_or_default().into(),
         |edit, text| edit.definition.set_nvram_template(form::non_empty(text)),
     );
-    form.show_if(&template, move |edit| is_uefi(&edit.definition));
+    form.show_if(&template, |edit| is_uefi(&edit.definition));
 }
 
 fn can_boot(device: &Element) -> bool {

@@ -72,7 +72,14 @@ pub fn dot() -> gtk::Widget {
 }
 
 pub fn set_dot(dot: &gtk::Widget, mark: Mark) {
-    dot.set_visible(mark != Mark::None);
+    let is_visible = mark != Mark::None;
+    dot.set_visible(is_visible);
+    // The box around it would still take up space at the start of a row.
+    if let Some(parent) = dot.parent()
+        && parent.has_css_class("prefixes")
+    {
+        parent.set_visible(is_visible);
+    }
     dot.set_tooltip_text(mark_text(mark).as_deref());
 }
 

@@ -268,7 +268,10 @@ pub fn interface(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) 
         .into_iter()
         .map(Some)
         .collect(),
-        or_default,
+        |model| match model {
+            Some(NicModel::Virtio) => "VirtIO".into(),
+            other => or_default(other),
+        },
         get(place, |nic| Interface(nic).model()),
         set_to(place, |nic, model: &Option<NicModel>| {
             Interface(nic).set_model(model.clone());
