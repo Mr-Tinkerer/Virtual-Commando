@@ -11,6 +11,9 @@ mod device;
 mod domain;
 mod fields;
 mod host;
+mod network;
+mod snapshot;
+mod storage;
 mod tree;
 mod value;
 
@@ -19,5 +22,8 @@ pub use device::*;
 pub use domain::{BootClass, CpuModel, DeviceRef, DomainDef, Firmware};
 pub use fields::Coverage;
 pub use host::DomainCapabilities;
+pub use network::{AddressFamily, DhcpHost, ForwardMode, NetworkAddress, NetworkDef};
+pub use snapshot::{SnapshotDef, SnapshotDisk, SnapshotLocation};
+pub use storage::{PoolDef, PoolType, VolumeDef, VolumeType};
 pub use tree::{Document, Element, XmlError};
 pub use value::Value;
