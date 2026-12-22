@@ -17,7 +17,7 @@ use virt::sys;
 use virtual_commando_core::{ErrorKind, VcError, VmId};
 use virtual_commando_xml::{
     AppData, Change, Conflict, DeviceRef, DiskSource, DomainDef, Element, Item, VolumeDef, diff,
-    match_devices, merge, pending_changes,
+    match_devices, merge, pending_changes, undo_all,
 };
 
 use crate::domain::{DomainState, definition, has_managed_save, lookup, pending};
@@ -107,6 +107,19 @@ impl DomainEdit {
         self.new_volumes.push(volume);
     }
 
+    /// Changes an image that does not exist yet, and the disks that use it.
+    pub fn replace_volume(&mut self, old_path: &str, new: NewVolume) {
+        let is_old = |source: &DiskSource| matches!(source, DiskSource::File(path) | DiskSource::Block(path) if path == old_path);
+        for mut disk in self.definition.disks_mut() {
+            if disk.source().as_ref().is_some_and(is_old) {
+                disk.set_source(Some(&DiskSource::File(new.path.clone())));
+                disk.set_format(new.definition.format());
+            }
+        }
+        self.new_volumes.retain(|volume| volume.path != old_path);
+        self.new_volumes.push(new);
+    }
+
     /// The images that do not exist yet.
     pub fn new_volumes(&self) -> impl Iterator<Item = &NewVolume> {
         self.new_volumes.iter().filter(|volume| {
@@ -123,10 +136,25 @@ impl DomainEdit {
     /// applied. `old` is a place in `state.running`, and `new` one in
     /// `definition`.
     pub fn waiting(&self, state: &DomainState) -> Vec<Change> {
+        self.waiting_in(&self.definition, state)
+    }
+
+    /// Goes back to what the VM runs with, apart from what can change now.
+    pub fn undo_waiting(&mut self, state: &DomainState) {
+        if let Some(running) = &state.running {
+            let mut definition = self.definition.clone();
+            undo_all(running, &mut definition, |definition| {
+                self.waiting_in(definition, state)
+            });
+            self.definition = definition;
+        }
+    }
+
+    fn waiting_in(&self, definition: &DomainDef, state: &DomainState) -> Vec<Change> {
         let (Some(running), true) = (&state.running, state.persistent) else {
             return Vec::new();
         };
-        let mut changes = pending_changes(running, &self.definition);
+        let mut changes = pending_changes(running, definition);
         let base = match_devices(&self.base, running);
         changes.retain(|change| {
             // It did not work before, and applying does not try it again.
@@ -154,7 +182,7 @@ impl DomainEdit {
                 }),
                 _ => false,
             };
-            waits_already || kept || !can_happen_now(running, &self.definition, change)
+            waits_already || kept || !can_happen_now(running, definition, change)
         });
         changes
     }

@@ -424,6 +424,11 @@ fn an_edit_knows_what_will_wait() {
             .set_cache(Some(CacheMode::None));
     });
     assert_eq!(waiting(&edit), ["cpu", "disk", "tpm"]);
+    let mut undone = edit.clone();
+    undone.undo_waiting(&vm.state());
+    assert_eq!(waiting(&undone), [""; 0]);
+    assert_eq!(undone.definition.rngs().count(), 1);
+    assert_eq!(undone.definition.title(), Some("Now"));
 
     let mut edit = vm.edit(|vm| {
         vm.remove_device(&DeviceRef::new("interface", 0));

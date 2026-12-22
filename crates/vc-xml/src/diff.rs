@@ -36,6 +36,13 @@ pub struct ValueChange {
     pub new: Option<String>,
 }
 
+impl ValueChange {
+    /// Whether this is about `path` or something inside it.
+    pub fn is_under(&self, path: &str) -> bool {
+        is_under(&self.path, path)
+    }
+}
+
 /// Everything that is different about one item. Sizes are always in KiB.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Change {
@@ -359,6 +366,26 @@ pub fn undo(old: &DomainDef, current: &mut DomainDef, change: &Change, paths: Op
             old: None,
             new: None,
         } => {}
+    }
+}
+
+/// Undoes everything that `changes` finds, which is called again after each
+/// step, because the places of the devices can move.
+pub fn undo_all(
+    old: &DomainDef,
+    current: &mut DomainDef,
+    changes: impl Fn(&DomainDef) -> Vec<Change>,
+) {
+    let mut skip = 0;
+    let mut found = changes(current);
+    while let Some(change) = found.get(skip) {
+        undo(old, current, change, None);
+        let left = changes(current);
+        // Such as an address, which libvirt picks.
+        if left.len() >= found.len() {
+            skip += 1;
+        }
+        found = left;
     }
 }
 
@@ -859,12 +886,7 @@ mod tests {
         assert_eq!(disk.cache(), old.disks().next().unwrap().cache());
         assert!(disk.shareable());
 
-        for _ in 0..diff(&old, &new).len() {
-            let changes = diff(&old, &new);
-            if let Some(change) = changes.iter().find(|change| !is_address(&change.values)) {
-                undo(&old, &mut new, change, None);
-            }
-        }
+        undo_all(&old, &mut new, |new| diff(&old, new));
         let mut left = diff(&old, &new);
         left.retain(|change| !is_address(&change.values));
         assert_eq!(describe(&left), [""; 0]);

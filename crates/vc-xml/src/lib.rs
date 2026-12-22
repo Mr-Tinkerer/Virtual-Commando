@@ -22,6 +22,7 @@ pub use app_data::AppData;
 pub use device::*;
 pub use diff::{
     Change, Conflict, Item, ValueChange, diff, match_devices, merge, pending_changes, undo,
+    undo_all,
 };
 pub use domain::{BootClass, CpuModel, DeviceRef, DomainDef, Firmware};
 pub use fields::Coverage;
