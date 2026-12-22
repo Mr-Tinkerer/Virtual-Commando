@@ -9,16 +9,17 @@ A Linux desktop app for managing QEMU/KVM virtual machines through libvirt. It a
 
 ![The details of a virtual machine, in dark mode](data/screenshots/vm-details-dark.png)
 
+![The hardware editor, with a change that waits until the virtual machine shuts down](data/screenshots/hardware-editor.png)
+
 *Screenshots of the current version, showing made-up virtual machines.*
 
 ## Status
 
-**The app shows your virtual machines and turns them on and off, but can't create them, change their hardware or show their screen yet** (milestones M1 to M5 are finished).
+**The app shows your virtual machines, turns them on and off and changes their hardware, but can't create them or show their screen yet** (milestones M1 to M5 and M7 are finished).
 
-- **Works now:** a sidebar with your system and user VMs in folders, search, tabs, a Home page with the state of every VM and how busy the host is, a Details page for each VM, starting, pausing, shutting down, suspending and forcing off VMs, renaming them even while they run, starting them with the host, deleting them together with their disks, sorting them into folders, reconnecting when libvirt restarts, and a first-run check that can fix common setup problems. Changes made with other tools, such as `virsh` or virt-manager, show up within a second.
-- **Not tested yet:** IP addresses from a real guest, and asking for the administrator's password to fix a setup problem.
-- **Done but not in the app yet:** the code that edits VM settings and applies them to stopped and running VMs.
-- **Next:** the hardware editor ([M7](planning/06-P1-roadmap.md#m7--hardware-editor-and-xml-editor)), which is in progress, and the console ([M6](planning/06-P1-roadmap.md#m6--spice-console)).
+- **Works now:** a sidebar with your system and user VMs in folders, search, tabs, a Home page with the state of every VM and how busy the host is, a Details page for each VM, starting, pausing, shutting down, suspending and forcing off VMs, renaming them even while they run, starting them with the host, deleting them together with their disks, sorting them into folders, giving them notes and icons, changing their hardware with forms or as XML while they run or are off (what has to wait for a shutdown is listed and can be undone, and Apply & Reboot restarts the VM for it), reconnecting when libvirt restarts, and a first-run check that can fix common setup problems. Changes made with other tools, such as `virsh` or virt-manager, show up within a second.
+- **Not tested yet:** changing hardware on real KVM and with a guest that reacts to it, passing a real USB device to a VM, IP addresses from a real guest, and asking for the administrator's password to fix a setup problem.
+- **Next:** the console ([M6](planning/06-P1-roadmap.md#m6--spice-console)), then storage pools and virtual networks ([M8](planning/06-P1-roadmap.md#m8--storage-pools-and-virtual-networks)).
 
 ## Building
 

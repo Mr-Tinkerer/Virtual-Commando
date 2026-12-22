@@ -19,9 +19,9 @@ This document turns the **P1 (Phase 1)** rows of doc 02 into an ordered list of 
 | **M2** ✓ | Core contract and libvirt provider (read side) | `vc-core`, `vc-libvirt` | L | Headless tests list VMs and receive events from `test:///` |
 | **M3** ✓ | XML model and apply engine | `vc-xml`, `vc-libvirt` | L | Edits round-trip and apply as hot-plug or pending change, headless |
 | **M4** ✓ | App shell and library | `vc-app` | L | Sidebar, Home, tabs, Details (read-only), first-run checks |
-| **M5** | Lifecycle, power and jobs | `vc-core`, `vc-libvirt`, `vc-app` | M | Start/stop/suspend/delete/rename from the UI, Jobs card |
+| **M5** ✓ | Lifecycle, power and jobs | `vc-core`, `vc-libvirt`, `vc-app` | M | Start/stop/suspend/delete/rename from the UI, Jobs card |
 | **M6** | SPICE console | `vc-console`, `vc-app` | XL | VMs run in a tab, fullscreen, input capture |
-| **M7** | Hardware editor and XML editor | `vc-xml`, `vc-libvirt`, `vc-app` | XL | Every P1 device editable, live vs. pending shown |
+| **M7** ✓ | Hardware editor and XML editor | `vc-xml`, `vc-libvirt`, `vc-app` | XL | Every P1 device editable, live vs. pending shown |
 | **M8** | Storage pools and virtual networks | `vc-xml`, `vc-libvirt`, `vc-app` | L | Networks and Storage tabs |
 | **M9** | Create VM wizard | `libosinfo`, `vc-xml`, `vc-libvirt`, `vc-app` | L | ISO to running VM in under a minute (flow 4.1) |
 | **M10** | Snapshots | `vc-libvirt`, `vc-app` | L | Tree view, revert, branching (flow 4.2) |
@@ -234,6 +234,17 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 **Exit:** an Alpine and a Windows 11 guest are usable in a tab and fullscreen on KDE Plasma and Niri, input capture and release work in both styles, and guest resize follows the window when vdagent runs.
 
 ### M7 · Hardware editor and XML editor
+
+**Done 2026-12-22.** What later milestones need to know:
+
+- **The editor** is in `vc-app/src/providers/libvirt/editor/`. Each kind of device has a form there, and a form only reads and changes the `DomainEdit` that all pages share. A new device needs a form, a line in `add.rs`, and a name in `devices.rs`.
+- **The XML view** is the widget `VcXmlView`, which knows nothing about VMs, so that M8 and M10 can use it. It checks the schema with `xmllint`, which is optional: without it, the view says that the XML was not checked, and libvirt still refuses what it can't read.
+- **Apply & Reboot** is `restart.rs`. It works for any provider, and waits for a pending rename before it starts the VM again.
+- **Name** has a Rename… button that opens M5's dialog, because a rename has its own rules and is not part of Apply.
+- **The operating system list** is a short one of our own (`os::KNOWN`) until M9 brings libosinfo. **Change Icon** is a dialog and not a popover, and has generic icons but no OS logos.
+- **Only what the host offers is listed,** such as disk buses, CPU models and TPM types. Without an answer from libvirt, everything is.
+- **In a narrow window** the Settings / XML switch, Revert and Apply & Reboot move to a bar at the bottom.
+- **Checked on a real QEMU** with software emulation: the hot-plug matrix in `crates/vc-libvirt/tests/qemu.rs`, and Apply & Reboot with a guest that ignores the request. **Not tested yet:** a guest that lets go of a PCI device, USB passthrough of a real device, a guest that shuts down by itself for Apply & Reboot, and anything on real KVM.
 
 **Builds:** the libvirt `ProviderUi` settings editor (doc 03 §3.7, doc 04 §3.6) on M3's accessors and apply engine. Mockups: 06, 06b, 06c (row only; the switch itself lands in M12), 06d.
 
