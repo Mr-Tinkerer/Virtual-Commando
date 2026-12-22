@@ -12,6 +12,7 @@ blueprint_names = [
   'library-page',
   'main-view',
   'meter',
+  'notes-group',
   'preferences',
   'rename-dialog',
   'sidebar-row',

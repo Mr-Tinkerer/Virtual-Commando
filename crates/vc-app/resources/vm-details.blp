@@ -62,6 +62,13 @@ template $VcVmDetails: Adw.Bin {
               Adw.ActionRow os_row {
                 title: _("Operating system");
 
+                Button {
+                  label: _("Change _Icon…");
+                  use-underline: true;
+                  valign: center;
+                  action-name: "vm.change-icon";
+                }
+
                 styles [
                   "property",
                 ]
@@ -88,21 +95,7 @@ template $VcVmDetails: Adw.Bin {
 
             $VcAutostartGroup autostart {}
 
-            Adw.PreferencesGroup notes_group {
-              title: _("Notes");
-
-              Label notes {
-                xalign: 0;
-                wrap: true;
-                wrap-mode: word_char;
-                selectable: true;
-
-                styles [
-                  "card",
-                  "notes",
-                ]
-              }
-            }
+            $VcNotesGroup notes {}
           }
 
           Adw.PreferencesGroup hardware {

@@ -8,6 +8,7 @@ crates/vc-app/resources/job-row.blp
 crates/vc-app/resources/jobs-card.blp
 crates/vc-app/resources/library-page.blp
 crates/vc-app/resources/main-view.blp
+crates/vc-app/resources/notes-group.blp
 crates/vc-app/resources/preferences.blp
 crates/vc-app/resources/rename-dialog.blp
 crates/vc-app/resources/sidebar-row.blp
@@ -20,6 +21,7 @@ crates/vc-app/src/errors.rs
 crates/vc-app/src/first_run.rs
 crates/vc-app/src/folders.rs
 crates/vc-app/src/format.rs
+crates/vc-app/src/icon_dialog.rs
 crates/vc-app/src/labels.rs
 crates/vc-app/src/library/activity.rs
 crates/vc-app/src/library/connection.rs
@@ -55,6 +57,7 @@ crates/vc-app/src/widgets/autostart_group.rs
 crates/vc-app/src/widgets/host_card.rs
 crates/vc-app/src/widgets/job_row.rs
 crates/vc-app/src/widgets/jobs_card.rs
+crates/vc-app/src/widgets/notes_group.rs
 crates/vc-app/src/widgets/xml_view.rs
 crates/vc-core/src/error.rs
 crates/vc-core/src/name.rs

@@ -14,7 +14,7 @@ use virtual_commando_core::Autostart;
 
 use crate::library::{VcVm, watch};
 use crate::providers::{self, HardwareRow};
-use crate::widgets::{VcAddressRow, VcAutostartGroup, VcOsTile, set_status_class};
+use crate::widgets::{VcAddressRow, VcAutostartGroup, VcNotesGroup, VcOsTile, set_status_class};
 
 mod imp {
     use super::*;
@@ -41,9 +41,7 @@ mod imp {
         #[template_child]
         pub provider_row: TemplateChild<adw::ActionRow>,
         #[template_child]
-        pub notes_group: TemplateChild<adw::PreferencesGroup>,
-        #[template_child]
-        pub notes: TemplateChild<gtk::Label>,
+        pub notes: TemplateChild<VcNotesGroup>,
         #[template_child]
         pub hardware: TemplateChild<adw::PreferencesGroup>,
         pub vm: OnceCell<VcVm>,
@@ -59,6 +57,7 @@ mod imp {
         fn class_init(klass: &mut Self::Class) {
             VcAddressRow::ensure_type();
             VcAutostartGroup::ensure_type();
+            VcNotesGroup::ensure_type();
             VcOsTile::ensure_type();
             klass.bind_template();
         }
@@ -95,6 +94,7 @@ impl VcVmDetails {
         }
         imp.address_row.set_vm(vm, self);
         imp.autostart.set_vm(vm);
+        imp.notes.set_vm(vm);
         watch(vm, "changed", self, Self::update);
         if let Some(connection) = vm.connection() {
             watch(&connection, "changed", self, Self::update);
@@ -159,11 +159,6 @@ impl VcVmDetails {
         });
         imp.provider_row.set_subtitle(&connection.provider_name());
 
-        let notes = summary.notes.unwrap_or_default();
-        imp.notes_group.set_visible(!notes.trim().is_empty());
-        imp.notes.set_label(notes.trim());
-
-        let summary = vm.with(Clone::clone);
         let rows = provider.map_or_else(Vec::new, |provider| provider.hardware(&summary));
         self.update_hardware(rows);
     }

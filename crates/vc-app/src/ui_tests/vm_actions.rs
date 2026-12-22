@@ -350,13 +350,35 @@ fn only_what_can_be_deleted_offers_it() {
     };
     let (app, vm) = app_with_vm(VmState::Off, capabilities);
     let menu = || entries(&vm_actions::menu(&vm, &app.view, true));
-    assert_eq!(menu(), ["Start", "Settings", "Move to Folder"]);
+    assert_eq!(
+        menu(),
+        ["Start", "Settings", "Move to Folder", "Change Icon…"]
+    );
     assert!(!app.vm_action("delete").is_enabled());
     app.host.set_capabilities(FakeProvider::full_capabilities());
     app.host.lose_connection();
-    wait_until(|| menu() == ["Start", "Settings", "Rename…", "Move to Folder", "Delete…"]);
+    wait_until(|| {
+        menu()
+            == [
+                "Start",
+                "Settings",
+                "Rename…",
+                "Move to Folder",
+                "Change Icon…",
+                "Delete…",
+            ]
+    });
     app.host.change_vm(&vm.id(), |vm| vm.persistent = false);
-    wait_until(|| menu() == ["Start", "Settings", "Rename…", "Move to Folder"]);
+    wait_until(|| {
+        menu()
+            == [
+                "Start",
+                "Settings",
+                "Rename…",
+                "Move to Folder",
+                "Change Icon…",
+            ]
+    });
 }
 
 #[gtk::test]

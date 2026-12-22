@@ -5,6 +5,7 @@
 //! virtual one of `xvfb-run`, and the blueprint compiler.
 
 mod vm_actions;
+mod vm_details;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

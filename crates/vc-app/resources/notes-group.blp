@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+using Gtk 4.0;
+using Adw 1;
+
+template $VcNotesGroup: Adw.PreferencesGroup {
+  title: _("Notes");
+
+  header-suffix: Stack buttons {
+    hhomogeneous: false;
+
+    StackPage {
+      name: "show";
+
+      child: Button edit {
+        icon-name: "document-edit-symbolic";
+        tooltip-text: _("Edit the notes");
+        halign: end;
+
+        styles [
+          "flat",
+        ]
+      };
+    }
+
+    StackPage {
+      name: "edit";
+
+      child: Box {
+        spacing: 6;
+
+        Button cancel {
+          label: _("_Cancel");
+          use-underline: true;
+        }
+
+        Button save {
+          label: _("_Save");
+          use-underline: true;
+
+          styles [
+            "suggested-action",
+          ]
+        }
+      };
+    }
+  };
+
+  Stack stack {
+    vhomogeneous: false;
+
+    StackPage {
+      name: "show";
+
+      child: Label notes {
+        xalign: 0;
+        wrap: true;
+        wrap-mode: word_char;
+        selectable: true;
+
+        styles [
+          "card",
+          "notes",
+        ]
+      };
+    }
+
+    StackPage {
+      name: "edit";
+
+      child: ScrolledWindow {
+        propagate-natural-height: true;
+        min-content-height: 120;
+        max-content-height: 400;
+        overflow: hidden;
+
+        styles [
+          "card",
+        ]
+
+        child: TextView text {
+          wrap-mode: word_char;
+          accepts-tab: false;
+          top-margin: 12;
+          bottom-margin: 12;
+          left-margin: 12;
+          right-margin: 12;
+
+          accessibility {
+            label: _("Notes");
+          }
+        };
+      };
+    }
+  }
+}

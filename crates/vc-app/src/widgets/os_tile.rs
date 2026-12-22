@@ -7,14 +7,20 @@ use gtk::glib;
 
 use crate::library::VcVm;
 use crate::os;
+use crate::vm_icon::{self, VmIcon};
 
 const COLORS: u32 = 8;
 
 mod imp {
+    use std::cell::RefCell;
+
     use super::*;
 
     #[derive(Default)]
     pub struct VcOsTile {
+        /// What `picture` shows, to not decode it again.
+        pub(super) image_source: RefCell<Option<String>>,
+        pub(super) picture: gtk::Image,
         pub(super) letter: gtk::Label,
         pub(super) image: gtk::Image,
         pub(super) vm: glib::WeakRef<VcVm>,
@@ -34,6 +40,7 @@ mod imp {
             for widget in [
                 self.letter.upcast_ref::<gtk::Widget>(),
                 self.image.upcast_ref(),
+                self.picture.upcast_ref(),
             ] {
                 widget.add_css_class("tile");
                 widget.set_halign(gtk::Align::Center);
@@ -48,7 +55,7 @@ mod imp {
 }
 
 glib::wrapper! {
-    /// The icon of a VM: a tile with its first letter, or a window for
+    /// The icon of a VM: the one that the user picked, or else a tile with its first letter, or a window for
     /// Windows, whose logo must not be used (doc 03, section 2.1).
     pub struct VcOsTile(ObjectSubclass<imp::VcOsTile>)
         @extends adw::Bin, gtk::Widget,
@@ -74,17 +81,40 @@ impl VcOsTile {
         } else {
             self.remove_css_class("busy");
         }
-        let is_windows = vm.with(|vm| vm.os.as_deref().is_some_and(os::is_windows));
-        let color = if is_windows {
-            imp.image.set_icon_name(Some("vc-window-symbolic"));
-            self.set_child(Some(&imp.image));
-            0
-        } else {
-            let first = vm.display_name().chars().next();
-            let letter = first.map(|c| c.to_uppercase().to_string());
-            imp.letter.set_text(&letter.unwrap_or_default());
-            self.set_child(Some(&imp.letter));
-            color_of(vm.id().as_str())
+        let (stored, is_windows) = vm.with(|vm| {
+            let is_windows = vm.os.as_deref().is_some_and(os::is_windows);
+            (vm.icon.clone(), is_windows)
+        });
+        if stored.is_some() && self.child().is_some() && *imp.image_source.borrow() == stored {
+            return;
+        }
+        imp.image_source.take();
+        let icon = stored.as_deref().and_then(vm_icon::parse);
+        let color = match icon {
+            Some(VmIcon::Image(texture)) => {
+                imp.picture.set_paintable(Some(&texture));
+                imp.picture.add_css_class("picture");
+                self.set_child(Some(&imp.picture));
+                imp.image_source.replace(stored);
+                return;
+            }
+            Some(VmIcon::Symbolic(name)) => {
+                imp.image.set_icon_name(Some(name));
+                self.set_child(Some(&imp.image));
+                color_of(vm.id().as_str())
+            }
+            None if is_windows => {
+                imp.image.set_icon_name(Some("vc-window-symbolic"));
+                self.set_child(Some(&imp.image));
+                0
+            }
+            None | Some(VmIcon::Letter) => {
+                let first = vm.display_name().chars().next();
+                let letter = first.map(|c| c.to_uppercase().to_string());
+                imp.letter.set_text(&letter.unwrap_or_default());
+                self.set_child(Some(&imp.letter));
+                color_of(vm.id().as_str())
+            }
         };
         for index in 0..COLORS {
             let class = format!("color-{index}");
