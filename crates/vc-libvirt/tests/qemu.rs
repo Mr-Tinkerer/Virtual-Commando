@@ -425,6 +425,78 @@ fn qemu_accepts_what_the_forms_write() {
     });
 }
 
+/// What the hardware editor uses apart from the settings themselves.
+#[test]
+#[ignore = "needs QEMU"]
+fn the_editor_finds_its_way_around() {
+    let images = Images::new();
+    let vm = TestVm::define();
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    let settings = Settings {
+        vm: &vm,
+        connection: Arc::clone(&connection),
+    };
+    let options = block_on(settings.libvirt().host_options(&id)).unwrap();
+    let host = options.capabilities.expect("libvirt knows this machine");
+    assert!(host.disk_buses().contains(&DiskBus::Virtio));
+    assert!(host.video_models().contains(&VideoModel::Virtio));
+    assert!(host.has_cpu_mode("host-model") && !host.cpu_models().is_empty());
+
+    settings.edit_now(|vm| {
+        vm.set_cpu(&CpuModel::HostModel);
+        vm.set_firmware(Firmware::Uefi { secure_boot: false });
+        vm.add_disk(images.disk("system", DiskDevice::Disk, DiskBus::Virtio));
+    });
+    let sizes = block_on(settings.libvirt().disk_sizes(&id)).unwrap();
+    assert_eq!(
+        (sizes[0].target.as_str(), sizes[0].capacity),
+        ("vda", 16 << 20)
+    );
+
+    // Changing the processor back undoes the change, although libvirt lists
+    // all its features while the VM runs.
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    let state = |model: &Model| {
+        let state = model.vms[&id].data.get::<DomainState>().unwrap();
+        state.clone()
+    };
+    let started = state(&model);
+    assert_eq!(started.running.as_ref().unwrap().cpu(), CpuModel::HostModel);
+    settings.edit(|edit| edit.definition.set_cpu(&CpuModel::Maximum));
+    model.wait_for("the pending change", |model, _| {
+        pending(model, &id) == ["cpu"]
+    });
+    let now = state(&model);
+    let running = now.running.as_ref().unwrap();
+    assert_eq!(running.cpu(), CpuModel::HostModel);
+    let mut edit = block_on(settings.libvirt().edit(&id)).unwrap();
+    assert_eq!(edit.waiting(&now), now.pending);
+    undo(running, &mut edit.definition, &now.pending[0], None);
+    assert_eq!(edit.waiting(&now), []);
+    assert_eq!(edit.definition.cpu(), CpuModel::HostModel);
+    block_on(settings.libvirt().apply_changes(&id, edit)).unwrap();
+    model.wait_for("nothing pending", |model, _| pending(model, &id).is_empty());
+
+    // New UEFI settings are a new file that libvirt makes.
+    block_on(connection.power(&id, PowerAction::ForceOff)).unwrap();
+    model.wait_for_state(&id, VmState::Off);
+    let nvram = || {
+        let edit = block_on(settings.libvirt().edit(&id)).unwrap();
+        std::path::PathBuf::from(edit.definition.nvram().expect("a file"))
+    };
+    let old = nvram();
+    settings.edit_now(|vm| assert!(vm.reset_nvram()));
+    let new = nvram();
+    assert_ne!(old, new);
+    assert!(old.exists() && !new.exists());
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    assert!(new.exists());
+    std::fs::remove_file(old).unwrap();
+}
+
 /// Restart the libvirt service while this waits.
 #[test]
 #[ignore = "needs someone to restart libvirt"]

@@ -15,14 +15,16 @@ mod event_loop;
 mod events;
 mod host;
 mod open;
+mod options;
 mod provider;
 pub mod setup;
 mod stats;
 mod sync;
 mod workers;
 
-pub use apply::{ApplyReport, DomainEdit, Outcome};
+pub use apply::{ApplyReport, DomainEdit, NewVolume, Outcome, can_hot_plug};
 pub use connection::LibvirtConnection;
 pub use domain::DomainState;
 pub use error::{FIX_JOIN_GROUP, FIX_START_SERVICE};
+pub use options::{DiskSize, HostOptions, NetworkOption, PoolOption};
 pub use provider::{LibvirtProvider, PROVIDER_ID};

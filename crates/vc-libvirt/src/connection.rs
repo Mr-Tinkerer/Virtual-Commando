@@ -14,11 +14,12 @@ use virtual_commando_core::{
     AuthBroker, BoxFuture, Capabilities, Connection, ConsoleKind, ConsoleSource, ErrorKind,
     HostInfo, ModelUpdate, PowerAction, ProviderId, Uri, VcError, VmId,
 };
-use virtual_commando_xml::DomainDef;
+use virtual_commando_xml::{DomainDef, VolumeDef};
 
 use crate::apply::{self, ApplyReport, DomainEdit};
 use crate::domain::{lookup, power};
 use crate::error::from_virt;
+use crate::options::{self, DiskSize, HostOptions};
 use crate::provider::PROVIDER_ID;
 use crate::sync::{Message, Shared, Sync};
 use crate::workers::WorkerPool;
@@ -95,6 +96,23 @@ impl LibvirtConnection {
             let _ = sync.send(Message::Refresh(id));
             Ok(report)
         })
+    }
+
+    /// What there is to choose from for the settings of a VM.
+    pub fn host_options(&self, vm: &VmId) -> BoxFuture<'static, Result<HostOptions, VcError>> {
+        let id = vm.clone();
+        self.call(move |connect| options::read(connect, &id))
+    }
+
+    /// The disk images and other files in a storage pool.
+    pub fn volumes(&self, pool: &str) -> BoxFuture<'static, Result<Vec<VolumeDef>, VcError>> {
+        let pool = pool.to_owned();
+        self.call(move |connect| options::volumes(connect, &pool))
+    }
+
+    pub fn disk_sizes(&self, vm: &VmId) -> BoxFuture<'static, Result<Vec<DiskSize>, VcError>> {
+        let id = vm.clone();
+        self.call(move |connect| options::disk_sizes(connect, &id))
     }
 
     /// Runs `call` on a worker.

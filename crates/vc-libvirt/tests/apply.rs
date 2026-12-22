@@ -12,7 +12,7 @@ use virt::sys;
 use virtual_commando_core::test_support::{block_on, conformance::Model};
 use virtual_commando_core::{AuthBroker, Connection, ErrorKind, Provider, Uri, VcError, VmId};
 use virtual_commando_libvirt::{
-    ApplyReport, DomainEdit, DomainState, LibvirtConnection, LibvirtProvider, Outcome,
+    ApplyReport, DomainEdit, DomainState, LibvirtConnection, LibvirtProvider, NewVolume, Outcome,
 };
 use virtual_commando_xml::*;
 
@@ -60,6 +60,16 @@ impl Vm {
 
     fn apply(&self, edit: DomainEdit) -> Result<ApplyReport, VcError> {
         block_on(self.libvirt().apply_changes(&self.id, edit))
+    }
+
+    /// What a new connection sees.
+    fn state(&self) -> DomainState {
+        let uri = Uri::parse("test:///default").unwrap();
+        let connection = block_on(LibvirtProvider.connect(&uri, AuthBroker::unattended())).unwrap();
+        let mut model = Model::new(&connection);
+        model.sync();
+        let state = model.vms[&self.id].data.get::<DomainState>().unwrap();
+        state.clone()
     }
 
     fn stored(&self) -> DomainDef {
@@ -323,4 +333,105 @@ fn a_temporary_vm_has_no_next_start() {
     let live = DomainDef::parse(domain.xml_desc(0).unwrap()).unwrap();
     assert_eq!(live.title(), Some("Now"));
     domain.destroy().unwrap();
+}
+
+fn new_disk(edit: &mut DomainEdit, name: &str) -> String {
+    let path = format!("/default-pool/{name}");
+    let mut disk = Disk::new(DiskDevice::Disk, DiskBus::Virtio, DiskFormat::Qcow2);
+    disk.set_source(Some(&DiskSource::File(path.clone())));
+    edit.definition.add_disk(disk);
+    edit.create_volume(NewVolume {
+        pool: "default-pool".into(),
+        path: path.clone(),
+        definition: VolumeDef::new(name, 1 << 30, &DiskFormat::Qcow2),
+    });
+    path
+}
+
+#[test]
+fn new_disks_get_an_image() {
+    let vm = Vm::define("new-disk");
+    let volumes = || -> Vec<String> {
+        let volumes = block_on(vm.libvirt().volumes("default-pool")).unwrap();
+        let names = volumes
+            .iter()
+            .map(|volume| volume.name().unwrap().to_owned());
+        names.filter(|name| name.starts_with("new-disk")).collect()
+    };
+    let mut edit = vm.edit(|_| {});
+    new_disk(&mut edit, "new-disk-1");
+    new_disk(&mut edit, "new-disk-unused");
+    edit.definition.remove_device(&DeviceRef::new("disk", 2));
+    assert_eq!(edit.new_volumes().count(), 1);
+    vm.apply(edit).unwrap();
+    assert_eq!(volumes(), ["new-disk-1"]);
+
+    // The name is taken, so nothing happens, and the old one stays.
+    let mut edit = vm.edit(|_| {});
+    new_disk(&mut edit, "new-disk-2");
+    new_disk(&mut edit, "new-disk-1");
+    let before = vm.stored();
+    vm.apply(edit).unwrap_err();
+    assert_eq!(volumes(), ["new-disk-1"]);
+
+    // The same when libvirt refuses the settings.
+    let mut edit = vm.edit(|vm| vm.element_mut().set("vcpu", Some("many")));
+    new_disk(&mut edit, "new-disk-3");
+    vm.apply(edit).unwrap_err();
+    assert_eq!(volumes(), ["new-disk-1"]);
+    assert_eq!(vm.stored(), before);
+}
+
+#[test]
+fn the_host_tells_what_there_is() {
+    let vm = Vm::define("options");
+    let options = block_on(vm.libvirt().host_options(&vm.id)).unwrap();
+    let network = options
+        .networks
+        .iter()
+        .find(|network| network.name == "default");
+    assert!(network.is_some_and(|network| network.active));
+    let pool = &options.pools[0];
+    assert_eq!(
+        (pool.name.as_str(), pool.path.as_str()),
+        ("default-pool", "/default-pool")
+    );
+    assert!(pool.has_files());
+    assert!(options.memory.is_some_and(|bytes| bytes > 1 << 30));
+}
+
+#[test]
+fn an_edit_knows_what_will_wait() {
+    let vm = Vm::define("waiting");
+    vm.domain.create().unwrap();
+    let waiting = |edit: &DomainEdit| -> Vec<String> {
+        let changes = edit.waiting(&vm.state());
+        let name = |change: &Change| match &change.item {
+            Item::Setting(name) => name.clone(),
+            _ => change.device_tag().unwrap_or_default().to_owned(),
+        };
+        changes.iter().map(name).collect()
+    };
+    let edit = vm.edit(|vm| {
+        vm.set_title(Some("Now"));
+        vm.set_cpu(&CpuModel::HostPassthrough);
+        vm.add_device(Rng::new(&RngBackend::Builtin).0);
+        vm.add_device(Tpm::new(TpmModel::Crb, &TpmBackend::Emulator(None)).0);
+        vm.interfaces_mut().next().unwrap().set_link_up(false);
+        vm.disks_mut()
+            .next()
+            .unwrap()
+            .set_cache(Some(CacheMode::None));
+    });
+    assert_eq!(waiting(&edit), ["cpu", "disk", "tpm"]);
+
+    let mut edit = vm.edit(|vm| {
+        vm.remove_device(&DeviceRef::new("interface", 0));
+    });
+    assert_eq!(waiting(&edit), [""; 0]);
+    edit.keep_until_shutdown(DeviceRef::new("interface", 0));
+    assert_eq!(waiting(&edit), ["interface"]);
+
+    vm.domain.destroy().unwrap();
+    assert_eq!(waiting(&edit), [""; 0]);
 }

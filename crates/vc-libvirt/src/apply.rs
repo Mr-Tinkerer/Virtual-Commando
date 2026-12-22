@@ -12,14 +12,15 @@ use gettextrs::gettext;
 use virt::connect::Connect;
 use virt::domain::Domain;
 use virt::error::{Error, ErrorNumber};
+use virt::storage_vol::StorageVol;
 use virt::sys;
 use virtual_commando_core::{ErrorKind, VcError, VmId};
 use virtual_commando_xml::{
-    AppData, Change, Conflict, DeviceRef, DiskSource, DomainDef, Element, Item, diff,
-    match_devices, merge,
+    AppData, Change, Conflict, DeviceRef, DiskSource, DomainDef, Element, Item, VolumeDef, diff,
+    match_devices, merge, pending_changes,
 };
 
-use crate::domain::{definition, has_managed_save, lookup, pending};
+use crate::domain::{DomainState, definition, has_managed_save, lookup, pending};
 use crate::error::{detail, from_virt};
 
 const LIVE: u32 = sys::VIR_DOMAIN_AFFECT_LIVE;
@@ -37,6 +38,16 @@ pub struct DomainEdit {
     pub validate: bool,
     keep: Vec<DeviceRef>,
     disk_sizes: Vec<(String, u64)>,
+    new_volumes: Vec<NewVolume>,
+}
+
+/// A disk image that `apply_changes` creates.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewVolume {
+    pub pool: String,
+    /// Where it will be, which is what the disk has as its source.
+    pub path: String,
+    pub definition: VolumeDef,
 }
 
 impl DomainEdit {
@@ -47,6 +58,7 @@ impl DomainEdit {
             validate: true,
             keep: Vec::new(),
             disk_sizes: Vec::new(),
+            new_volumes: Vec::new(),
         }
     }
 
@@ -66,10 +78,108 @@ impl DomainEdit {
         self.keep.push(device);
     }
 
+    /// Whether anything is different, including disk sizes.
+    pub fn is_changed(&self) -> bool {
+        !self.disk_sizes.is_empty() || !self.changes().is_empty()
+    }
+
     /// Makes a disk larger. `target` is its name in the VM, such as `vda`.
     pub fn grow_disk(&mut self, target: &str, bytes: u64) {
-        self.disk_sizes.retain(|(other, _)| other != target);
+        self.keep_disk_size(target);
         self.disk_sizes.push((target.into(), bytes));
+    }
+
+    /// Takes `grow_disk` back.
+    pub fn keep_disk_size(&mut self, target: &str) {
+        self.disk_sizes.retain(|(other, _)| other != target);
+    }
+
+    /// What `grow_disk` set.
+    pub fn new_disk_size(&self, target: &str) -> Option<u64> {
+        let mut sizes = self.disk_sizes.iter();
+        sizes
+            .find(|(other, _)| other == target)
+            .map(|(_, size)| *size)
+    }
+
+    /// Creates an image for a new disk, if a disk still uses it by then.
+    pub fn create_volume(&mut self, volume: NewVolume) {
+        self.new_volumes.push(volume);
+    }
+
+    /// The images that do not exist yet.
+    pub fn new_volumes(&self) -> impl Iterator<Item = &NewVolume> {
+        self.new_volumes.iter().filter(|volume| {
+            self.definition.disks().any(|disk| {
+                matches!(
+                    disk.source(),
+                    Some(DiskSource::File(path) | DiskSource::Block(path)) if path == volume.path
+                )
+            })
+        })
+    }
+
+    /// What the running VM only gets after it shuts down, once this edit is
+    /// applied. `old` is a place in `state.running`, and `new` one in
+    /// `definition`.
+    pub fn waiting(&self, state: &DomainState) -> Vec<Change> {
+        let (Some(running), true) = (&state.running, state.persistent) else {
+            return Vec::new();
+        };
+        let mut changes = pending_changes(running, &self.definition);
+        let base = match_devices(&self.base, running);
+        changes.retain(|change| {
+            // It did not work before, and applying does not try it again.
+            let waits_already = state.pending.iter().any(|pending| {
+                let old = |item: &Item| match item {
+                    Item::Device { old, .. } => old.clone(),
+                    _ => None,
+                };
+                let same_item = match &change.item {
+                    Item::Device { .. } => {
+                        change.device_tag() == pending.device_tag()
+                            && old(&change.item) == old(&pending.item)
+                    }
+                    item => *item == pending.item,
+                };
+                same_item && change.values == pending.values
+            });
+            let kept = match &change.item {
+                Item::Device {
+                    old: Some(old),
+                    new: None,
+                } => base.iter().any(|(base, live)| {
+                    live.as_ref() == Some(old)
+                        && base.as_ref().is_some_and(|base| self.keep.contains(base))
+                }),
+                _ => false,
+            };
+            waits_already || kept || !can_happen_now(running, &self.definition, change)
+        });
+        changes
+    }
+}
+
+/// Whether a running VM can get `change`, which is one from `running` to
+/// `wanted`, without a restart. The guest can still refuse it.
+fn can_happen_now(running: &DomainDef, wanted: &DomainDef, change: &Change) -> bool {
+    match &change.item {
+        item if is_metadata(item) => true,
+        Item::Metadata(_) => false,
+        Item::Setting(name) => {
+            name == "vcpu"
+                && change.only_touches(&["@current"])
+                && running.max_vcpus() == wanted.max_vcpus()
+        }
+        Item::Device { old, new } => {
+            let old = old.as_ref().and_then(|old| running.device(old));
+            let new = new.as_ref().and_then(|new| wanted.device(new));
+            match (old, new) {
+                (Some(old), Some(_)) => can_update(old, change),
+                (Some(device), None) | (None, Some(device)) => can_hot_plug(device),
+                (None, None) => true,
+            }
+        }
     }
 }
 
@@ -129,6 +239,7 @@ pub fn apply(connect: &Connect, id: &VmId, edit: &DomainEdit) -> Result<ApplyRep
     let outcomes = if changes.is_empty() {
         Vec::new()
     } else if !persistent {
+        create_volumes(connect, edit)?;
         let live = Live {
             domain: &domain,
             before: &current,
@@ -145,7 +256,12 @@ pub fn apply(connect: &Connect, id: &VmId, edit: &DomainEdit) -> Result<ApplyRep
         };
         live.apply(&changes).into_iter().map(failed).collect()
     } else {
-        store(connect, &domain, &current, &wanted, &changes, edit.validate)?;
+        let volumes = create_volumes(connect, edit)?;
+        let stored = store(connect, &domain, &current, &wanted, &changes, edit.validate);
+        if let Err(error) = stored {
+            delete_volumes(&volumes);
+            return Err(error);
+        }
         if active {
             after_storing(&domain, edit, &current, &wanted, &changes)
         } else if has_managed_save(&domain).unwrap_or(false) {
@@ -168,6 +284,50 @@ pub fn apply(connect: &Connect, id: &VmId, edit: &DomainEdit) -> Result<ApplyRep
         changes: changes.into_iter().zip(outcomes).collect(),
         disks,
     })
+}
+
+/// All or none of them.
+fn create_volumes(connect: &Connect, edit: &DomainEdit) -> Result<Vec<StorageVol>, VcError> {
+    let mut created = Vec::new();
+    for volume in edit.new_volumes() {
+        match create_volume(connect, volume) {
+            Ok(volume) => created.push(volume),
+            Err(error) => {
+                delete_volumes(&created);
+                return Err(error);
+            }
+        }
+    }
+    Ok(created)
+}
+
+/// Fails when a volume with this name exists.
+fn create_volume(connect: &Connect, volume: &NewVolume) -> Result<StorageVol, VcError> {
+    let virt = |error: Error| from_virt(&error);
+    let pool = connect
+        .lookup_storage_pool_by_name(&volume.pool)
+        .map_err(virt)?;
+    let created = StorageVol::create_xml(&pool, &volume.definition.xml(), 0).map_err(virt)?;
+    let path = created.path().map_err(virt);
+    match path {
+        Ok(path) if path == volume.path => Ok(created),
+        other => {
+            delete_volumes(&[created]);
+            Err(other.map_or_else(
+                |error| error,
+                |path| VcError::internal(format!("the new disk is at {path}")),
+            ))
+        }
+    }
+}
+
+/// Only for volumes that this call created, so that nothing is in them.
+fn delete_volumes(volumes: &[StorageVol]) {
+    for volume in volumes {
+        if let Err(error) = volume.delete(0) {
+            tracing::warn!("Could not delete an unused disk image: {error}");
+        }
+    }
 }
 
 fn conflict(Conflict(changes): Conflict) -> VcError {
@@ -516,7 +676,7 @@ impl Live<'_> {
 
 /// Whether libvirt's QEMU driver can add and remove this kind of device while
 /// the VM runs. Trying the others would only give confusing errors.
-fn can_hot_plug(device: &Element) -> bool {
+pub fn can_hot_plug(device: &Element) -> bool {
     match device.name() {
         "disk" => {
             !matches!(device.get("@device"), Some("cdrom" | "floppy"))
