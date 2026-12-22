@@ -340,15 +340,37 @@ pub fn power_menu() -> gio::Menu {
 }
 
 /// Everything for a VM in the state that it is in now (doc 03, section 4.6).
-/// `is_open` leaves out what opens its tab.
+/// `is_open` is for the menu of its own tab, which has power buttons already.
 pub fn menu(vm: &VcVm, view: &VcMainView, is_open: bool) -> gio::Menu {
     let menu = gio::Menu::new();
     if !is_open {
         let open = gio::Menu::new();
         open.append(Some(&gettext("_Open in New Tab")), Some("vm.open"));
         menu.append_section(None, &open);
+        menu.append_section(None, &power_that_fits(vm));
     }
 
+    let edit = gio::Menu::new();
+    if view.has_window_action("vm-settings") {
+        edit.append(Some(&gettext("Se_ttings")), Some("vm.settings"));
+    }
+    if has(vm, |capabilities| capabilities.rename) {
+        edit.append(Some(&gettext("Re_name…")), Some("vm.rename"));
+    }
+    edit.append_submenu(Some(&gettext("Move to _Folder")), &folders::menu(vm));
+    edit.append(Some(&gettext("Change _Icon…")), Some("vm.change-icon"));
+    menu.append_section(None, &edit);
+
+    if can_be_deleted(vm) {
+        let delete = gio::Menu::new();
+        delete.append(Some(&gettext("De_lete…")), Some("vm.delete"));
+        menu.append_section(None, &delete);
+    }
+    menu
+}
+
+/// Only the power actions for its state.
+fn power_that_fits(vm: &VcVm) -> gio::Menu {
     let power = gio::Menu::new();
     let primary = primary(vm);
     if run_action(vm).is_some() || fits(PowerAction::Pause, vm) {
@@ -374,25 +396,7 @@ pub fn menu(vm: &VcVm, view: &VcMainView, is_open: bool) -> gio::Menu {
             power.append(Some(&label), Some(name));
         }
     }
-    menu.append_section(None, &power);
-
-    let edit = gio::Menu::new();
-    if view.has_window_action("vm-settings") {
-        edit.append(Some(&gettext("Se_ttings")), Some("vm.settings"));
-    }
-    if has(vm, |capabilities| capabilities.rename) {
-        edit.append(Some(&gettext("Re_name…")), Some("vm.rename"));
-    }
-    edit.append_submenu(Some(&gettext("Move to _Folder")), &folders::menu(vm));
-    edit.append(Some(&gettext("Change _Icon…")), Some("vm.change-icon"));
-    menu.append_section(None, &edit);
-
-    if can_be_deleted(vm) {
-        let delete = gio::Menu::new();
-        delete.append(Some(&gettext("De_lete…")), Some("vm.delete"));
-        menu.append_section(None, &delete);
-    }
-    menu
+    power
 }
 
 /// Shows the menu of a VM on right-click, on a long press and with the

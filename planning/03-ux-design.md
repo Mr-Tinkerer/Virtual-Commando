@@ -82,7 +82,7 @@ The app is called **Virtual Commando** (decided). The crate is `virtual-commando
 - **Tree guide lines:** dotted lines connect each item to its parent (connection → folder → VM), with an elbow into each child and the line ending at the last child, so it's easy to see what belongs where in deep or long trees.
 - **Folders** are user-made groups stored in the VM's `<metadata>` (doc 02, §2). Drag a VM onto a folder to move it. Right-click a folder for New Folder, Rename, Start All, Shut Down All.
 - **Single click** selects and shows the VM in the current tab if it isn't open elsewhere. **Double click** or **Enter** opens it in its own tab. (Decided: Workstation behaviour.) "The current tab" is one tab for looking around, which the next single click reuses. It never replaces Home or a tab that you opened with a double click.
-- **Right-click** on a VM gives the same menu as the header's "⋮" menu (section 4.6).
+- **Right-click** on a VM gives the same menu as the header's "⋮" menu (section 4.6), plus Open in New Tab and the power actions, which a VM's own tab has as buttons.
 
 ### 2.2 Tabs
 
@@ -293,6 +293,8 @@ Drag an `.ova` onto the window → Import wizard → check the hardware mapping 
 "⋮" → **Delete…** → `AdwAlertDialog` listing every file that will be removed, each with a checkbox (disks ticked unless shared with other VMs or used as a backing file, NVRAM and TPM state ticked) and total size → **Delete** (destructive). Running VMs must be forced off first, and the dialog says so.
 
 ### 4.6 VM context menu (right-click / "⋮")
+The "⋮" menu leaves out Open in New Tab and the power actions, because the header has them already.
+
 Open in New Tab · Open in New Window (P2) · Start / Shut Down / … · Take Snapshot · Settings · Change Icon… · Clone… · Export… · Move to Folder · Rename · Copy XML (P3) · Delete…
 
 ---

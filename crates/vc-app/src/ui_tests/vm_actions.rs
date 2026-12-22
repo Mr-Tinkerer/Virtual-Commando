@@ -167,10 +167,11 @@ fn the_menu_shows_what_fits_the_state() {
     let (app, vm) = app_with_vm(VmState::Off, FakeProvider::full_capabilities());
     let menu = |is_open| entries(&vm_actions::menu(&vm, &app.view, is_open));
     assert_eq!(menu(false)[..2], ["Open in New Tab", "Start"]);
-    assert_eq!(menu(true)[0], "Start");
+    // Its tab has the power buttons next to the menu.
+    assert_eq!(menu(true)[0], "Settings");
     app.host.change_vm(&vm.id(), |vm| vm.has_saved_state = true);
     wait_until(|| vm.status() == Status::Suspended);
-    assert_eq!(menu(true)[..2], ["Restore", "Discard Saved State"]);
+    assert_eq!(menu(false)[1..3], ["Restore", "Discard Saved State"]);
 }
 
 fn details(app: &App) -> crate::vm_details::VcVmDetails {
@@ -353,17 +354,13 @@ fn only_what_can_be_deleted_offers_it() {
     };
     let (app, vm) = app_with_vm(VmState::Off, capabilities);
     let menu = || entries(&vm_actions::menu(&vm, &app.view, true));
-    assert_eq!(
-        menu(),
-        ["Start", "Settings", "Move to Folder", "Change Icon…"]
-    );
+    assert_eq!(menu(), ["Settings", "Move to Folder", "Change Icon…"]);
     assert!(!app.vm_action("delete").is_enabled());
     app.host.set_capabilities(FakeProvider::full_capabilities());
     app.host.lose_connection();
     wait_until(|| {
         menu()
             == [
-                "Start",
                 "Settings",
                 "Rename…",
                 "Move to Folder",
@@ -372,16 +369,7 @@ fn only_what_can_be_deleted_offers_it() {
             ]
     });
     app.host.change_vm(&vm.id(), |vm| vm.persistent = false);
-    wait_until(|| {
-        menu()
-            == [
-                "Start",
-                "Settings",
-                "Rename…",
-                "Move to Folder",
-                "Change Icon…",
-            ]
-    });
+    wait_until(|| menu() == ["Settings", "Rename…", "Move to Folder", "Change Icon…"]);
 }
 
 #[gtk::test]
