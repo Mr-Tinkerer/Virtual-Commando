@@ -20,10 +20,12 @@ mod value;
 
 pub use app_data::AppData;
 pub use device::*;
-pub use diff::{Change, Conflict, Item, ValueChange, diff, match_devices, merge, pending_changes};
+pub use diff::{
+    Change, Conflict, Item, ValueChange, diff, match_devices, merge, pending_changes, undo,
+};
 pub use domain::{BootClass, CpuModel, DeviceRef, DomainDef, Firmware};
 pub use fields::Coverage;
-pub use host::DomainCapabilities;
+pub use host::{DomainCapabilities, HostUsbDevice};
 pub use network::{AddressFamily, DhcpHost, ForwardMode, NetworkAddress, NetworkDef};
 pub use snapshot::{SnapshotDef, SnapshotDisk, SnapshotLocation};
 pub use storage::{PoolDef, PoolType, VolumeDef, VolumeType};
