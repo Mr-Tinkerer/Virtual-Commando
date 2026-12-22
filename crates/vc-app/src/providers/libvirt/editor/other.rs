@@ -1,0 +1,729 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+//! The pages of all devices but disks and network cards.
+
+use std::rc::Rc;
+
+use adw::prelude::*;
+use gettextrs::gettext;
+use gtk::glib;
+use virtual_commando_xml::{
+    AccessMode, Channel, DeviceRef, Filesystem, FilesystemDriver, Graphics, GraphicsType,
+    HostDevice, HostUsbDevice, Rng, RngBackend, Tpm, TpmBackend, TpmModel, TpmVersion, UsbDevice,
+    Video, VideoModel,
+};
+
+use super::super::devices;
+use super::VcHardwareEditor;
+use super::form::{self, Form, Key, get, or_default, set, set_to};
+
+pub fn device(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
+    form.group("", "");
+    match place.tag.as_str() {
+        "graphics" => graphics(form, place),
+        "video" => video(form, editor, place),
+        "tpm" => tpm(form, editor, place),
+        "rng" => rng(form, editor, place),
+        "channel" => channel(form, place),
+        "filesystem" => filesystem(form, editor, place),
+        "hostdev" if is_usb(editor, place) => usb(form, editor, place),
+        _ => generic(form, editor, place),
+    }
+}
+
+fn is_usb(editor: &VcHardwareEditor, place: &DeviceRef) -> bool {
+    editor
+        .read(|edit| {
+            let device = edit.definition.device(place).map(HostDevice);
+            device.is_some_and(|device| device.usb().is_some())
+        })
+        .unwrap_or(false)
+}
+
+fn graphics(form: &Rc<Form>, place: &DeviceRef) {
+    let key = |paths| Key::Device(place.clone(), paths);
+    form.choice(
+        &gettext("Console type"),
+        &gettext("How the console gets the picture"),
+        key(&["@type"]),
+        vec![Some(GraphicsType::Spice)],
+        |kind| {
+            kind.as_ref()
+                .map_or_else(|| gettext("Default"), devices::graphics_name)
+        },
+        get(place, |graphics| Graphics(graphics).kind()),
+        {
+            let place = place.clone();
+            move |edit, kind| {
+                // The others have different options.
+                if *kind == Some(GraphicsType::Spice) {
+                    edit.definition.replace_device(&place, Graphics::spice().0);
+                }
+            }
+        },
+    );
+    let place = place.clone();
+    form.info(
+        &gettext("Reachable from"),
+        key(&["listen"]),
+        move |editor| {
+            let address = editor.read(|edit| {
+                let graphics = Graphics(edit.definition.device(&place)?);
+                let is_private = graphics.listen_type() == Some("none")
+                    || graphics.kind() == Some(GraphicsType::DBus);
+                (!is_private).then(|| {
+                    let address = graphics.listen_address();
+                    address.unwrap_or("127.0.0.1").to_owned()
+                })
+            });
+            address
+                .flatten()
+                .unwrap_or_else(|| gettext("Only this app, through libvirt"))
+        },
+    );
+}
+
+fn video(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
+    let key = |paths| Key::Device(place.clone(), paths);
+    let options = editor.options();
+    let host = options
+        .capabilities
+        .as_ref()
+        .map(|host| host.video_models());
+    let models = [
+        VideoModel::Virtio,
+        VideoModel::Qxl,
+        VideoModel::Vga,
+        VideoModel::Bochs,
+        VideoModel::Ramfb,
+        VideoModel::Cirrus,
+        VideoModel::None,
+    ];
+    form.choice(
+        &gettext("Model"),
+        &gettext("VirtIO fits most guests. Old ones may need VGA."),
+        key(&["model@type"]),
+        models
+            .into_iter()
+            .filter(|model| form::offers(host.as_ref(), model))
+            .map(Some)
+            .collect(),
+        |model| {
+            model
+                .as_ref()
+                .map_or_else(|| gettext("Default"), devices::video_name)
+        },
+        get(place, |video| Video(video).model()),
+        set_to(place, |video, model: &Option<VideoModel>| {
+            if let Some(model) = model {
+                Video(video).set_model(model);
+            }
+        }),
+    );
+    let heads = form.number(
+        &gettext("Screens"),
+        "",
+        key(&["model@heads"]),
+        (1, 16, 1),
+        get(place, |video| Video(video).heads().unwrap_or(1).into()),
+        set(place, |video, heads: u64| {
+            Video(video).set_heads(Some(heads as u32));
+        }),
+    );
+    let model = get(place, |video| Video(video).model());
+    form.show_if(&heads, move |edit| {
+        matches!(model(edit), Some(VideoModel::Virtio | VideoModel::Qxl))
+    });
+    let memory = form.number(
+        &gettext("Video memory (MiB)"),
+        "",
+        key(&["model@vram"]),
+        (1, 1024, 1),
+        get(place, |video| {
+            Video(video).vram().map_or(16, |vram| vram / 1024)
+        }),
+        set(place, |video, size: u64| {
+            Video(video).set_vram(Some(size * 1024));
+        }),
+    );
+    let model = get(place, |video| Video(video).model());
+    form.show_if(&memory, move |edit| {
+        matches!(
+            model(edit),
+            Some(VideoModel::Vga | VideoModel::Qxl | VideoModel::Bochs | VideoModel::Cirrus)
+        )
+    });
+}
+
+/// What is behind a TPM, without its details.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TpmKind {
+    Emulated,
+    Passthrough,
+    External,
+    Other,
+}
+
+impl TpmKind {
+    fn of(backend: &TpmBackend) -> Self {
+        match backend {
+            TpmBackend::Emulator(_) => Self::Emulated,
+            TpmBackend::Passthrough(_) => Self::Passthrough,
+            TpmBackend::External(_) => Self::External,
+            TpmBackend::Other(_) => Self::Other,
+        }
+    }
+
+    fn name(self) -> String {
+        match self {
+            Self::Emulated => gettext("Emulated"),
+            Self::Passthrough => gettext("The host's TPM"),
+            Self::External => gettext("Another program"),
+            Self::Other => gettext("Set by hand"),
+        }
+    }
+}
+
+fn tpm(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
+    let key = |paths| Key::Device(place.clone(), paths);
+    let options = editor.options();
+    let host = options.capabilities.as_ref();
+    let has = |name| {
+        host.is_none_or(|host| {
+            let backends = host.tpm_backends();
+            backends.is_empty() || backends.contains(&name)
+        })
+    };
+    let kinds = [
+        ("emulator", TpmKind::Emulated),
+        ("passthrough", TpmKind::Passthrough),
+        ("external", TpmKind::External),
+    ];
+    let kind = |place| get(place, |tpm| Some(TpmKind::of(&Tpm(tpm).backend())));
+    form.choice(
+        &gettext("Type"),
+        "",
+        key(&["backend@type"]),
+        kinds
+            .into_iter()
+            .filter(|(name, _)| has(name))
+            .map(|(_, kind)| Some(kind))
+            .collect(),
+        |kind| kind.map_or_else(String::new, TpmKind::name),
+        kind(place),
+        set_to(place, |tpm, kind: &Option<TpmKind>| {
+            let mut tpm = Tpm(tpm);
+            if *kind == Some(TpmKind::of(&tpm.backend())) {
+                return;
+            }
+            let backend = match kind {
+                Some(TpmKind::Emulated) => TpmBackend::Emulator(Some(TpmVersion::V2)),
+                Some(TpmKind::Passthrough) => TpmBackend::Passthrough("/dev/tpm0".into()),
+                Some(TpmKind::External) => TpmBackend::External("/run/swtpm.sock".into()),
+                _ => return,
+            };
+            tpm.set_backend(&backend);
+        }),
+    );
+    let mut versions = host.map(|host| host.tpm_versions()).unwrap_or_default();
+    if versions.is_empty() {
+        versions = TpmVersion::KNOWN.to_vec();
+    }
+    let version = form.choice(
+        &gettext("Version"),
+        &gettext("Windows 11 needs 2.0"),
+        key(&["backend@version"]),
+        versions.into_iter().map(Some).collect(),
+        or_default,
+        get(place, |tpm| match Tpm(tpm).backend() {
+            TpmBackend::Emulator(version) => version,
+            _ => None,
+        }),
+        set_to(place, |tpm, version: &Option<TpmVersion>| {
+            let mut tpm = Tpm(tpm);
+            if TpmKind::of(&tpm.backend()) != TpmKind::Emulated {
+                return;
+            }
+            tpm.set_backend(&TpmBackend::Emulator(version.clone()));
+            // CRB came with 2.0.
+            if *version == Some(TpmVersion::V1) && tpm.model() == Some(TpmModel::Crb) {
+                tpm.set_model(Some(TpmModel::Tis));
+            }
+        }),
+    );
+    let is = |wanted| {
+        let kind = kind(place);
+        move |edit: &_| kind(edit) == Some(wanted)
+    };
+    form.show_if(&version, is(TpmKind::Emulated));
+    let device = form.text(
+        &gettext("Device"),
+        key(&["backend/device"]),
+        form::absolute_path,
+        get(place, |tpm| match Tpm(tpm).backend() {
+            TpmBackend::Passthrough(path) => path,
+            _ => String::new(),
+        }),
+        set_to(place, |tpm, path: &str| {
+            Tpm(tpm).set_backend(&TpmBackend::Passthrough(path.into()));
+        }),
+    );
+    form.show_if(&device, is(TpmKind::Passthrough));
+    let socket = form.text(
+        &gettext("Socket"),
+        key(&["backend/source"]),
+        form::absolute_path,
+        get(place, |tpm| match Tpm(tpm).backend() {
+            TpmBackend::External(path) => path,
+            _ => String::new(),
+        }),
+        set_to(place, |tpm, path: &str| {
+            Tpm(tpm).set_backend(&TpmBackend::External(path.into()));
+        }),
+    );
+    form.show_if(&socket, is(TpmKind::External));
+    let mut models = host.map(|host| host.tpm_models()).unwrap_or_default();
+    if models.is_empty() {
+        models = vec![TpmModel::Crb, TpmModel::Tis];
+    }
+    form.choice(
+        &gettext("Model"),
+        &gettext("CRB is for version 2.0 only"),
+        key(&["@model"]),
+        models.into_iter().map(Some).collect(),
+        |model| match model {
+            Some(TpmModel::Crb) => "CRB".into(),
+            Some(TpmModel::Tis) => "TIS".into(),
+            other => or_default(other),
+        },
+        get(place, |tpm| Tpm(tpm).model()),
+        set_to(place, |tpm, model: &Option<TpmModel>| {
+            Tpm(tpm).set_model(model.clone());
+        }),
+    );
+}
+
+fn rng(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
+    let key = |paths| Key::Device(place.clone(), paths);
+    let options = editor.options();
+    let host = options.capabilities.as_ref();
+    let has = |name| {
+        host.is_none_or(|host| {
+            let backends = host.rng_backends();
+            backends.is_empty() || backends.contains(&name)
+        })
+    };
+    let egd = RngBackend::Egd {
+        host: "127.0.0.1".into(),
+        port: "708".into(),
+    };
+    let choices = [
+        ("random", RngBackend::Random("/dev/urandom".into())),
+        ("random", RngBackend::Random("/dev/random".into())),
+        ("builtin", RngBackend::Builtin),
+        ("egd", egd),
+    ];
+    let is_egd = get(place, |rng| {
+        matches!(Rng(rng).backend(), RngBackend::Egd { .. })
+    });
+    form.choice(
+        &gettext("Source"),
+        "",
+        key(&["backend"]),
+        choices
+            .into_iter()
+            .filter(|(name, _)| has(name))
+            .map(|(_, backend)| Some(backend))
+            .collect(),
+        |backend| match backend {
+            Some(RngBackend::Random(path)) => path.clone(),
+            Some(RngBackend::Builtin) => gettext("Built into QEMU"),
+            Some(RngBackend::Egd { .. }) => gettext("Another program (EGD)"),
+            Some(RngBackend::Other(name)) => name.clone(),
+            None => String::new(),
+        },
+        // Which program it is comes in the next rows.
+        get(place, |rng| {
+            Some(match Rng(rng).backend() {
+                RngBackend::Egd { .. } => RngBackend::Egd {
+                    host: "127.0.0.1".into(),
+                    port: "708".into(),
+                },
+                other => other,
+            })
+        }),
+        set_to(place, |rng, backend: &Option<RngBackend>| {
+            let is_egd = |backend: &RngBackend| matches!(backend, RngBackend::Egd { .. });
+            let mut rng = Rng(rng);
+            if let Some(backend) = backend
+                && !(is_egd(backend) && is_egd(&rng.backend()))
+            {
+                rng.set_backend(backend);
+            }
+        }),
+    );
+    let is_egd = Rc::new(is_egd);
+    let host_row = form.text(
+        &gettext("Computer"),
+        key(&["backend/source@host"]),
+        form::not_empty,
+        get(place, |rng| match Rng(rng).backend() {
+            RngBackend::Egd { host, .. } => host,
+            _ => String::new(),
+        }),
+        set_to(place, |rng, new: &str| {
+            let mut rng = Rng(rng);
+            if let RngBackend::Egd { port, .. } = rng.backend() {
+                let host = new.trim().to_owned();
+                rng.set_backend(&RngBackend::Egd { host, port });
+            }
+        }),
+    );
+    let port_row = form.text(
+        &gettext("Port"),
+        key(&["backend/source@service"]),
+        |_, text| {
+            let is_port = text.parse::<u16>().is_ok_and(|port| port > 0);
+            (!is_port).then(|| gettext("A port is a number from 1 to 65535"))
+        },
+        get(place, |rng| match Rng(rng).backend() {
+            RngBackend::Egd { port, .. } => port,
+            _ => String::new(),
+        }),
+        set_to(place, |rng, new: &str| {
+            let mut rng = Rng(rng);
+            if let RngBackend::Egd { host, .. } = rng.backend() {
+                rng.set_backend(&RngBackend::Egd {
+                    host,
+                    port: new.into(),
+                });
+            }
+        }),
+    );
+    for row in [host_row, port_row] {
+        let is_egd = Rc::clone(&is_egd);
+        form.show_if(&row, move |edit| is_egd(edit));
+    }
+    form.advanced();
+    form.number(
+        &gettext("Limit (bytes per period)"),
+        &gettext("0 means no limit"),
+        key(&["rate@bytes"]),
+        (0, u32::MAX.into(), 1024),
+        get(place, |rng| Rng(rng).rate_bytes().unwrap_or(0).into()),
+        set(place, |rng, bytes: u64| {
+            if bytes == 0 {
+                rng.remove("rate");
+            } else {
+                Rng(rng).set_rate_bytes(Some(bytes as u32));
+            }
+        }),
+    );
+    let period = form.number(
+        &gettext("Period (milliseconds)"),
+        "",
+        key(&["rate@period"]),
+        (1, u32::MAX.into(), 100),
+        get(place, |rng| Rng(rng).rate_period().unwrap_or(1000).into()),
+        set(place, |rng, period: u64| {
+            Rng(rng).set_rate_period(Some(period as u32));
+        }),
+    );
+    let has_limit = get(place, |rng| Rng(rng).rate_bytes().is_some());
+    form.show_if(&period, has_limit);
+}
+
+fn channel(form: &Rc<Form>, place: &DeviceRef) {
+    let name = {
+        let place = place.clone();
+        move |editor: &VcHardwareEditor| {
+            let name = editor.read(|edit| {
+                let channel = edit.definition.device(&place)?;
+                Channel(channel).name().map(str::to_owned)
+            });
+            name.flatten().unwrap_or_default()
+        }
+    };
+    form.info(&gettext("Name"), Key::None, name.clone());
+    let row = form.info(&gettext("What it is for"), Key::None, move |editor| {
+        match name(editor).as_str() {
+            "org.qemu.guest_agent.0" => gettext(
+                "Lets the host shut the guest down cleanly, read its IP addresses and freeze its disks. The guest needs the package “qemu-guest-agent”.",
+            ),
+            "com.redhat.spice.0" => gettext(
+                "Shares the clipboard and fits the screen to the window. The guest needs the package “spice-vdagent”.",
+            ),
+            _ => gettext("A line between the host and a program in the guest"),
+        }
+    });
+    row.set_subtitle_lines(0);
+}
+
+fn filesystem(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
+    let key = |paths| Key::Device(place.clone(), paths);
+    let folder = form.text(
+        &gettext("Folder on the host"),
+        key(&["source"]),
+        form::absolute_path,
+        get(place, |folder| {
+            Filesystem(folder).source().unwrap_or_default().to_owned()
+        }),
+        set_to(place, |folder, path: &str| {
+            Filesystem(folder).set_source(Some(path));
+        }),
+    );
+    let is_local = editor
+        .vm()
+        .connection()
+        .is_some_and(|connection| connection.uri().contains(":///"));
+    if is_local {
+        let weak = folder.downgrade();
+        form.button(&folder, &gettext("_Browse…"), move |editor| {
+            let (editor, weak) = (editor.clone(), weak.clone());
+            glib::spawn_future_local(async move {
+                let window = editor.root().and_downcast::<gtk::Window>();
+                let dialog = gtk::FileDialog::builder()
+                    .title(gettext("Choose a Folder"))
+                    .build();
+                let picked = dialog.select_folder_future(window.as_ref()).await;
+                let path = picked.ok().and_then(|folder| folder.path());
+                if let (Some(row), Some(path)) = (weak.upgrade(), path)
+                    && let Some(path) = path.to_str()
+                {
+                    row.set_text(path);
+                }
+            });
+        });
+    }
+    form.text(
+        &gettext("Name in the guest"),
+        key(&["target"]),
+        form::not_empty,
+        get(place, |folder| {
+            Filesystem(folder).target().unwrap_or_default().to_owned()
+        }),
+        set_to(place, |folder, name: &str| {
+            Filesystem(folder).set_target(Some(name));
+        }),
+    );
+    let mount = form.info(&gettext("To use it in a Linux guest"), Key::None, {
+        let place = place.clone();
+        move |editor| {
+            let command = editor.read(|edit| {
+                let folder = Filesystem(edit.definition.device(&place)?);
+                let name = folder.target().unwrap_or_default();
+                Some(match folder.driver() {
+                    FilesystemDriver::Virtiofs => format!("mount -t virtiofs {name} /mnt"),
+                    _ => format!("mount -t 9p -o trans=virtio {name} /mnt"),
+                })
+            });
+            command.flatten().unwrap_or_default()
+        }
+    });
+    mount.add_css_class("monospace");
+    form.switch(
+        &gettext("Read-only"),
+        "",
+        key(&["readonly"]),
+        get(place, |folder| Filesystem(folder).read_only()),
+        set(place, |folder, on| Filesystem(folder).set_read_only(on)),
+    );
+    let mut drivers = editor
+        .options()
+        .capabilities
+        .as_ref()
+        .map(|host| host.filesystem_drivers())
+        .unwrap_or_default();
+    drivers.retain(|driver| !matches!(driver, FilesystemDriver::Other(_)));
+    if drivers.is_empty() {
+        drivers = FilesystemDriver::KNOWN.to_vec();
+    }
+    form.choice(
+        &gettext("Method"),
+        &gettext("virtiofs is faster, and shares the memory of the virtual machine with the host"),
+        key(&["driver"]),
+        drivers.into_iter().map(Some).collect(),
+        |driver| match driver {
+            Some(FilesystemDriver::Path) => "9p".into(),
+            other => or_default(other),
+        },
+        get(place, |folder| Some(Filesystem(folder).driver())),
+        {
+            let place = place.clone();
+            move |edit, driver| {
+                let Some(driver) = driver else { return };
+                if let Some(folder) = edit.definition.device_mut(&place) {
+                    Filesystem(folder).set_driver(driver);
+                }
+                if *driver == FilesystemDriver::Virtiofs {
+                    edit.definition.set_shared_memory(true);
+                }
+            }
+        },
+    );
+    let access = form.choice(
+        &gettext("Permissions"),
+        &gettext("Whose permissions apply to the files on the host"),
+        key(&["@accessmode"]),
+        vec![
+            Some(AccessMode::Mapped),
+            Some(AccessMode::Passthrough),
+            Some(AccessMode::Squash),
+        ],
+        or_default,
+        get(place, |folder| Filesystem(folder).access_mode()),
+        set_to(place, |folder, mode: &Option<AccessMode>| {
+            Filesystem(folder).set_access_mode(mode.clone());
+        }),
+    );
+    let driver = get(place, |folder| Some(Filesystem(folder).driver()));
+    form.show_if(&access, move |edit| {
+        driver(edit) != Some(FilesystemDriver::Virtiofs)
+    });
+}
+
+pub fn usb_label(host: &HostUsbDevice) -> String {
+    let name = format!("{} {}", host.vendor_name, host.product_name);
+    let id = devices::usb_name(&UsbDevice::Id {
+        vendor: host.vendor,
+        product: host.product,
+    });
+    match name.trim() {
+        "" => id,
+        name => format!("{name} ({id})"),
+    }
+}
+
+fn usb(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
+    let hosts = Rc::new(editor.options().usb_devices.clone());
+    let key = Key::Device(place.clone(), &["source"]);
+    let replace = |place: &DeviceRef| {
+        let place = place.clone();
+        move |edit: &mut virtual_commando_libvirt::DomainEdit, usb: &UsbDevice| {
+            let old = edit.definition.device(&place).map(HostDevice);
+            if old
+                .as_ref()
+                .is_none_or(|old| old.usb().as_ref() == Some(usb))
+            {
+                return;
+            }
+            let order = old.and_then(|old| old.boot_order());
+            let mut new = HostDevice::new_usb(usb);
+            new.set_boot_order(order);
+            edit.definition.replace_device(&place, new.0);
+        }
+    };
+    let id = |host: &HostUsbDevice| UsbDevice::Id {
+        vendor: host.vendor,
+        product: host.product,
+    };
+    let address = |host: &HostUsbDevice| UsbDevice::Address {
+        bus: host.bus,
+        device: host.device,
+    };
+    let current = |place: &DeviceRef| get(place, |device| HostDevice(device).usb());
+
+    let mut ids: Vec<_> = hosts.iter().map(id).map(Some).collect();
+    ids.dedup();
+    for (by_address, options) in [
+        (false, ids),
+        (true, hosts.iter().map(address).map(Some).collect()),
+    ] {
+        let labels = Rc::clone(&hosts);
+        let replace = replace(place);
+        let row = form.choice(
+            &gettext("Device"),
+            "",
+            key.clone(),
+            options,
+            move |usb: &Option<UsbDevice>| {
+                let Some(usb) = usb else {
+                    return gettext("None");
+                };
+                let host = labels
+                    .iter()
+                    .find(|host| id(host) == *usb || address(host) == *usb);
+                match (host, by_address) {
+                    (Some(host), true) => {
+                        format!("{} · {}", usb_label(host), devices::usb_name(usb))
+                    }
+                    (Some(host), false) => usb_label(host),
+                    (None, _) => gettext("{device} (not plugged in)")
+                        .replace("{device}", &devices::usb_name(usb)),
+                }
+            },
+            current(place),
+            move |edit, usb| {
+                if let Some(usb) = usb {
+                    replace(edit, usb);
+                }
+            },
+        );
+        let current = current(place);
+        form.show_if(&row, move |edit| {
+            matches!(current(edit), Some(UsbDevice::Address { .. })) == by_address
+        });
+    }
+    let current = current(place);
+    let get_mode = {
+        let current = get(place, |device| HostDevice(device).usb());
+        move |edit: &_| matches!(current(edit), Some(UsbDevice::Address { .. }))
+    };
+    let replace = replace(place);
+    let row = form.switch(
+        &gettext("Only at this port"),
+        &gettext("Tells two equal devices apart, but only until it is plugged in again"),
+        key,
+        get_mode,
+        move |edit, by_address| {
+            let Some(usb) = current(edit) else { return };
+            let host = hosts
+                .iter()
+                .find(|host| id(host) == usb || address(host) == usb);
+            if let Some(host) = host {
+                let new = if by_address { address(host) } else { id(host) };
+                replace(edit, &new);
+            }
+        },
+    );
+    row.set_subtitle_lines(0);
+}
+
+/// Shows what there is to know about a device that has no form.
+fn generic(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
+    let attributes = editor
+        .read(|edit| {
+            let device = edit.definition.device(place)?;
+            let own = device.attributes();
+            let own = own.map(|(name, value)| (name.to_owned(), value.to_owned()));
+            let children = device
+                .elements()
+                .filter(|child| !matches!(child.name(), "address" | "alias"))
+                .flat_map(|child| {
+                    child.attributes().map(move |(name, value)| {
+                        (format!("{} {name}", child.name()), value.to_owned())
+                    })
+                });
+            Some(own.chain(children).collect::<Vec<_>>())
+        })
+        .flatten()
+        .unwrap_or_default();
+    for (name, value) in attributes {
+        form.info(&name, Key::None, move |_| value.clone());
+    }
+    form.group(
+        "",
+        &gettext("There is no form for this device, but you can change it in the XML view."),
+    );
+    let button = adw::ButtonRow::builder()
+        .title(gettext("_Open XML"))
+        .use_underline(true)
+        .build();
+    button.connect_activated(glib::clone!(
+        #[weak]
+        editor,
+        move |_| editor.show_xml_mode()
+    ));
+    form.add(&button);
+}

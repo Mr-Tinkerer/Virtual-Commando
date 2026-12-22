@@ -1,0 +1,316 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+//! The picker behind "Add Device…". It adds a device with settings that make
+//! sense, and shows its page, where everything about it can change.
+
+use adw::prelude::*;
+use gettextrs::gettext;
+use gtk::glib;
+use virtual_commando_xml::{
+    Channel, DeviceRef, DiskDevice, DiskSource, DomainDef, Element, Filesystem, FilesystemDriver,
+    Graphics, HostDevice, Rng, RngBackend, Tpm, TpmBackend, TpmModel, TpmVersion, UsbDevice, Video,
+    VideoModel,
+};
+
+use super::{VcHardwareEditor, network, storage};
+use crate::errors;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    HardDisk,
+    CdDrive,
+    NetworkCard,
+    Display,
+    GraphicsCard,
+    UsbDevice,
+    SharedFolder,
+    Tpm,
+    RandomNumbers,
+    GuestAgent,
+    SpiceAgent,
+}
+
+struct Entry {
+    kind: Kind,
+    icon: &'static str,
+    title: String,
+    text: String,
+    /// Why it cannot be added now.
+    problem: Option<String>,
+}
+
+fn groups(editor: &VcHardwareEditor, domain: &DomainDef) -> Vec<(String, Vec<Entry>)> {
+    let entry = |kind, icon, title, text| Entry {
+        kind,
+        icon,
+        title,
+        text,
+        problem: None,
+    };
+    let once = |mut entry: Entry, exists: bool| {
+        if exists {
+            entry.problem = Some(gettext("It already has one"));
+        }
+        entry
+    };
+    let options = editor.options();
+    let mut usb = entry(
+        Kind::UsbDevice,
+        "media-removable-symbolic",
+        gettext("USB Device"),
+        gettext("Hands a device that is plugged into the host to the guest"),
+    );
+    if options.usb_devices.is_empty() {
+        usb.problem = Some(gettext("No USB devices are plugged into the host"));
+    }
+    let mut tpm = entry(
+        Kind::Tpm,
+        "security-high-symbolic",
+        "TPM".into(),
+        gettext("Keeps keys safe. Windows 11 needs one."),
+    );
+    let can_have_tpm = options
+        .capabilities
+        .as_ref()
+        .is_none_or(|host| !host.tpm_models().is_empty());
+    if !can_have_tpm {
+        tpm.problem = Some(gettext("The host needs the package “swtpm” for this"));
+    }
+    let has = |tag: &str| domain.devices().any(|device| device.name() == tag);
+    vec![
+        (
+            gettext("Storage"),
+            vec![
+                entry(
+                    Kind::HardDisk,
+                    "drive-harddisk-symbolic",
+                    gettext("Hard Disk"),
+                    gettext("A new or an existing disk image"),
+                ),
+                entry(
+                    Kind::CdDrive,
+                    "drive-optical-symbolic",
+                    gettext("CD/DVD Drive"),
+                    gettext("For ISO files"),
+                ),
+                entry(
+                    Kind::SharedFolder,
+                    "folder-publicshare-symbolic",
+                    gettext("Shared Folder"),
+                    gettext("A folder of the host that the guest can use"),
+                ),
+            ],
+        ),
+        (
+            gettext("Network"),
+            vec![entry(
+                Kind::NetworkCard,
+                "network-wired-symbolic",
+                gettext("Network Card"),
+                gettext("Connects it to a network"),
+            )],
+        ),
+        (
+            gettext("Display"),
+            vec![
+                once(
+                    entry(
+                        Kind::Display,
+                        "video-display-symbolic",
+                        gettext("Display"),
+                        gettext("Shows the screen in the console"),
+                    ),
+                    has("graphics"),
+                ),
+                once(
+                    entry(
+                        Kind::GraphicsCard,
+                        "video-display-symbolic",
+                        gettext("Graphics Card"),
+                        gettext("What the guest draws its screen with"),
+                    ),
+                    has("video"),
+                ),
+            ],
+        ),
+        (
+            gettext("Other"),
+            vec![
+                usb,
+                once(tpm, has("tpm")),
+                entry(
+                    Kind::RandomNumbers,
+                    "view-refresh-symbolic",
+                    gettext("Random Numbers"),
+                    gettext("Good random numbers from the host, for faster starts"),
+                ),
+                once(
+                    entry(
+                        Kind::GuestAgent,
+                        "utilities-terminal-symbolic",
+                        gettext("Guest Agent"),
+                        gettext("For IP addresses and clean shutdowns"),
+                    ),
+                    domain.has_guest_agent(),
+                ),
+                once(
+                    entry(
+                        Kind::SpiceAgent,
+                        "utilities-terminal-symbolic",
+                        gettext("SPICE Agent"),
+                        gettext("For the clipboard and the size of the screen"),
+                    ),
+                    domain.has_spice_agent(),
+                ),
+            ],
+        ),
+    ]
+}
+
+pub fn open(editor: &VcHardwareEditor) {
+    let Some(domain) = editor.read(|edit| edit.definition.clone()) else {
+        return;
+    };
+    let page = adw::PreferencesPage::new();
+    let view = adw::ToolbarView::builder().content(&page).build();
+    view.add_top_bar(&adw::HeaderBar::new());
+    let dialog = adw::Dialog::builder()
+        .title(gettext("Add Device"))
+        .content_width(480)
+        .content_height(640)
+        .child(&view)
+        .build();
+    for (title, entries) in groups(editor, &domain) {
+        let group = adw::PreferencesGroup::builder().title(title).build();
+        for entry in entries {
+            let row = adw::ActionRow::builder()
+                .use_markup(false)
+                .title(entry.title)
+                .sensitive(entry.problem.is_none())
+                .subtitle(entry.problem.unwrap_or(entry.text))
+                .activatable(true)
+                .build();
+            row.add_prefix(&gtk::Image::from_icon_name(entry.icon));
+            row.add_suffix(&gtk::Image::from_icon_name("list-add-symbolic"));
+            let kind = entry.kind;
+            row.connect_activated(glib::clone!(
+                #[weak]
+                editor,
+                #[weak]
+                dialog,
+                move |_| {
+                    dialog.close();
+                    glib::spawn_future_local(async move { add(&editor, kind).await });
+                }
+            ));
+            group.add(&row);
+        }
+        page.add(&group);
+    }
+    dialog.present(Some(editor));
+}
+
+pub async fn add(editor: &VcHardwareEditor, kind: Kind) {
+    let mut volume = None;
+    if kind == Kind::HardDisk {
+        match storage::new_disk(editor).await {
+            Ok(new) => volume = new,
+            Err(error) => {
+                errors::show(editor, &error);
+                return;
+            }
+        }
+    }
+    let device = new_device(editor, kind);
+    let mut place = None;
+    editor.change(|edit| {
+        let domain = &mut edit.definition;
+        place = Some(match (kind, device) {
+            (Kind::HardDisk | Kind::CdDrive, device) => {
+                let mut disk = virtual_commando_xml::Disk(device);
+                if let Some(volume) = &volume {
+                    disk.set_source(Some(&DiskSource::File(volume.path.clone())));
+                }
+                domain.add_disk(disk)
+            }
+            (_, device) => domain.add_device(device),
+        });
+        if kind == Kind::SharedFolder {
+            share_memory(domain, place.as_ref());
+        }
+        if let Some(volume) = volume {
+            edit.create_volume(volume);
+        }
+    });
+    if let Some(place) = place {
+        editor.added(place);
+    }
+}
+
+/// virtiofs only works with it.
+fn share_memory(domain: &mut DomainDef, folder: Option<&DeviceRef>) {
+    let folder = folder.and_then(|place| domain.device(place));
+    if folder.is_some_and(|folder| Filesystem(folder).driver() == FilesystemDriver::Virtiofs) {
+        domain.set_shared_memory(true);
+    }
+}
+
+fn new_device(editor: &VcHardwareEditor, kind: Kind) -> Element {
+    let options = editor.options();
+    let host = options.capabilities.as_ref();
+    match kind {
+        Kind::HardDisk => storage::new_device(editor, DiskDevice::Disk).0,
+        Kind::CdDrive => storage::new_device(editor, DiskDevice::CdRom).0,
+        Kind::NetworkCard => network::new_device(editor),
+        Kind::Display => Graphics::spice().0,
+        Kind::GraphicsCard => {
+            let has_virtio =
+                host.is_none_or(|host| host.video_models().contains(&VideoModel::Virtio));
+            Video::new(if has_virtio {
+                VideoModel::Virtio
+            } else {
+                VideoModel::Vga
+            })
+            .0
+        }
+        Kind::UsbDevice => {
+            let first = options.usb_devices.first();
+            HostDevice::new_usb(&first.map_or(
+                UsbDevice::Id {
+                    vendor: 0,
+                    product: 0,
+                },
+                |host| UsbDevice::Id {
+                    vendor: host.vendor,
+                    product: host.product,
+                },
+            ))
+            .0
+        }
+        Kind::SharedFolder => {
+            let drivers = host.map(|host| host.filesystem_drivers());
+            let has_virtiofs = drivers.is_none_or(|drivers| {
+                drivers.is_empty() || drivers.contains(&FilesystemDriver::Virtiofs)
+            });
+            let driver = if has_virtiofs {
+                FilesystemDriver::Virtiofs
+            } else {
+                FilesystemDriver::Path
+            };
+            Filesystem::new(&driver, "/srv/share", "share").0
+        }
+        Kind::Tpm => {
+            let has_crb = host.is_none_or(|host| host.tpm_models().contains(&TpmModel::Crb));
+            let model = if has_crb {
+                TpmModel::Crb
+            } else {
+                TpmModel::Tis
+            };
+            Tpm::new(model, &TpmBackend::Emulator(Some(TpmVersion::V2))).0
+        }
+        Kind::RandomNumbers => Rng::new(&RngBackend::Random("/dev/urandom".into())).0,
+        Kind::GuestAgent => Channel::guest_agent().0,
+        Kind::SpiceAgent => Channel::spice_agent().0,
+    }
+}

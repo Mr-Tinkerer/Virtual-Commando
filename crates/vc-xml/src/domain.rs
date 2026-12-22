@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Virtual Commando contributors
 
+use std::collections::HashMap;
 use std::fmt;
 
 use crate::app_data::AppData;
@@ -179,6 +180,17 @@ impl DomainDef {
             .find("devices")
             .into_iter()
             .flat_map(Element::elements)
+    }
+
+    /// Every device with its place.
+    pub fn devices_with_places(&self) -> impl Iterator<Item = (DeviceRef, &Element)> {
+        let mut counts = HashMap::new();
+        self.devices().map(move |device| {
+            let count = counts.entry(device.name()).or_insert(0);
+            let place = DeviceRef::new(device.name(), *count);
+            *count += 1;
+            (place, device)
+        })
     }
 
     pub fn device(&self, device: &DeviceRef) -> Option<&Element> {

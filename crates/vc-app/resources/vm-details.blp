@@ -108,6 +108,17 @@ template $VcVmDetails: Adw.Bin {
           Adw.PreferencesGroup hardware {
             title: _("Hardware");
             valign: start;
+
+            header-suffix: Button {
+              label: _("_Edit…");
+              use-underline: true;
+              tooltip-text: _("Change the settings of this virtual machine");
+              action-name: "win.vm-settings";
+
+              styles [
+                "flat",
+              ]
+            };
           }
         };
       };

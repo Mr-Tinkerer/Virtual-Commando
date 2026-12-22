@@ -5,6 +5,7 @@ blueprint_names = [
   'action-tile',
   'autostart-group',
   'first-run',
+  'hardware-editor',
   'host-card',
   'job-row',
   'jobs-card',
@@ -18,6 +19,7 @@ blueprint_names = [
   'vm-card',
   'vm-details',
   'vm-page',
+  'xml-view',
 ]
 
 # The real files, so that a changed blueprint also rebuilds the bundle.

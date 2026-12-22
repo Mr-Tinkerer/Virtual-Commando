@@ -12,6 +12,7 @@ mod jobs_card;
 mod meter;
 mod os_tile;
 mod vm_card;
+mod xml_view;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -28,6 +29,7 @@ pub use jobs_card::VcJobsCard;
 pub use meter::VcMeter;
 pub use os_tile::VcOsTile;
 pub use vm_card::VcVmCard;
+pub use xml_view::{VcXmlView, XmlStatus, check_schema};
 
 use crate::library::Status;
 

@@ -6,6 +6,7 @@
     <file>action-tile.ui</file>
     <file>autostart-group.ui</file>
     <file>first-run.ui</file>
+    <file>hardware-editor.ui</file>
     <file>host-card.ui</file>
     <file>job-row.ui</file>
     <file>jobs-card.ui</file>
@@ -20,6 +21,7 @@
     <file>vm-card.ui</file>
     <file>vm-details.ui</file>
     <file>vm-page.ui</file>
+    <file>xml-view.ui</file>
   </gresource>
   <gresource prefix="/io/github/Mr_Tinkerer/VirtualCommando/icons/scalable/actions">
     <file alias="vc-cpu-symbolic.svg">icons/vc-cpu-symbolic.svg</file>

@@ -164,6 +164,13 @@ impl VcTab {
         self.child().and_downcast()
     }
 
+    pub fn vm(&self) -> Option<VcVm> {
+        match self.node() {
+            Node::Vm(vm) => Some(vm),
+            _ => None,
+        }
+    }
+
     pub fn title(&self) -> String {
         match self.node() {
             Node::Home => gettext("Home"),

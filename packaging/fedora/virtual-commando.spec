@@ -19,11 +19,13 @@ BuildRequires:  meson >= 1.7
 BuildRequires:  rust >= 1.92
 BuildRequires:  /usr/bin/appstreamcli
 BuildRequires:  pkgconfig(gtk4) >= 4.18
+BuildRequires:  pkgconfig(gtksourceview-5) >= 5.16
 BuildRequires:  pkgconfig(libadwaita-1) >= 1.7
 BuildRequires:  pkgconfig(libvirt) >= 11.3
 Requires:       adwaita-icon-theme
 Requires:       dconf
 Requires:       hicolor-icon-theme
+Recommends:     /usr/bin/xmllint
 
 %description
 Virtual Commando is a desktop app for managing QEMU/KVM virtual machines.

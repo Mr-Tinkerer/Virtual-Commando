@@ -83,7 +83,7 @@ fn files_in(dir: &Path, extension: &str) -> Vec<PathBuf> {
     files
 }
 
-fn set_up() {
+pub fn set_up() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         look::ignore_other_themes();
@@ -198,11 +198,11 @@ impl Drop for App {
     }
 }
 
-fn settle() {
+pub fn settle() {
     while glib::MainContext::default().iteration(false) {}
 }
 
-fn wait_until(done: impl Fn() -> bool) {
+pub fn wait_until(done: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
     // Wakes the loop when nothing else happens.
     let timer = glib::timeout_add_local(Duration::from_millis(50), || glib::ControlFlow::Continue);
@@ -214,7 +214,7 @@ fn wait_until(done: impl Fn() -> bool) {
 }
 
 /// The texts of all visible labels.
-fn texts(widget: &impl IsA<gtk::Widget>) -> Vec<String> {
+pub fn texts(widget: &impl IsA<gtk::Widget>) -> Vec<String> {
     let widget = widget.as_ref();
     let mut found = Vec::new();
     if let Some(label) = widget.downcast_ref::<gtk::Label>()

@@ -16,6 +16,7 @@ use virtual_commando_core::{ErrorKind, VcError};
 use crate::first_run::VcFirstRun;
 use crate::library::{ConnectionState, Library, LibraryTree, Node, VcJob, VcVm, items, watch};
 use crate::preferences::VcPreferences;
+use crate::providers::{self, ProviderUi};
 use crate::sidebar::VcSidebar;
 use crate::tab::VcTab;
 use crate::{config, errors, settings, shortcuts, vm_actions};
@@ -443,6 +444,8 @@ impl VcMainView {
             let has_view = vm_page.as_ref().is_some_and(|page| page.has_view(name));
             self.enable(&format!("show-{name}"), has_view);
         }
+        let has_settings = tab.vm().is_some_and(|vm| settings_ui(&vm).is_some());
+        self.enable("vm-settings", has_settings);
         self.enable("close-tab", !matches!(tab.node(), Node::Home));
 
         // Tells the tabs apart in task bars and window switchers.
@@ -621,6 +624,13 @@ impl VcMainView {
         add("show-console", |view| view.show_vm_view("console"));
         add("show-details", |view| view.show_vm_view("details"));
         add("show-snapshots", |view| view.show_vm_view("snapshots"));
+        add("vm-settings", |view| {
+            if let Some(vm) = view.current_tab().and_then(|tab| tab.vm())
+                && let Some(ui) = settings_ui(&vm)
+            {
+                ui.edit_settings(view.upcast_ref(), &vm, None);
+            }
+        });
         add("check-computer", Self::show_first_run);
         add("preferences", |view| {
             VcPreferences::default().present(Some(view));
@@ -662,6 +672,11 @@ impl VcMainView {
             page.show_view(name);
         }
     }
+}
+
+/// `None` when the app cannot change the settings of a VM.
+fn settings_ui(vm: &VcVm) -> Option<&'static dyn ProviderUi> {
+    vm.connection()?.provider_id().and_then(providers::ui)
 }
 
 enum Found {

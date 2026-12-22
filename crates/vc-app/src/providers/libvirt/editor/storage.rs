@@ -1,0 +1,606 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+//! The page of a disk or drive.
+
+use std::rc::Rc;
+
+use adw::prelude::*;
+use gettextrs::gettext;
+use virtual_commando_core::VcError;
+use virtual_commando_libvirt::{DiskSize, DomainEdit, NewVolume};
+use virtual_commando_xml::{
+    CacheMode, DeviceRef, DiscardMode, Disk, DiskBus, DiskDevice, DiskFormat, DiskSource, Element,
+    IoMode, VolumeDef,
+};
+
+use super::super::devices;
+use super::form::{self, Form, Key, get, or_default, set, set_to};
+use super::{VcHardwareEditor, images};
+use crate::format;
+
+const GIB: u64 = 1 << 30;
+const DEFAULT_SIZE: u64 = 20 * GIB;
+
+pub fn disk(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
+    let removable = editor
+        .read(|edit| {
+            let disk = edit.definition.device(place).map(Disk);
+            disk.is_some_and(|disk| disk.is_removable())
+        })
+        .unwrap_or(false);
+    let new = editor.read(|edit| new_volume(edit, place)).flatten();
+
+    form.group("", "");
+    image(form, place, removable);
+    match new {
+        Some(volume) => new_image(form, editor, volume),
+        None if !removable => size(form, place),
+        None => {}
+    }
+    bus(form, editor, place, removable);
+    form.advanced();
+    advanced(form, place, removable);
+}
+
+fn image(form: &Rc<Form>, place: &DeviceRef, removable: bool) {
+    let title = if removable {
+        gettext("Media")
+    } else {
+        gettext("Image")
+    };
+    let row = form.info(&title, Key::Device(place.clone(), &["@type", "source"]), {
+        let place = place.clone();
+        move |editor| {
+            editor
+                .read(|edit| {
+                    let source = edit.definition.device(&place).map(Disk)?.source();
+                    Some(match source {
+                        Some(DiskSource::File(path) | DiskSource::Block(path)) => path,
+                        Some(source) => devices::source_name(&source),
+                        None => gettext("Empty"),
+                    })
+                })
+                .flatten()
+                .unwrap_or_default()
+        }
+    });
+    row.set_subtitle_lines(0);
+    if removable {
+        let eject = form.button(&row, &gettext("_Eject"), {
+            let place = place.clone();
+            move |editor| {
+                editor.change(|edit| {
+                    if let Some(disk) = edit.definition.device_mut(&place) {
+                        Disk(disk).set_source(None);
+                    }
+                });
+            }
+        });
+        let has_media = get(place, |disk| Disk(disk).source().is_some());
+        form.show_if(&eject, has_media);
+    }
+    let place = place.clone();
+    let label = if removable {
+        gettext("_Insert…")
+    } else {
+        gettext("_Choose…")
+    };
+    form.button(&row, &label, move |editor| {
+        let place = place.clone();
+        images::choose(editor, removable, move |editor, image| {
+            editor.change(|edit| {
+                if let Some(disk) = edit.definition.device_mut(&place) {
+                    let mut disk = Disk(disk);
+                    disk.set_source(Some(&image.source));
+                    // Without a format, libvirt reads the image as raw, so a
+                    // guest cannot trick the host with what it writes there.
+                    let format = image.format.or(Some(DiskFormat::Raw));
+                    disk.set_format(format);
+                }
+            });
+            editor.rebuild();
+        });
+    });
+}
+
+// Images that do not exist yet
+
+fn new_volume(edit: &DomainEdit, place: &DeviceRef) -> Option<NewVolume> {
+    let disk = edit.definition.device(place).map(Disk)?;
+    let Some(DiskSource::File(path)) = disk.source() else {
+        return None;
+    };
+    edit.new_volumes()
+        .find(|volume| volume.path == path)
+        .cloned()
+}
+
+/// Such as `web-2.qcow2`, for the first number that is free.
+fn free_name(vm: &str, format: &DiskFormat, is_taken: impl Fn(&str) -> bool) -> String {
+    let vm = vm.replace('/', "-");
+    let plain = format!("{vm}.{format}");
+    if !is_taken(&plain) {
+        return plain;
+    }
+    (2..)
+        .map(|number| format!("{vm}-{number}.{format}"))
+        .find(|name| !is_taken(name))
+        .expect("there are enough numbers")
+}
+
+/// A disk with a new image. `None` when there is no place for the image.
+pub async fn new_disk(editor: &VcHardwareEditor) -> Result<Option<NewVolume>, VcError> {
+    let pool = editor
+        .options()
+        .pools
+        .iter()
+        .find(|pool| pool.has_files())
+        .cloned();
+    let Some(pool) = pool else { return Ok(None) };
+    let volumes = editor.volumes(&pool.name).await?;
+    let format = DiskFormat::Qcow2;
+    let vm = editor.vm().with(|vm| vm.name.clone());
+    let planned: Vec<String> = editor
+        .read(|edit| edit.new_volumes().map(|new| new.path.clone()).collect())
+        .unwrap_or_default();
+    let name = free_name(&vm, &format, |name| {
+        volumes.iter().any(|volume| volume.name() == Some(name))
+            || planned.contains(&format!("{}/{name}", pool.path))
+    });
+    Ok(Some(NewVolume {
+        path: format!("{}/{name}", pool.path),
+        definition: VolumeDef::new(&name, DEFAULT_SIZE, &format),
+        pool: pool.name,
+    }))
+}
+
+fn new_image(form: &Rc<Form>, editor: &VcHardwareEditor, volume: NewVolume) {
+    // Its path changes with the name and the pool.
+    let path = Rc::new(std::cell::RefCell::new(volume.path.clone()));
+    let current = {
+        let path = Rc::clone(&path);
+        move |edit: &DomainEdit| {
+            let path = path.borrow();
+            edit.new_volumes()
+                .find(|volume| volume.path == *path)
+                .cloned()
+        }
+    };
+    let replace = {
+        let path = Rc::clone(&path);
+        let current = current.clone();
+        move |edit: &mut DomainEdit, change: &dyn Fn(&mut NewVolume)| {
+            let Some(mut new) = current(edit) else { return };
+            change(&mut new);
+            let old = path.replace(new.path.clone());
+            edit.replace_volume(&old, new);
+        }
+    };
+    let pools: Vec<_> = editor
+        .options()
+        .pools
+        .iter()
+        .filter(|pool| pool.has_files())
+        .cloned()
+        .collect();
+
+    form.text(
+        &gettext("New image"),
+        Key::None,
+        {
+            let current = current.clone();
+            let pools = pools.clone();
+            let editor = editor.downgrade();
+            move |edit, name| {
+                if name.is_empty() || name.contains('/') || name.starts_with('.') {
+                    return Some(gettext("This is not a file name"));
+                }
+                let volume = current(edit)?;
+                let pool = pools.iter().find(|pool| pool.name == volume.pool)?;
+                let path = format!("{}/{name}", pool.path);
+                let is_planned =
+                    path != volume.path && edit.new_volumes().any(|volume| volume.path == path);
+                let exists = editor.upgrade().is_some_and(|editor| {
+                    let volumes = editor.known_volumes(&pool.name);
+                    volumes.iter().any(|volume| volume.name() == Some(name))
+                });
+                (is_planned || exists).then(|| gettext("There is already a file with this name"))
+            }
+        },
+        {
+            let current = current.clone();
+            move |edit| {
+                let volume = current(edit);
+                volume
+                    .and_then(|volume| volume.definition.name().map(str::to_owned))
+                    .unwrap_or_default()
+            }
+        },
+        {
+            let replace = replace.clone();
+            let pools = pools.clone();
+            move |edit, name| {
+                replace(edit, &|volume| {
+                    if let Some(pool) = pools.iter().find(|pool| pool.name == volume.pool) {
+                        volume.path = format!("{}/{name}", pool.path);
+                        volume.definition.set_name(Some(name));
+                    }
+                });
+            }
+        },
+    );
+    if pools.len() > 1 {
+        let labels = pools.clone();
+        form.choice(
+            &gettext("Storage pool"),
+            "",
+            Key::None,
+            pools.iter().map(|pool| pool.name.clone()).collect(),
+            move |name| {
+                let pool = labels.iter().find(|pool| pool.name == *name);
+                let free = pool.and_then(|pool| pool.available);
+                let free =
+                    free.map(|free| gettext("{size} free").replace("{size}", &format::bytes(free)));
+                devices::join(vec![Some(name.clone()), free])
+            },
+            {
+                let current = current.clone();
+                move |edit| current(edit).map(|volume| volume.pool).unwrap_or_default()
+            },
+            {
+                let replace = replace.clone();
+                move |edit, name| {
+                    replace(edit, &|volume| {
+                        if let Some(pool) = pools.iter().find(|pool| pool.name == *name) {
+                            volume.pool.clone_from(name);
+                            let file = volume.definition.name().unwrap_or_default();
+                            volume.path = format!("{}/{file}", pool.path);
+                        }
+                    });
+                }
+            },
+        );
+    }
+    form.number(
+        &gettext("Size (GiB)"),
+        &gettext("It takes up space on the host only as it fills up"),
+        Key::None,
+        (1, 64 << 10, 1),
+        {
+            let current = current.clone();
+            move |edit| {
+                let size = current(edit).and_then(|volume| volume.definition.capacity());
+                size.unwrap_or(DEFAULT_SIZE) / GIB
+            }
+        },
+        {
+            let replace = replace.clone();
+            move |edit, size| {
+                replace(edit, &|volume| volume.definition.set_capacity(size * GIB));
+            }
+        },
+    );
+    form.choice(
+        &gettext("Format"),
+        &gettext("Snapshots need qcow2"),
+        Key::None,
+        vec![DiskFormat::Qcow2, DiskFormat::Raw],
+        DiskFormat::to_string,
+        move |edit| {
+            let format = current(edit).and_then(|volume| volume.definition.format());
+            format.unwrap_or(DiskFormat::Qcow2)
+        },
+        move |edit, format| {
+            replace(edit, &|volume| {
+                let old = volume.definition.format().map(|old| format!(".{old}"));
+                let name = volume.definition.name().unwrap_or_default().to_owned();
+                volume.definition.set_format(Some(format.clone()));
+                // Unless the user picked another ending.
+                if let Some(start) = old.and_then(|old| name.strip_suffix(&old).map(str::to_owned))
+                {
+                    let folder = volume.path[..volume.path.len() - name.len()].to_owned();
+                    let name = format!("{start}.{format}");
+                    volume.path = folder + &name;
+                    volume.definition.set_name(Some(&name));
+                }
+            });
+        },
+    );
+}
+
+// Images that exist
+
+fn current_size(editor: &VcHardwareEditor, place: &DeviceRef) -> Option<DiskSize> {
+    // Its name in the saved settings, because the sizes come from there.
+    let target = editor.read(|edit| {
+        let place = super::follow(place, &edit.definition, edit.original())?;
+        let old = edit.original().device(&place)?;
+        let same = Disk(old).source()
+            == edit
+                .definition
+                .device(&place)
+                .and_then(|d| Disk(d).source());
+        same.then(|| Disk(old).target().map(str::to_owned))?
+    });
+    editor.disk_size(&target??)
+}
+
+fn size(form: &Rc<Form>, place: &DeviceRef) {
+    let row = form.info(&gettext("Size"), Key::None, {
+        let place = place.clone();
+        move |editor| {
+            current_size(editor, &place).map_or_else(
+                || gettext("Unknown"),
+                |size| {
+                    gettext("{size} · {used} used on the host")
+                        .replace("{size}", &format::bytes(size.capacity))
+                        .replace("{used}", &format::bytes(size.allocation))
+                },
+            )
+        }
+    });
+    let grow = adw::SpinRow::builder()
+        .title(gettext("Grow by (GiB)"))
+        .use_markup(false)
+        .adjustment(&gtk::Adjustment::new(0.0, 0.0, 65536.0, 1.0, 10.0, 0.0))
+        .numeric(true)
+        .build();
+    let dot = form::dot();
+    grow.add_prefix(&dot);
+    form.add(&grow);
+    let syncing = Rc::new(std::cell::Cell::new(false));
+    form.on_update({
+        let (place, grow, syncing) = (place.clone(), grow.downgrade(), Rc::clone(&syncing));
+        let row = row.downgrade();
+        move |editor| {
+            let (Some(grow), Some(row)) = (grow.upgrade(), row.upgrade()) else {
+                return;
+            };
+            let size = current_size(editor, &place);
+            row.set_visible(size.is_some());
+            grow.set_visible(size.is_some());
+            let new = target(editor, &place)
+                .and_then(|target| editor.read(|edit| edit.new_disk_size(&target)).flatten());
+            let more = match (&size, new) {
+                (Some(size), Some(new)) => new.saturating_sub(size.capacity) / GIB,
+                _ => 0,
+            };
+            form::set_dot(&dot, editor.mark(&Key::DiskSize(place.clone())));
+            grow.set_subtitle(&if more > 0 {
+                gettext("It cannot shrink again. Also grow the partition in the guest afterwards.")
+            } else {
+                gettext("Also works while the virtual machine runs")
+            });
+            syncing.set(true);
+            grow.set_value(more as f64);
+            syncing.set(false);
+        }
+    });
+    let (place, editor) = (place.clone(), form.editor());
+    grow.connect_value_notify(move |grow| {
+        let Some(editor) = editor.upgrade().filter(|_| !syncing.get()) else {
+            return;
+        };
+        let (Some(size), Some(target)) = (current_size(&editor, &place), target(&editor, &place))
+        else {
+            return;
+        };
+        let more = grow.value() as u64 * GIB;
+        editor.change(|edit| {
+            if more == 0 {
+                edit.keep_disk_size(&target);
+            } else {
+                edit.grow_disk(&target, size.capacity + more);
+            }
+        });
+    });
+}
+
+fn target(editor: &VcHardwareEditor, place: &DeviceRef) -> Option<String> {
+    editor
+        .read(|edit| {
+            let disk = edit.definition.device(place)?;
+            Disk(disk).target().map(str::to_owned)
+        })
+        .flatten()
+}
+
+fn bus(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef, removable: bool) {
+    let options = editor.options();
+    let host = options.capabilities.as_ref().map(|host| host.disk_buses());
+    let known = [
+        DiskBus::Virtio,
+        DiskBus::Scsi,
+        DiskBus::Sata,
+        DiskBus::Ide,
+        DiskBus::Usb,
+        DiskBus::Nvme,
+    ];
+    let buses = known
+        .into_iter()
+        .filter(|bus| form::offers(host.as_ref(), bus))
+        .filter(|bus| !removable || !matches!(bus, DiskBus::Virtio | DiskBus::Nvme))
+        .map(Some)
+        .collect();
+    let target = place.clone();
+    form.choice(
+        &gettext("Bus"),
+        &if removable {
+            String::new()
+        } else {
+            gettext("VirtIO is the fastest, if the guest has a driver for it")
+        },
+        Key::Device(place.clone(), &["target@bus"]),
+        buses,
+        |bus| {
+            bus.as_ref()
+                .map_or_else(|| gettext("Default"), devices::bus_name)
+        },
+        get(place, |disk| Disk(disk).bus()),
+        move |edit, bus| {
+            if let Some(bus) = bus {
+                // The new size belongs to the old name.
+                let name = |edit: &DomainEdit| {
+                    let disk = edit.definition.device(&target)?;
+                    Disk(disk).target().map(str::to_owned)
+                };
+                let old = name(edit);
+                let size = old.as_deref().and_then(|old| edit.new_disk_size(old));
+                edit.definition.set_disk_bus(&target, bus.clone());
+                if let (Some(old), Some(new), Some(size)) = (old, name(edit), size) {
+                    edit.keep_disk_size(&old);
+                    edit.grow_disk(&new, size);
+                }
+            }
+        },
+    );
+}
+
+/// "Default" and then everything that this version knows.
+fn options<T: Clone>(known: &[T]) -> Vec<Option<T>> {
+    [None]
+        .into_iter()
+        .chain(known.iter().cloned().map(Some))
+        .collect()
+}
+
+fn advanced(form: &Rc<Form>, place: &DeviceRef, removable: bool) {
+    let key = |paths| Key::Device(place.clone(), paths);
+    form.info(&gettext("Name in the definition"), Key::None, {
+        let place = place.clone();
+        move |editor| target(editor, &place).unwrap_or_default()
+    });
+    form.choice(
+        &gettext("Image format"),
+        &gettext("This has to match what is in the image"),
+        key(&["driver@type"]),
+        vec![
+            Some(DiskFormat::Qcow2),
+            Some(DiskFormat::Raw),
+            Some(DiskFormat::Vmdk),
+            Some(DiskFormat::Vdi),
+            Some(DiskFormat::Vhdx),
+        ],
+        or_default,
+        get(place, |disk| Disk(disk).format()),
+        set_to(place, |disk, format: &Option<DiskFormat>| {
+            Disk(disk).set_format(format.clone());
+        }),
+    );
+    if !removable {
+        form.choice(
+            &gettext("Cache"),
+            "",
+            key(&["driver@cache"]),
+            options(&CacheMode::KNOWN[1..]),
+            or_default,
+            get(place, |disk| Disk(disk).cache()),
+            set_to(place, |disk, cache: &Option<CacheMode>| {
+                Disk(disk).set_cache(cache.clone());
+            }),
+        );
+        form.choice(
+            &gettext("I/O mode"),
+            &gettext("“native” needs a cache of “none” or “directsync”"),
+            key(&["driver@io"]),
+            options(IoMode::KNOWN),
+            or_default,
+            get(place, |disk| Disk(disk).io_mode()),
+            set_to(place, |disk, mode: &Option<IoMode>| {
+                Disk(disk).set_io_mode(mode.clone());
+            }),
+        );
+        form.choice(
+            &gettext("Discard"),
+            &gettext("With “unmap”, space that the guest frees goes back to the host"),
+            key(&["driver@discard"]),
+            options(DiscardMode::KNOWN),
+            or_default,
+            get(place, |disk| Disk(disk).discard()),
+            set_to(place, |disk, mode: &Option<DiscardMode>| {
+                Disk(disk).set_discard(mode.clone());
+            }),
+        );
+        let serial = form.text(
+            &gettext("Serial number"),
+            key(&["serial"]),
+            |_, text| {
+                let is_fine = text
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || " _.+-".contains(c));
+                (!is_fine).then(|| gettext("Only letters, digits, spaces and _ . + - work here"))
+            },
+            get(place, |disk| {
+                Disk(disk).serial().unwrap_or_default().to_owned()
+            }),
+            set_to(place, |disk, text: &str| {
+                Disk(disk).set_serial(form::non_empty(text));
+            }),
+        );
+        // There, the controller has it.
+        form.show_if(
+            &serial,
+            get(place, |disk| Disk(disk).bus() != Some(DiskBus::Nvme)),
+        );
+        form.switch(
+            &gettext("Read-only"),
+            "",
+            key(&["readonly"]),
+            get(place, |disk| Disk(disk).read_only()),
+            set(place, |disk, on| Disk(disk).set_read_only(on)),
+        );
+        form.switch(
+            &gettext("Shareable"),
+            &gettext("Lets several virtual machines use it at once. The guests need a file system for that."),
+            key(&["shareable"]),
+            get(place, |disk| Disk(disk).shareable()),
+            set(place, |disk, on| Disk(disk).set_shareable(on)),
+        );
+    }
+}
+
+/// A new disk or drive, without its source.
+pub fn new_device(editor: &VcHardwareEditor, device: DiskDevice) -> Disk<Element> {
+    let options = editor.options();
+    let host = options.capabilities.as_ref().map(|host| host.disk_buses());
+    // What the VM already uses works in the guest.
+    let used = editor.read(|edit| {
+        let mut disks = edit.definition.disks();
+        let same = disks.find(|disk| disk.device_type().unwrap_or(DiskDevice::Disk) == device);
+        same.and_then(|disk| disk.bus())
+    });
+    let is_disk = device == DiskDevice::Disk;
+    let preferred = if is_disk {
+        [DiskBus::Virtio, DiskBus::Sata, DiskBus::Scsi, DiskBus::Ide]
+    } else {
+        [DiskBus::Sata, DiskBus::Scsi, DiskBus::Ide, DiskBus::Usb]
+    };
+    let bus = used.flatten().unwrap_or_else(|| {
+        let has = |bus: &DiskBus| form::offers(host.as_ref(), bus);
+        preferred
+            .iter()
+            .find(|bus| has(bus))
+            .unwrap_or(&preferred[0])
+            .clone()
+    });
+    let format = if is_disk {
+        DiskFormat::Qcow2
+    } else {
+        DiskFormat::Raw
+    };
+    Disk::new(device, bus, format)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_images_get_a_free_name() {
+        let taken = ["web.qcow2", "web-2.qcow2"];
+        let name = |vm| free_name(vm, &DiskFormat::Qcow2, |name| taken.contains(&name));
+        assert_eq!(name("web"), "web-3.qcow2");
+        assert_eq!(name("a/b"), "a-b.qcow2");
+    }
+}

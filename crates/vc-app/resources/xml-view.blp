@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+using Gtk 4.0;
+using Adw 1;
+using GtkSource 5;
+
+template $VcXmlView: Adw.Bin {
+  child: Box {
+    orientation: vertical;
+    spacing: 12;
+    margin-start: 24;
+    margin-end: 24;
+    margin-top: 18;
+    margin-bottom: 18;
+
+    Box {
+      spacing: 8;
+
+      Image status_icon {
+        valign: center;
+      }
+
+      Label status {
+        xalign: 0;
+        hexpand: true;
+        wrap: true;
+        wrap-mode: word_char;
+        selectable: true;
+      }
+
+      Adw.ToggleGroup mode {
+        valign: center;
+
+        Adw.Toggle {
+          name: "edit";
+          label: _("Edit");
+        }
+
+        Adw.Toggle {
+          name: "diff";
+          label: _("Diff");
+        }
+      }
+
+      Button copy_button {
+        icon-name: "edit-copy-symbolic";
+        tooltip-text: _("Copy the XML");
+        valign: center;
+
+        styles [
+          "flat",
+        ]
+      }
+    }
+
+    Stack stack {
+      vexpand: true;
+
+      styles [
+        "card",
+        "xml-view",
+      ]
+
+      overflow: hidden;
+
+      StackPage {
+        name: "edit";
+
+        child: ScrolledWindow {
+          child: GtkSource.View editor {
+            monospace: true;
+            show-line-numbers: true;
+            auto-indent: true;
+            indent-width: 2;
+            tab-width: 2;
+            insert-spaces-instead-of-tabs: true;
+            top-margin: 8;
+            bottom-margin: 8;
+            left-margin: 8;
+            right-margin: 8;
+          };
+        };
+      }
+
+      StackPage {
+        name: "diff";
+
+        child: ScrolledWindow {
+          child: GtkSource.View diff {
+            monospace: true;
+            editable: false;
+            cursor-visible: false;
+            top-margin: 8;
+            bottom-margin: 8;
+            left-margin: 8;
+            right-margin: 8;
+          };
+        };
+      }
+    }
+
+    Label {
+      xalign: 0;
+      wrap: true;
+      label: _("Changes here and in the Settings view stay in sync. What the forms don't know is kept as it is.");
+
+      styles [
+        "dimmed",
+        "caption",
+      ]
+    }
+  };
+}

@@ -11,6 +11,7 @@ use virtual_commando_core::{ProviderId, ProviderRegistry, VmSummary};
 pub use libvirt::setup;
 
 use crate::errors;
+use crate::library::VcVm;
 
 /// A line in the hardware list of a VM.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -18,6 +19,8 @@ pub struct HardwareRow {
     pub icon: &'static str,
     pub title: String,
     pub summary: String,
+    /// What `ProviderUi::edit_settings` opens for it.
+    pub page: String,
 }
 
 pub trait ProviderUi {
@@ -26,6 +29,10 @@ pub trait ProviderUi {
 
     /// Such as "UEFI · Secure Boot".
     fn firmware(&self, vm: &VmSummary) -> Option<String>;
+
+    /// Opens a dialog with all settings of the VM, at the `page` of a
+    /// `HardwareRow`.
+    fn edit_settings(&self, parent: &gtk::Widget, vm: &VcVm, page: Option<&str>);
 }
 
 pub fn register(registry: &mut ProviderRegistry) {

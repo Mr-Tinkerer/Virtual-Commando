@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Virtual Commando contributors
 crates/vc-app/resources/autostart-group.blp
 crates/vc-app/resources/first-run.blp
+crates/vc-app/resources/hardware-editor.blp
 crates/vc-app/resources/host-card.blp
 crates/vc-app/resources/job-row.blp
 crates/vc-app/resources/jobs-card.blp
@@ -13,6 +14,7 @@ crates/vc-app/resources/sidebar-row.blp
 crates/vc-app/resources/sidebar.blp
 crates/vc-app/resources/vm-details.blp
 crates/vc-app/resources/vm-page.blp
+crates/vc-app/resources/xml-view.blp
 crates/vc-app/src/errors.rs
 crates/vc-app/src/first_run.rs
 crates/vc-app/src/format.rs
@@ -26,7 +28,19 @@ crates/vc-app/src/library_page.rs
 crates/vc-app/src/library_page/table.rs
 crates/vc-app/src/main_view.rs
 crates/vc-app/src/os.rs
-crates/vc-app/src/providers/libvirt.rs
+crates/vc-app/src/providers/libvirt/devices.rs
+crates/vc-app/src/providers/libvirt/editor/add.rs
+crates/vc-app/src/providers/libvirt/editor/changes.rs
+crates/vc-app/src/providers/libvirt/editor/cpu_memory.rs
+crates/vc-app/src/providers/libvirt/editor/form.rs
+crates/vc-app/src/providers/libvirt/editor/images.rs
+crates/vc-app/src/providers/libvirt/editor/machine.rs
+crates/vc-app/src/providers/libvirt/editor/mod.rs
+crates/vc-app/src/providers/libvirt/editor/network.rs
+crates/vc-app/src/providers/libvirt/editor/other.rs
+crates/vc-app/src/providers/libvirt/editor/storage.rs
+crates/vc-app/src/providers/libvirt/editor/xml.rs
+crates/vc-app/src/providers/libvirt/mod.rs
 crates/vc-app/src/rename_dialog.rs
 crates/vc-app/src/shortcuts.rs
 crates/vc-app/src/sidebar_row.rs
@@ -39,6 +53,7 @@ crates/vc-app/src/widgets/autostart_group.rs
 crates/vc-app/src/widgets/host_card.rs
 crates/vc-app/src/widgets/job_row.rs
 crates/vc-app/src/widgets/jobs_card.rs
+crates/vc-app/src/widgets/xml_view.rs
 crates/vc-core/src/error.rs
 crates/vc-core/src/name.rs
 crates/vc-core/src/registry.rs

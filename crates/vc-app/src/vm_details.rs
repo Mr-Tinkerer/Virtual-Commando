@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Virtual Commando contributors
 
-//! The Details view of a VM. It only shows things for now.
+//! The Details view of a VM.
 
 use std::cell::OnceCell;
 
@@ -125,6 +125,14 @@ impl VcVmDetails {
         if !summary.persistent {
             imp.pills.append(&pill(&gettext("Temporary")));
         }
+        if summary.pending_changes {
+            let waiting = pill(&gettext("Pending Changes"));
+            waiting.add_css_class("paused");
+            waiting.set_tooltip_text(Some(&gettext(
+                "Some settings only change after it shuts down",
+            )));
+            imp.pills.append(&waiting);
+        }
         if let Some(firmware) = provider.and_then(|provider| provider.firmware(&summary)) {
             imp.pills.append(&pill(&firmware));
         }
@@ -160,6 +168,16 @@ impl VcVmDetails {
         self.update_hardware(rows);
     }
 
+    fn edit_settings(&self, page: &str) {
+        let Some(vm) = self.imp().vm.get() else {
+            return;
+        };
+        let provider = vm.connection().and_then(|host| host.provider_id());
+        if let Some(ui) = provider.and_then(providers::ui) {
+            ui.edit_settings(self.upcast_ref(), vm, Some(page));
+        }
+    }
+
     fn update_hardware(&self, new: Vec<HardwareRow>) {
         let imp = self.imp();
         let mut current = imp.hardware_rows.borrow_mut();
@@ -174,8 +192,17 @@ impl VcVmDetails {
                 .use_markup(false)
                 .title(&hardware.title)
                 .subtitle(&hardware.summary)
+                .activatable(true)
                 .build();
             row.add_prefix(&gtk::Image::from_icon_name(hardware.icon));
+            row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+            row.connect_activated(glib::clone!(
+                #[weak(rename_to = details)]
+                self,
+                #[strong(rename_to = page)]
+                hardware.page,
+                move |_| details.edit_settings(&page)
+            ));
             imp.hardware.add(&row);
             current.1.push(row);
         }

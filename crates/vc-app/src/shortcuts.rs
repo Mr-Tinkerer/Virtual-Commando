@@ -41,6 +41,9 @@ fn groups() -> [(String, Vec<Shortcut>); 4] {
                 shortcut("win.show-snapshots", &["<Control>3"], || {
                     gettext("Snapshots")
                 }),
+                shortcut("win.vm-settings", &["<Control>d"], || {
+                    gettext("Settings of the virtual machine")
+                }),
                 shortcut("win.previous-tab", &["<Control>Page_Up"], || {
                     gettext("Previous tab")
                 }),

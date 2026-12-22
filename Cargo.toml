@@ -35,6 +35,7 @@ gtk = { package = "gtk4", version = "0.11", features = ["v4_18"] }
 libc = "0.2"
 proptest = { version = "1", default-features = false, features = ["std"] }
 quick-xml = "0.43"
+sourceview = { package = "sourceview5", version = "0.11", features = ["v5_16"] }
 tracing = "0.1"
 tracing-journald = "0.3"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

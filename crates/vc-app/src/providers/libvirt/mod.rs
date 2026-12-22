@@ -4,6 +4,7 @@
 //! What the app shows about libvirt's domains.
 
 mod devices;
+mod editor;
 
 use virtual_commando_core::VmSummary;
 use virtual_commando_libvirt::DomainState;
@@ -12,6 +13,7 @@ use virtual_commando_xml::{DomainDef, VideoModel};
 
 use self::devices::Description;
 use super::{HardwareRow, ProviderUi};
+use crate::library::VcVm;
 
 pub struct LibvirtUi;
 
@@ -23,6 +25,10 @@ impl ProviderUi for LibvirtUi {
     fn firmware(&self, vm: &VmSummary) -> Option<String> {
         definition(vm)?.firmware().map(devices::firmware_name)
     }
+
+    fn edit_settings(&self, parent: &gtk::Widget, vm: &VcVm, page: Option<&str>) {
+        editor::open(parent, vm, page);
+    }
 }
 
 fn definition(vm: &VmSummary) -> Option<&DomainDef> {
@@ -30,25 +36,28 @@ fn definition(vm: &VmSummary) -> Option<&DomainDef> {
 }
 
 fn hardware(domain: &DomainDef) -> Vec<HardwareRow> {
-    let mut rows = vec![devices::processor(domain)];
-    rows.extend(devices::memory(domain));
-    let mut others = Vec::new();
-    for device in domain
-        .devices()
-        .filter(|device| devices::is_important(device))
-    {
-        let drives = matches!(device.name(), "disk" | "interface");
-        let list = if drives { &mut rows } else { &mut others };
-        list.extend(devices::describe(device));
-    }
-    rows.extend(display(domain));
-    rows.extend(others);
-    let row = |description: Description| HardwareRow {
+    let row = |page: &str, description: Description| HardwareRow {
         icon: description.icon,
         title: description.title,
         summary: description.summary,
+        page: page.into(),
     };
-    rows.into_iter().map(row).collect()
+    let mut rows = vec![row("cpu", devices::processor(domain))];
+    rows.extend(devices::memory(domain).map(|memory| row("memory", memory)));
+    let mut others = Vec::new();
+    for (place, device) in domain
+        .devices_with_places()
+        .filter(|(_, device)| devices::is_important(device))
+    {
+        let drives = matches!(device.name(), "disk" | "interface");
+        let list = if drives { &mut rows } else { &mut others };
+        let page = editor::Page::device_key(&place);
+        list.extend(devices::describe(device).map(|description| row(&page, description)));
+    }
+    let screen = domain.graphics().next().map_or("video 0", |_| "graphics 0");
+    rows.extend(display(domain).map(|display| row(screen, display)));
+    rows.extend(others);
+    rows
 }
 
 /// The screens and the graphics card in one line.
@@ -134,6 +143,21 @@ mod tests {
                 ("TPM", "2.0 · emulated · tpm-crb"),
                 ("Shared Folder", "/srv/share · virtiofs"),
                 ("USB Device", "046d:c52b"),
+            ]
+        );
+        let pages: Vec<_> = rows.iter().map(|row| row.page.as_str()).collect();
+        assert_eq!(
+            pages,
+            [
+                "cpu",
+                "memory",
+                "disk 0",
+                "disk 1",
+                "interface 0",
+                "graphics 0",
+                "tpm 0",
+                "filesystem 0",
+                "hostdev 0",
             ]
         );
     }

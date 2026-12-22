@@ -1,0 +1,514 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+//! Rows that show and change one setting each.
+//!
+//! Every row reads its value from the definition again after any change, so
+//! rows that depend on each other, the XML view and Undo all stay in sync.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
+use std::rc::Rc;
+
+use adw::prelude::*;
+use gettextrs::gettext;
+use gtk::glib;
+use virtual_commando_libvirt::DomainEdit;
+use virtual_commando_xml::{Change, DeviceRef, DomainDef, Element, Item};
+
+use super::changes::touches_boot_order;
+use super::{Mark, VcHardwareEditor};
+
+/// Which part of the definition a row is about.
+#[derive(Clone, Debug)]
+pub enum Key {
+    None,
+    /// These paths of a part such as `os`. "=" is only its own text.
+    Setting(&'static str, &'static [&'static str]),
+    Device(DeviceRef, &'static [&'static str]),
+    BootOrder,
+    /// The new size of the disk at this place.
+    DiskSize(DeviceRef),
+}
+
+impl Key {
+    pub fn is_in(&self, changes: &[Change], definition: &DomainDef) -> bool {
+        let touches = |change: &Change, paths: &[&str]| {
+            change.values.iter().any(|value| {
+                paths.iter().any(|&path| match path {
+                    "=" => value.path.is_empty(),
+                    path => value.is_under(path),
+                })
+            })
+        };
+        changes.iter().any(|change| match (self, &change.item) {
+            (Self::None, _) => false,
+            (Self::Setting(name, paths), Item::Setting(other)) => {
+                name == other && touches(change, paths)
+            }
+            (
+                Self::Device(device, paths),
+                Item::Device {
+                    // Everything about a new device is new.
+                    old: Some(_),
+                    new: Some(new),
+                },
+            ) => device == new && touches(change, paths),
+            (Self::BootOrder, _) => touches_boot_order(change, definition),
+            _ => false,
+        })
+    }
+}
+
+pub fn dot() -> gtk::Widget {
+    gtk::Box::builder()
+        .css_classes(["status-dot", "paused"])
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .visible(false)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .build()
+        .upcast()
+}
+
+pub fn set_dot(dot: &gtk::Widget, mark: Mark) {
+    dot.set_visible(mark != Mark::None);
+    dot.set_tooltip_text(mark_text(mark).as_deref());
+}
+
+pub fn mark_text(mark: Mark) -> Option<String> {
+    match mark {
+        Mark::None => None,
+        Mark::Changed => Some(gettext("Changed")),
+        Mark::Waits => Some(gettext("Changed · applies after shutdown")),
+    }
+}
+
+type Update = Box<dyn Fn(&VcHardwareEditor)>;
+
+/// The right side of the editor for one page.
+pub struct Form {
+    editor: glib::WeakRef<VcHardwareEditor>,
+    page: adw::PreferencesPage,
+    group: RefCell<adw::PreferencesGroup>,
+    advanced: RefCell<Option<adw::ExpanderRow>>,
+    updates: RefCell<Vec<Update>>,
+    is_syncing: Cell<bool>,
+    /// The rows whose text cannot be used.
+    errors: RefCell<HashSet<usize>>,
+}
+
+impl Form {
+    pub fn new(editor: &VcHardwareEditor) -> Rc<Self> {
+        Rc::new(Self {
+            editor: editor.downgrade(),
+            page: adw::PreferencesPage::new(),
+            group: RefCell::default(),
+            advanced: RefCell::default(),
+            updates: RefCell::default(),
+            is_syncing: Cell::default(),
+            errors: RefCell::default(),
+        })
+    }
+
+    pub fn widget(&self) -> &adw::PreferencesPage {
+        &self.page
+    }
+
+    pub fn editor(&self) -> glib::WeakRef<VcHardwareEditor> {
+        self.editor.clone()
+    }
+
+    pub fn has_errors(&self) -> bool {
+        !self.errors.borrow().is_empty()
+    }
+
+    /// Makes every row show the current value.
+    pub fn sync(&self, editor: &VcHardwareEditor) {
+        if self.is_syncing.replace(true) {
+            return;
+        }
+        for update in &*self.updates.borrow() {
+            update(editor);
+        }
+        self.is_syncing.set(false);
+    }
+
+    /// The following rows go into a new group.
+    pub fn group(&self, title: &str, description: &str) -> adw::PreferencesGroup {
+        let group = adw::PreferencesGroup::builder().title(title).build();
+        if !description.is_empty() {
+            group.set_description(Some(description));
+        }
+        self.page.add(&group);
+        self.group.replace(group.clone());
+        self.advanced.take();
+        group
+    }
+
+    /// The following rows go behind an "Advanced" row, until the next group.
+    pub fn advanced(&self) {
+        let row = adw::ExpanderRow::builder()
+            .title(gettext("Advanced"))
+            .build();
+        self.group.borrow().add(&row);
+        self.advanced.replace(Some(row));
+    }
+
+    pub fn add(&self, row: &impl IsA<gtk::Widget>) {
+        match &*self.advanced.borrow() {
+            Some(advanced) => advanced.add_row(row),
+            None => self.group.borrow().add(row),
+        }
+    }
+
+    pub fn on_update(&self, update: impl Fn(&VcHardwareEditor) + 'static) {
+        self.updates.borrow_mut().push(Box::new(update));
+    }
+
+    pub fn show_if(
+        &self,
+        widget: &impl IsA<gtk::Widget>,
+        condition: impl Fn(&DomainEdit) -> bool + 'static,
+    ) {
+        let widget = widget.clone().upcast::<gtk::Widget>();
+        self.on_update(move |editor| {
+            widget.set_visible(editor.read(&condition).unwrap_or(false));
+        });
+    }
+
+    fn change(&self, change: impl FnOnce(&mut DomainEdit)) {
+        if !self.is_syncing.get()
+            && let Some(editor) = self.editor.upgrade()
+        {
+            editor.change(change);
+        }
+    }
+
+    /// Adds the dot, and says in the subtitle what it means.
+    fn track(&self, row: &impl IsA<adw::ActionRow>, help: &str, key: Key) {
+        let row = row.clone().upcast::<adw::ActionRow>();
+        row.set_use_markup(false);
+        row.set_subtitle(help);
+        let dot = dot();
+        row.add_prefix(&dot);
+        let help = help.to_owned();
+        self.on_update(move |editor| {
+            let mark = editor.mark(&key);
+            set_dot(&dot, mark);
+            row.set_subtitle(mark_text(mark).as_ref().unwrap_or(&help));
+        });
+    }
+
+    /// One of `options`. A current value that is not among them is added.
+    #[expect(clippy::too_many_arguments, reason = "every row needs all of them")]
+    pub fn choice<T: Clone + PartialEq + 'static>(
+        self: &Rc<Self>,
+        title: &str,
+        help: &str,
+        key: Key,
+        options: Vec<T>,
+        label: impl Fn(&T) -> String + 'static,
+        get: impl Fn(&DomainEdit) -> T + 'static,
+        set: impl Fn(&mut DomainEdit, &T) + 'static,
+    ) -> adw::ComboRow {
+        let texts: Vec<_> = options.iter().map(&label).collect();
+        let texts: Vec<_> = texts.iter().map(String::as_str).collect();
+        let model = gtk::StringList::new(&texts);
+        let row = adw::ComboRow::builder().title(title).model(&model).build();
+        if options.len() > 12 {
+            let text = gtk::PropertyExpression::new(
+                gtk::StringObject::static_type(),
+                gtk::Expression::NONE,
+                "string",
+            );
+            row.set_expression(Some(&text));
+            row.set_search_match_mode(gtk::StringFilterMatchMode::Substring);
+            row.set_enable_search(true);
+        }
+        self.track(&row, help, key);
+        let options = Rc::new(RefCell::new(options));
+        let weak = row.downgrade();
+        let known = Rc::clone(&options);
+        self.on_update(move |editor| {
+            let (Some(row), Some(value)) = (weak.upgrade(), editor.read(&get)) else {
+                return;
+            };
+            let position = known.borrow().iter().position(|option| *option == value);
+            let position = position.unwrap_or_else(|| {
+                model.append(&label(&value));
+                known.borrow_mut().push(value);
+                known.borrow().len() - 1
+            });
+            row.set_selected(position as u32);
+        });
+        let form = Rc::downgrade(self);
+        row.connect_selected_notify(move |row| {
+            let value = options.borrow().get(row.selected() as usize).cloned();
+            if let (Some(form), Some(value)) = (form.upgrade(), value) {
+                form.change(|edit| set(edit, &value));
+            }
+        });
+        self.add(&row);
+        row
+    }
+
+    pub fn switch(
+        self: &Rc<Self>,
+        title: &str,
+        help: &str,
+        key: Key,
+        get: impl Fn(&DomainEdit) -> bool + 'static,
+        set: impl Fn(&mut DomainEdit, bool) + 'static,
+    ) -> adw::SwitchRow {
+        let row = adw::SwitchRow::builder().title(title).build();
+        self.track(&row, help, key);
+        let weak = row.downgrade();
+        self.on_update(move |editor| {
+            if let (Some(row), Some(value)) = (weak.upgrade(), editor.read(&get)) {
+                row.set_active(value);
+            }
+        });
+        let form = Rc::downgrade(self);
+        row.connect_active_notify(move |row| {
+            if let Some(form) = form.upgrade() {
+                form.change(|edit| set(edit, row.is_active()));
+            }
+        });
+        self.add(&row);
+        row
+    }
+
+    /// `range` has the lowest and highest value and the size of a step.
+    pub fn number(
+        self: &Rc<Self>,
+        title: &str,
+        help: &str,
+        key: Key,
+        range: (u64, u64, u64),
+        get: impl Fn(&DomainEdit) -> u64 + 'static,
+        set: impl Fn(&mut DomainEdit, u64) + 'static,
+    ) -> adw::SpinRow {
+        let (min, max, step) = range;
+        let adjustment = gtk::Adjustment::new(
+            min as f64,
+            min as f64,
+            max as f64,
+            step as f64,
+            step as f64 * 4.0,
+            0.0,
+        );
+        let row = adw::SpinRow::builder()
+            .title(title)
+            .adjustment(&adjustment)
+            .numeric(true)
+            .build();
+        self.track(&row, help, key);
+        let weak = row.downgrade();
+        self.on_update(move |editor| {
+            if let (Some(row), Some(value)) = (weak.upgrade(), editor.read(&get)) {
+                let value = value as f64;
+                // The host may have allowed more or less in the past.
+                adjustment.set_lower(value.min(adjustment.lower()));
+                adjustment.set_upper(value.max(adjustment.upper()));
+                if row.value() != value {
+                    row.set_value(value);
+                }
+            }
+        });
+        let form = Rc::downgrade(self);
+        row.connect_value_notify(move |row| {
+            if let Some(form) = form.upgrade() {
+                form.change(|edit| set(edit, row.value() as u64));
+            }
+        });
+        self.add(&row);
+        row
+    }
+
+    /// `check` returns what is wrong with a text. Such a text is not used.
+    pub fn text(
+        self: &Rc<Self>,
+        title: &str,
+        key: Key,
+        check: impl Fn(&DomainEdit, &str) -> Option<String> + 'static,
+        get: impl Fn(&DomainEdit) -> String + 'static,
+        set: impl Fn(&mut DomainEdit, &str) + 'static,
+    ) -> adw::EntryRow {
+        let row = adw::EntryRow::builder().title(title).build();
+        let id = self.updates.borrow().len();
+        let dot = dot();
+        row.add_prefix(&dot);
+        let problem = gtk::Image::builder()
+            .icon_name("dialog-warning-symbolic")
+            .visible(false)
+            .build();
+        row.add_suffix(&problem);
+        let weak = row.downgrade();
+        let form = Rc::downgrade(self);
+        self.on_update(move |editor| {
+            let (Some(row), Some(form)) = (weak.upgrade(), form.upgrade()) else {
+                return;
+            };
+            set_dot(&dot, editor.mark(&key));
+            let value = editor.read(&get).unwrap_or_default();
+            if !form.errors.borrow().contains(&id) && row.text() != value {
+                row.set_text(&value);
+            }
+        });
+        let form = Rc::downgrade(self);
+        row.connect_changed(move |row| {
+            let Some(form) = form.upgrade() else { return };
+            let Some(editor) = form.editor.upgrade() else {
+                return;
+            };
+            if form.is_syncing.get() {
+                return;
+            }
+            let text = row.text();
+            let wrong = editor.read(|edit| check(edit, &text)).flatten();
+            problem.set_visible(wrong.is_some());
+            problem.set_tooltip_text(wrong.as_deref());
+            let description = wrong.clone().unwrap_or_default();
+            row.upcast_ref::<gtk::Widget>()
+                .update_property(&[gtk::accessible::Property::Description(&description)]);
+            if wrong.is_some() {
+                row.add_css_class("error");
+                form.errors.borrow_mut().insert(id);
+                editor.update_buttons();
+            } else {
+                row.remove_css_class("error");
+                form.errors.borrow_mut().remove(&id);
+                form.change(|edit| set(edit, &text));
+            }
+        });
+        self.add(&row);
+        row
+    }
+
+    /// Something that is only there to read, or that a button at its end
+    /// changes.
+    pub fn info(
+        &self,
+        title: &str,
+        key: Key,
+        get: impl Fn(&VcHardwareEditor) -> String + 'static,
+    ) -> adw::ActionRow {
+        let row = adw::ActionRow::builder()
+            .title(title)
+            .use_markup(false)
+            .subtitle_selectable(true)
+            .css_classes(["property"])
+            .build();
+        let dot = dot();
+        row.add_prefix(&dot);
+        let weak = row.downgrade();
+        self.on_update(move |editor| {
+            set_dot(&dot, editor.mark(&key));
+            if let Some(row) = weak.upgrade() {
+                row.set_subtitle(&get(editor));
+            }
+        });
+        self.add(&row);
+        row
+    }
+
+    /// A button at the end of `row`.
+    pub fn button(
+        &self,
+        row: &impl IsA<gtk::Widget>,
+        label: &str,
+        react: impl Fn(&VcHardwareEditor) + 'static,
+    ) -> gtk::Button {
+        let button = gtk::Button::builder()
+            .label(label)
+            .use_underline(true)
+            .valign(gtk::Align::Center)
+            .build();
+        let editor = self.editor.clone();
+        button.connect_clicked(move |_| {
+            if let Some(editor) = editor.upgrade() {
+                react(&editor);
+            }
+        });
+        if let Some(row) = row.dynamic_cast_ref::<adw::ActionRow>() {
+            row.add_suffix(&button);
+        } else if let Some(row) = row.dynamic_cast_ref::<adw::EntryRow>() {
+            row.add_suffix(&button);
+        }
+        button
+    }
+}
+
+/// For a text that can be anything.
+pub fn anything(_: &DomainEdit, _: &str) -> Option<String> {
+    None
+}
+
+pub fn not_empty(_: &DomainEdit, text: &str) -> Option<String> {
+    text.trim()
+        .is_empty()
+        .then(|| gettext("This cannot be empty"))
+}
+
+/// For the full path of something on the host.
+pub fn absolute_path(_: &DomainEdit, text: &str) -> Option<String> {
+    (!text.starts_with('/')).then(|| gettext("The path has to start with “/”"))
+}
+
+/// Reads something of the device at `place`. The device can be gone for a
+/// moment, until the page changes.
+pub fn get<T: Default, R: Fn(&Element) -> T + Clone + 'static>(
+    place: &DeviceRef,
+    read: R,
+) -> impl Fn(&DomainEdit) -> T + Clone + use<T, R> {
+    let place = place.clone();
+    move |edit| {
+        let device = edit.definition.device(&place);
+        device.map(&read).unwrap_or_default()
+    }
+}
+
+/// Changes something of the device at `place`.
+pub fn set<T, W: Fn(&mut Element, T) + 'static>(
+    place: &DeviceRef,
+    write: W,
+) -> impl Fn(&mut DomainEdit, T) + use<T, W> {
+    let place = place.clone();
+    move |edit, value| {
+        if let Some(device) = edit.definition.device_mut(&place) {
+            write(device, value);
+        }
+    }
+}
+
+/// The same as `set`, for values that are borrowed.
+pub fn set_to<T: ?Sized, W: Fn(&mut Element, &T) + 'static>(
+    place: &DeviceRef,
+    write: W,
+) -> impl Fn(&mut DomainEdit, &T) + use<T, W> {
+    let place = place.clone();
+    move |edit, value| {
+        if let Some(device) = edit.definition.device_mut(&place) {
+            write(device, value);
+        }
+    }
+}
+
+/// An empty text means that nothing is set.
+pub fn non_empty(text: &str) -> Option<&str> {
+    Some(text.trim()).filter(|text| !text.is_empty())
+}
+
+/// The label for a choice where nothing is set.
+pub fn or_default<T: ToString>(value: &Option<T>) -> String {
+    value
+        .as_ref()
+        .map_or_else(|| gettext("Default"), T::to_string)
+}
+
+/// Whether the host can do something. When it does not tell anything, that is
+/// left to libvirt.
+pub fn offers<T: PartialEq>(host: Option<&Vec<T>>, wanted: &T) -> bool {
+    host.is_none_or(|host| host.is_empty() || host.contains(wanted))
+}

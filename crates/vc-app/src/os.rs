@@ -6,6 +6,36 @@
 
 use gettextrs::gettext;
 
+/// What the settings of a VM offer. Any other ID also works.
+pub const KNOWN: &[&str] = &[
+    "http://almalinux.org/almalinux/10",
+    "http://alpinelinux.org/alpinelinux/3.23",
+    "http://archlinux.org/archlinux/rolling",
+    "http://centos.org/centos-stream/10",
+    "http://debian.org/debian/13",
+    "http://debian.org/debian/12",
+    "http://fedoraproject.org/fedora/44",
+    "http://fedoraproject.org/fedora/43",
+    "http://freebsd.org/freebsd/15.0",
+    "http://libosinfo.org/linux/2024",
+    "http://nixos.org/nixos/unstable",
+    "http://openbsd.org/openbsd/7.8",
+    "http://opensuse.org/opensuse/16.0",
+    "http://opensuse.org/tumbleweed",
+    "http://redhat.com/rhel/10.0",
+    "http://redhat.com/rhel/9.6",
+    "http://rockylinux.org/rocky/10",
+    "http://ubuntu.com/ubuntu/26.04",
+    "http://ubuntu.com/ubuntu/25.10",
+    "http://ubuntu.com/ubuntu/24.04",
+    "http://microsoft.com/win/11",
+    "http://microsoft.com/win/10",
+    "http://microsoft.com/win/7",
+    "http://microsoft.com/win/2k25",
+    "http://microsoft.com/win/2k22",
+    "http://microsoft.com/win/2k19",
+];
+
 pub fn unknown() -> String {
     gettext("Unknown OS")
 }

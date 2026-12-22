@@ -131,3 +131,19 @@
   padding: 0;
   border-radius: 9px;
 }
+
+/* The hardware editor. */
+.waiting-bar {
+  padding: 6px 12px;
+  color: var(--warning-fg-color);
+  background: color-mix(in srgb, var(--warning-bg-color) 35%, var(--window-bg-color));
+}
+.waiting-bar,
+.waiting-bar button {
+  color: var(--window-fg-color);
+}
+.xml-view textview,
+.xml-view textview > text,
+.xml-view textview gutter {
+  background: transparent;
+}

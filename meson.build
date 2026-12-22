@@ -19,6 +19,7 @@ i18n = import('i18n')
 
 # Minimum versions come from Debian 13 (doc 04, section 10.1).
 dependency('gtk4', version: '>= 4.18')
+dependency('gtksourceview-5', version: '>= 5.16')
 dependency('libadwaita-1', version: '>= 1.7')
 dependency('libvirt', version: '>= 11.3')
 

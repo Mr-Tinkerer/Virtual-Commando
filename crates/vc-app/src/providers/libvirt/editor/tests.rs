@@ -1,0 +1,373 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+//! The editor on libvirt's test driver, which keeps VMs only in memory.
+
+use std::sync::Arc;
+
+use virtual_commando_core::{ProviderRegistry, Uri};
+use virtual_commando_xml::{Disk, DiskBus, Element, Interface};
+
+use super::add::Kind;
+use super::*;
+use crate::library::{ConnectionState, Library, items};
+use crate::ui_tests::{set_up, settle, texts, wait_until};
+use crate::widgets::VcXmlView;
+
+const VM: &str = r"<domain type='test'>
+  <name>web</name>
+  <uuid>6695eb01-f6a4-8304-79aa-97f2502e193f</uuid>
+  <description>Two
+lines &amp; more</description>
+  <memory unit='KiB'>2097152</memory>
+  <currentMemory unit='KiB'>1048576</currentMemory>
+  <vcpu placement='static' current='2'>4</vcpu>
+  <os>
+    <type arch='x86_64' machine='q35'>hvm</type>
+    <boot dev='hd'/>
+    <bootmenu enable='yes'/>
+  </os>
+  <cpu mode='custom' match='exact'><model fallback='allow'>Nehalem</model></cpu>
+  <on_poweroff>destroy</on_poweroff>
+  <devices>
+    <disk type='file' device='disk'>
+      <driver name='qemu' type='qcow2' cache='writeback' discard='unmap'/>
+      <source file='/images/web.qcow2'/>
+      <target dev='vda' bus='virtio'/>
+      <serial>abc</serial>
+    </disk>
+    <disk type='file' device='cdrom'>
+      <driver name='qemu' type='raw'/>
+      <source file='/images/debian.iso'/>
+      <target dev='sda' bus='sata'/>
+      <readonly/>
+    </disk>
+    <disk type='network' device='disk'>
+      <driver name='qemu' type='raw'/>
+      <source protocol='nbd' name='x'><host name='example.org' port='10809'/></source>
+      <target dev='vdb' bus='virtio'/>
+    </disk>
+    <filesystem type='mount' accessmode='mapped'>
+      <source dir='/srv/share'/>
+      <target dir='share'/>
+    </filesystem>
+    <interface type='network'>
+      <mac address='52:54:00:11:22:33'/>
+      <source network='default'/>
+      <model type='e1000e'/>
+      <link state='down'/>
+    </interface>
+    <interface type='bridge'>
+      <mac address='52:54:00:11:22:34'/>
+      <source bridge='br7'/>
+      <model type='ne2k_pci'/>
+    </interface>
+    <channel type='unix'>
+      <target type='virtio' name='org.qemu.guest_agent.0'/>
+    </channel>
+    <input type='tablet' bus='usb'/>
+    <tpm model='tpm-tis'><backend type='passthrough'><device path='/dev/tpm3'/></backend></tpm>
+    <graphics type='vnc' port='-1' autoport='yes' listen='127.0.0.1'>
+      <listen type='address' address='127.0.0.1'/>
+    </graphics>
+    <sound model='ich9'/>
+    <video><model type='qxl' ram='65536' vram='65536' vgamem='16384' heads='2' primary='yes'/></video>
+    <hostdev mode='subsystem' type='usb' managed='yes'>
+      <source><vendor id='0x046d'/><product id='0xc52b'/></source>
+    </hostdev>
+    <watchdog model='itco' action='reset'/>
+    <memballoon model='virtio'/>
+    <rng model='virtio'>
+      <rate bytes='1024' period='2000'/>
+      <backend model='egd' type='tcp'><source mode='connect' host='10.0.0.1' service='708'/></backend>
+    </rng>
+  </devices>
+</domain>";
+
+struct Setup {
+    _library: Library,
+    window: gtk::Window,
+    editor: VcHardwareEditor,
+}
+
+impl Setup {
+    fn new(page: Option<&str>) -> Self {
+        set_up();
+        // Every process has its own.
+        let name = format!("virtual-commando-{}.xml", std::process::id());
+        let file = std::env::temp_dir().join(name);
+        let network = "<network><name>default</name><uuid>6695eb01-f6a4-8304-79aa-97f2502e1930</uuid>\
+                       <forward/><bridge name='virbr0'/><ip address='192.168.122.1' netmask='255.255.255.0'/></network>";
+        let isolated = "<network><name>lab</name><uuid>6695eb01-f6a4-8304-79aa-97f2502e1931</uuid>\
+                        <bridge name='virbr1'/><ip address='192.168.123.1' netmask='255.255.255.0'/></network>";
+        let pool = "<pool type='dir'><name>images</name><uuid>6695eb01-f6a4-8304-79aa-97f2502e1932</uuid>\
+                    <target><path>/images</path></target></pool>";
+        let node = format!("<node>{VM}{network}{isolated}{pool}</node>");
+        std::fs::write(&file, node).unwrap();
+
+        let mut registry = ProviderRegistry::new();
+        registry.register(Arc::new(virtual_commando_libvirt::LibvirtProvider));
+        let library = Library::new(registry);
+        let uri = format!("test://{}", file.display());
+        let connection = library.add(Uri::parse(&uri).unwrap());
+        connection.open();
+        wait_until(|| connection.state() == ConnectionState::Connected);
+        std::fs::remove_file(&file).unwrap();
+        let vms = items::<VcVm>(connection.vms());
+        let window = gtk::Window::builder()
+            .default_width(1100)
+            .default_height(800)
+            .child(&adw::Bin::new())
+            .build();
+        window.present();
+        let editor = open(&window.child().unwrap(), &vms[0], page);
+        wait_until(|| editor.imp().current_form.borrow().is_some());
+        settle();
+        Self {
+            _library: library,
+            window,
+            editor,
+        }
+    }
+
+    fn definition(&self) -> DomainDef {
+        self.editor.read(|edit| edit.definition.clone()).unwrap()
+    }
+
+    fn pages(&self) -> Vec<Page> {
+        let items = self.editor.imp().items.borrow();
+        items.iter().map(|(page, _)| page.clone()).collect()
+    }
+
+    fn show(&self, page: Page) {
+        self.editor.show_page(page);
+        settle();
+    }
+
+    /// The row with this title on the current page.
+    fn row<T: IsA<gtk::Widget> + IsA<adw::PreferencesRow>>(&self, title: &str) -> T {
+        fn find<T: IsA<gtk::Widget> + IsA<adw::PreferencesRow>>(
+            widget: &gtk::Widget,
+            title: &str,
+        ) -> Option<T> {
+            if let Some(row) = widget.downcast_ref::<T>()
+                && row.title() == title
+                && row.is_visible()
+            {
+                return Some(row.clone());
+            }
+            let mut child = widget.first_child();
+            while let Some(widget) = child {
+                if let Some(found) = find(&widget, title) {
+                    return Some(found);
+                }
+                child = widget.next_sibling();
+            }
+            None
+        }
+        let form = self.editor.imp().form.child().expect("a form");
+        find(&form, title).unwrap_or_else(|| panic!("no row {title}: {:#?}", texts(&form)))
+    }
+
+    fn device(&self, tag: &str) -> Element {
+        let definition = self.definition();
+        definition.device(&DeviceRef::new(tag, 0)).unwrap().clone()
+    }
+
+    fn banner(&self) -> Option<String> {
+        let imp = self.editor.imp();
+        let is_shown = imp.waiting.reveals_child();
+        is_shown.then(|| imp.waiting_text.label().into())
+    }
+}
+
+impl Drop for Setup {
+    fn drop(&mut self) {
+        self.editor.force_close();
+        self.window.destroy();
+    }
+}
+
+#[gtk::test]
+fn looking_at_every_page_changes_nothing() {
+    let setup = Setup::new(Some("disk 1"));
+    assert_eq!(setup.editor.page(), Page::Device(DeviceRef::new("disk", 1)));
+    let before = setup.definition().xml();
+    let pages = setup.pages();
+    assert!(pages.len() > 15, "{pages:#?}");
+    for page in pages {
+        setup.show(page.clone());
+        assert_eq!(setup.editor.page(), page);
+        assert!(!setup.editor.has_changes(), "{page:?}");
+        setup.editor.show_xml_mode();
+        settle();
+        assert!(!setup.editor.has_changes(), "{page:?} as XML");
+        setup.editor.imp().mode.set_active_name(Some("settings"));
+        settle();
+    }
+    assert_eq!(setup.definition().xml(), before);
+    assert_eq!(setup.banner(), None);
+}
+
+#[gtk::test]
+fn forms_and_xml_stay_in_sync() {
+    let setup = Setup::new(Some("interface 0"));
+    let imp = setup.editor.imp();
+    setup
+        .row::<adw::SwitchRow>("Cable connected")
+        .set_active(true);
+    assert!(Interface(&setup.device("interface")).link_up());
+    assert!(imp.apply_button.is_sensitive());
+
+    setup.editor.show_xml_mode();
+    settle();
+    let view: VcXmlView = imp.xml_view.get();
+    assert!(!view.text().contains("<link"), "{}", view.text());
+    let edit = |from: &str, to: &str| {
+        let text = view.text();
+        assert!(text.contains(from), "{text}");
+        view.type_text(&text.replace(from, to));
+        settle();
+    };
+    edit("e1000e", "virtio");
+    assert_eq!(setup.device("interface").get("model@type"), Some("virtio"));
+
+    // Half of a tag.
+    edit("</interface>", "</inter");
+    assert!(!imp.apply_button.is_sensitive() && imp.revert_button.is_sensitive());
+    assert!(!imp.mode.is_sensitive());
+    edit("</inter", "</interface>");
+    assert!(imp.apply_button.is_sensitive());
+
+    imp.mode.set_active_name(Some("settings"));
+    settle();
+    let model: adw::ComboRow = setup.row("Model");
+    let selected = model.selected_item().and_downcast::<gtk::StringObject>();
+    assert_eq!(selected.unwrap().string(), "virtio");
+
+    // A wrong text blocks Apply, and changes nothing.
+    let mac: adw::EntryRow = setup.row("MAC address");
+    mac.set_text("52:54");
+    assert!(!imp.apply_button.is_sensitive());
+    assert_eq!(
+        setup.device("interface").get("mac@address"),
+        Some("52:54:00:11:22:33")
+    );
+    mac.set_text("52:54:00:aa:bb:cc");
+    assert!(imp.apply_button.is_sensitive());
+
+    setup.editor.revert();
+    wait_until(|| !setup.editor.has_changes());
+    settle();
+    assert_eq!(
+        setup.row::<adw::EntryRow>("MAC address").text(),
+        "52:54:00:11:22:33"
+    );
+}
+
+#[gtk::test]
+fn what_waits_can_be_undone() {
+    let setup = Setup::new(Some("disk 0"));
+    let bus: adw::ComboRow = setup.row("Bus");
+    let sata = (0..bus.model().unwrap().n_items())
+        .find(|&position| {
+            let item = bus.model().unwrap().item(position);
+            item.and_downcast::<gtk::StringObject>().unwrap().string() == "SATA"
+        })
+        .expect("SATA");
+    bus.set_selected(sata);
+    settle();
+    assert_eq!(
+        Disk(&setup.device("disk")).bus(),
+        Some(DiskBus::Sata),
+        "the bus"
+    );
+    let banner = setup.banner().expect("a banner");
+    assert!(banner.contains("Hard Disk › Bus"), "{banner}");
+    let groups = setup.editor.imp().groups.borrow().clone();
+    let line = &groups[0].lines[0];
+    assert_eq!((line.old.as_str(), line.new.as_str()), ("VirtIO", "SATA"));
+
+    setup.editor.show_page(Page::Cpu);
+    setup.row::<adw::SpinRow>("Maximum").set_value(8.0);
+    settle();
+    let banner = setup.banner().expect("a banner");
+    assert!(banner.contains("2 changes"), "{banner}");
+    let groups = setup.editor.imp().groups.borrow().clone();
+    let cpu = groups.iter().find(|group| group.page == Some(Page::Cpu));
+    let line = &cpu.unwrap().lines[0];
+    assert_eq!(
+        (line.old.as_str(), line.new.as_str()),
+        ("2, up to 4", "2, up to 8")
+    );
+
+    setup.editor.undo(&line.undo);
+    settle();
+    assert_eq!(setup.definition().max_vcpus(), 4);
+    setup.editor.undo_all();
+    settle();
+    assert_eq!(setup.banner(), None);
+    assert!(
+        !setup.editor.has_changes(),
+        "{:#?}",
+        setup.editor.imp().unsaved.borrow()
+    );
+}
+
+#[gtk::test]
+fn every_kind_of_device_can_be_added() {
+    let setup = Setup::new(None);
+    let context = glib::MainContext::default();
+    for kind in [
+        Kind::HardDisk,
+        Kind::CdDrive,
+        Kind::NetworkCard,
+        Kind::UsbDevice,
+        Kind::SharedFolder,
+        Kind::RandomNumbers,
+        Kind::SpiceAgent,
+        Kind::HardDisk,
+    ] {
+        let before = setup.definition().devices().count();
+        context.block_on(add::add(&setup.editor, kind));
+        settle();
+        // A disk can bring its controller.
+        assert!(setup.definition().devices().count() > before, "{kind:?}");
+        assert!(matches!(setup.editor.page(), Page::Device(_)), "{kind:?}");
+    }
+    let volumes: Vec<_> = setup
+        .editor
+        .read(|edit| edit.new_volumes().map(|new| new.path.clone()).collect())
+        .unwrap();
+    assert_eq!(volumes, ["/images/web.qcow2", "/images/web-2.qcow2"]);
+    setup
+        .row::<adw::EntryRow>("New image")
+        .set_text("data.qcow2");
+    setup.row::<adw::SpinRow>("Size (GiB)").set_value(7.0);
+    settle();
+    let last = setup.editor.read(|edit| edit.new_volumes().last().cloned());
+    let last = last.flatten().unwrap();
+    assert_eq!(last.path, "/images/data.qcow2");
+    assert_eq!(last.definition.capacity(), Some(7 << 30));
+
+    let place = match setup.editor.page() {
+        Page::Device(place) => place,
+        page => panic!("{page:?}"),
+    };
+    setup.editor.remove(&place);
+    settle();
+    let left = setup.editor.read(|edit| edit.new_volumes().count());
+    assert_eq!(left, Some(1));
+}
+
+#[gtk::test]
+fn applied_changes_reach_the_vm() {
+    let setup = Setup::new(None);
+    setup.row::<adw::EntryRow>("Title").set_text("Web & more");
+    let context = glib::MainContext::default();
+    assert!(context.block_on(setup.editor.apply()));
+    settle();
+    assert!(!setup.editor.has_changes());
+    wait_until(|| setup.editor.vm().display_name() == "Web & more");
+    assert_eq!(setup.definition().title(), Some("Web & more"));
+}
