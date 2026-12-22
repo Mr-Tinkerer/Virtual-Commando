@@ -19,6 +19,10 @@ pub struct Capabilities {
     /// Start with the host only the next time it boots.
     pub autostart_once: bool,
 
+    pub rename: bool,
+    /// Besides VMs, it can also delete their disks.
+    pub delete: bool,
+
     pub snapshots: Option<SnapshotSupport>,
     pub hot_plug: HotPlug,
     /// Changes to a running VM can wait until it restarts.

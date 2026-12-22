@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+//! Deleting VMs on libvirt's test driver, which has storage pools without
+//! real files. All tests share its state, so each uses its own objects.
+
+use std::sync::Arc;
+
+use virt::connect::Connect;
+use virt::storage_vol::StorageVol;
+use virtual_commando_core::test_support::block_on;
+use virtual_commando_core::test_support::conformance::{Model, finish};
+use virtual_commando_core::{
+    AuthBroker, Connection, DeletePlan, ErrorKind, KeepReason, Provider, Uri, VmFileKind, VmId,
+    VmSummary,
+};
+use virtual_commando_libvirt::LibvirtProvider;
+
+struct Host {
+    connection: Arc<dyn Connection>,
+    /// Plays another program.
+    virsh: Connect,
+    model: Model,
+}
+
+impl Host {
+    fn new() -> Self {
+        let uri = Uri::parse("test:///default").unwrap();
+        let connection = block_on(LibvirtProvider.connect(&uri, AuthBroker::unattended())).unwrap();
+        let mut model = Model::new(&connection);
+        model.sync();
+        Self {
+            connection,
+            virsh: Connect::open(Some("test:///default")).unwrap(),
+            model,
+        }
+    }
+
+    fn volume(&self, name: &str, more: &str) -> (StorageVol, String) {
+        let pool = self
+            .virsh
+            .lookup_storage_pool_by_name("default-pool")
+            .unwrap();
+        let xml = format!(
+            "<volume><name>{name}</name><capacity unit='M'>1</capacity>\
+             <allocation unit='M'>1</allocation>{more}</volume>"
+        );
+        let volume = StorageVol::create_xml(&pool, &xml, 0).unwrap();
+        let path = volume.path().unwrap();
+        (volume, path)
+    }
+
+    fn vm(&mut self, name: &str, devices: &str) -> VmSummary {
+        let xml = format!(
+            "<domain type='test'><name>{name}</name><memory>1024</memory>\
+             <os><type>hvm</type></os><devices>{devices}</devices></domain>"
+        );
+        let domain = self.virsh.define_domain_xml(&xml).unwrap();
+        let id = VmId::new(domain.uuid_string().unwrap());
+        self.model
+            .wait_for("the new VM", |model, _| model.vms.contains_key(&id));
+        self.model.vms[&id].clone()
+    }
+
+    fn plan(&self, vm: &VmSummary) -> DeletePlan {
+        block_on(self.connection.delete_plan(&vm.id)).unwrap()
+    }
+
+    fn exists(&self, path: &str) -> bool {
+        self.virsh.lookup_storage_vol_by_path(path).is_ok()
+    }
+}
+
+fn disk(path: &str, target: &str) -> String {
+    format!(
+        "<disk type='file' device='disk'><source file='{path}'/><target dev='{target}'/></disk>"
+    )
+}
+
+#[test]
+fn a_vm_goes_with_the_files_that_were_picked() {
+    let mut host = Host::new();
+    let (_, system) = host.volume("delete-system", "");
+    let (_, data) = host.volume("delete-data", "");
+    let (_, iso) = host.volume("delete-iso", "");
+    let vm = host.vm(
+        "delete-me",
+        &format!(
+            "{}{}<disk type='file' device='cdrom'><source file='{iso}'/><target dev='hdc'/></disk>",
+            disk(&system, "vda"),
+            disk(&data, "vdb")
+        ),
+    );
+
+    let plan = host.plan(&vm);
+    let paths: Vec<_> = plan.files.iter().map(|file| file.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        [&system, &data],
+        "an ISO image is not part of the VM"
+    );
+    assert_eq!(plan.files[0].kind, VmFileKind::Disk("vda".into()));
+    assert!(plan.files[0].size.is_some());
+    assert_eq!(plan.files[0].keep, None, "{:?}", plan.files);
+
+    let domain = host.virsh.lookup_domain_by_name("delete-me").unwrap();
+    domain.create().unwrap();
+    let error = finish(&host.connection.delete(&vm, plan.files.clone())).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidState);
+    assert!(host.exists(&system));
+    domain.destroy().unwrap();
+
+    finish(&host.connection.delete(&vm, plan.files[..1].to_vec())).unwrap();
+    host.model
+        .wait_for("the removal", |model, _| !model.vms.contains_key(&vm.id));
+    assert!(!host.exists(&system));
+    assert!(host.exists(&data) && host.exists(&iso));
+}
+
+#[test]
+fn files_that_others_need_are_flagged() {
+    let mut host = Host::new();
+    let (_, shared) = host.volume("keep-shared", "");
+    let (_, base) = host.volume("keep-base", "");
+    let backing = format!("<backingStore><path>{base}</path><format type='raw'/></backingStore>");
+    host.volume("keep-overlay", &backing);
+    let devices = format!(
+        "{}{}{}{}",
+        disk(&shared, "vda"),
+        disk(&base, "vdb"),
+        "<disk type='network' device='disk'><source protocol='nbd' name='x'>\
+         <host name='example.org'/></source><target dev='vdc'/></disk>",
+        "<disk type='block' device='disk'><source dev='/dev/sdz'/><target dev='vdd'/></disk>",
+    );
+    let vm = host.vm("keep-mine", &devices);
+    let other = host.vm("keep-other", &disk(&shared, "vda"));
+
+    let plan = host.plan(&vm);
+    let reasons: Vec<_> = plan.files.iter().map(|file| file.keep.clone()).collect();
+    assert_eq!(
+        reasons,
+        [
+            Some(KeepReason::UsedBy("keep-other".into())),
+            Some(KeepReason::BackingFileOf("keep-overlay".into())),
+            Some(KeepReason::OutOfReach),
+            Some(KeepReason::OutOfReach),
+        ]
+    );
+    let other_plan = host.plan(&other);
+    assert_eq!(
+        other_plan.files[0].keep,
+        Some(KeepReason::UsedBy("keep-mine".into()))
+    );
+}
+
+#[test]
+fn a_file_that_someone_uses_by_now_stops_it() {
+    let mut host = Host::new();
+    let (_, path) = host.volume("late-disk", "");
+    let vm = host.vm("late-mine", &disk(&path, "vda"));
+    let plan = host.plan(&vm);
+    assert_eq!(plan.files[0].keep, None);
+
+    host.vm("late-other", &disk(&path, "vda"));
+    let error = finish(&host.connection.delete(&vm, plan.files)).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Conflict);
+    assert!(host.exists(&path));
+    assert!(host.virsh.lookup_domain_by_name("late-mine").is_ok());
+}

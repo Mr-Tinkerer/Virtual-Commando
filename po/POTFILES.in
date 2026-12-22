@@ -32,10 +32,12 @@ crates/vc-app/src/widgets/host_card.rs
 crates/vc-app/src/widgets/job_row.rs
 crates/vc-app/src/widgets/jobs_card.rs
 crates/vc-core/src/error.rs
+crates/vc-core/src/name.rs
 crates/vc-core/src/registry.rs
 crates/vc-core/src/uri.rs
 crates/vc-libvirt/src/apply.rs
 crates/vc-libvirt/src/connection.rs
+crates/vc-libvirt/src/delete.rs
 crates/vc-libvirt/src/error.rs
 crates/vc-libvirt/src/open.rs
 crates/vc-libvirt/src/setup.rs

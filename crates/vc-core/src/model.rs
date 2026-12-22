@@ -3,6 +3,7 @@
 
 use std::any::Any;
 use std::fmt;
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use crate::VcError;
@@ -84,6 +85,44 @@ impl PowerAction {
     ];
 }
 
+/// Whether a VM starts together with its host.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Autostart {
+    #[default]
+    Never,
+    /// Only the next time the host starts.
+    Once,
+    Always,
+}
+
+/// Something that the app remembers about a VM. `None` removes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AppMetadata {
+    /// The sidebar folder.
+    Folder(Option<String>),
+    /// The icon to use instead of the one for its OS.
+    Icon(Option<String>),
+    Notes(Option<String>),
+}
+
+/// The IP addresses of a running VM.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuestAddresses {
+    /// Never empty. The most useful one comes first.
+    pub addresses: Vec<IpAddr>,
+    pub source: AddressSource,
+}
+
+/// How the host knows an address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AddressSource {
+    GuestAgent,
+    /// The host's own DHCP server gave it out.
+    DhcpLease,
+    /// The host has seen it on the network, and it may be old.
+    HostArp,
+}
+
 /// The provider's own data about a VM. Only that provider's crate and UI know
 /// which type is in it.
 #[derive(Clone)]
@@ -117,9 +156,11 @@ pub struct VmSummary {
     pub os: Option<String>,
     /// Whether it is still there after it stops.
     pub persistent: bool,
-    pub autostart: bool,
+    pub autostart: Autostart,
     pub has_saved_state: bool,
     pub agent_connected: bool,
+    /// The name it gets when it is off, see `Connection::rename`.
+    pub pending_rename: Option<String>,
     /// Whether some settings only change after it shuts down.
     pub pending_changes: bool,
     pub vcpus: Option<u32>,

@@ -10,6 +10,8 @@ use adw::subclass::prelude::*;
 use gettextrs::gettext;
 use gtk::{CompositeTemplate, glib};
 
+use virtual_commando_core::Autostart;
+
 use crate::library::{VcVm, watch};
 use crate::providers::{self, HardwareRow};
 use crate::widgets::{VcOsTile, set_status_class};
@@ -107,7 +109,7 @@ impl VcVmDetails {
         let status = pill(&vm.status().text());
         set_status_class(&status, vm.status());
         imp.pills.append(&status);
-        if summary.autostart {
+        if summary.autostart != Autostart::Never {
             imp.pills.append(&pill(&gettext("Autostart")));
         }
         if !summary.persistent {

@@ -3,16 +3,18 @@
 
 use std::any::Any;
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::thread;
 
 use async_channel::Receiver;
 use gettextrs::gettext;
 use virt::connect::Connect;
 use virt::error::Error;
+use virtual_commando_core::job::{self, JobContext, JobHandle, JobSpec};
 use virtual_commando_core::{
-    AuthBroker, BoxFuture, Capabilities, Connection, ConsoleKind, ConsoleSource, ErrorKind,
-    HostInfo, ModelUpdate, PowerAction, ProviderId, Uri, VcError, VmId,
+    AppMetadata, AuthBroker, Autostart, BoxFuture, Capabilities, Connection, ConsoleKind,
+    ConsoleSource, DeletePlan, ErrorKind, GuestAddresses, HostInfo, ModelUpdate, PowerAction,
+    ProviderId, Uri, VcError, VmFile, VmId, VmSummary,
 };
 use virtual_commando_xml::{DomainDef, VolumeDef};
 
@@ -23,7 +25,7 @@ use crate::options::{self, DiskSize, HostOptions};
 use crate::provider::PROVIDER_ID;
 use crate::sync::{Message, Shared, Sync};
 use crate::workers::WorkerPool;
-use crate::{console, host, open};
+use crate::{console, delete, host, manage, open};
 
 /// Calls to one host that can run at the same time.
 const WORKERS: usize = 4;
@@ -86,15 +88,44 @@ impl LibvirtConnection {
         vm: &VmId,
         edit: DomainEdit,
     ) -> BoxFuture<'static, Result<ApplyReport, VcError>> {
+        self.change(vm, move |connect, id| apply::apply(connect, id, &edit))
+    }
+
+    /// Runs `call` on a worker, when no other call changes a VM. Reads the VM
+    /// again afterwards, because not every change has an event.
+    fn change<T: Send + 'static>(
+        &self,
+        vm: &VmId,
+        call: impl FnOnce(&Connect, &VmId) -> Result<T, VcError> + Send + 'static,
+    ) -> BoxFuture<'static, Result<T, VcError>> {
         let (id, sync) = (vm.clone(), self.sync.clone());
         let applying = Arc::clone(&self.applying);
         self.call(move |connect| {
             // A panic in another call leaves nothing half done here.
             let _guard = applying.lock().unwrap_or_else(PoisonError::into_inner);
-            let report = apply::apply(connect, &id, &edit)?;
-            // Not every change has an event, such as the number of vCPUs.
+            let result = call(connect, &id);
             let _ = sync.send(Message::Refresh(id));
-            Ok(report)
+            result
+        })
+    }
+
+    /// The same as `change`, for work that can take long.
+    fn job(
+        &self,
+        spec: JobSpec,
+        vm: &VmId,
+        work: impl FnOnce(&Connect, &VmId, &mut JobContext) -> Result<(), VcError> + Send + 'static,
+    ) -> JobHandle {
+        let (id, sync) = (vm.clone(), self.sync.clone());
+        let applying = Arc::clone(&self.applying);
+        let shared = Arc::downgrade(&self.shared);
+        job::spawn(spec, move |job| {
+            with_connect(&shared, |connect| {
+                let _guard = applying.lock().unwrap_or_else(PoisonError::into_inner);
+                let result = work(connect, &id, job);
+                let _ = sync.send(Message::Refresh(id));
+                result
+            })
         })
     }
 
@@ -131,21 +162,27 @@ pub fn call_on<T: Send + 'static>(
 ) -> BoxFuture<'static, Result<T, VcError>> {
     // The worker must not keep the pool alive, or its threads would never end.
     let weak = Arc::downgrade(shared);
-    let result = shared.workers.run(move || {
-        let connect = weak
-            .upgrade()
-            .and_then(|shared| shared.connect())
-            .ok_or_else(VcError::connection_lost)?;
-        call(&connect).map_err(|error| match connect.is_alive() {
-            Ok(true) => error,
-            // The call only failed because the connection did.
-            _ => match error.detail() {
-                Some(detail) => VcError::connection_lost().with_detail(detail.clone()),
-                None => VcError::connection_lost(),
-            },
-        })
-    });
+    let result = shared.workers.run(move || with_connect(&weak, call));
     Box::pin(result.wait())
+}
+
+/// Runs `call` if the connection is still open.
+fn with_connect<T>(
+    shared: &Weak<Shared>,
+    call: impl FnOnce(&Connect) -> Result<T, VcError>,
+) -> Result<T, VcError> {
+    let connect = shared
+        .upgrade()
+        .and_then(|shared| shared.connect())
+        .ok_or_else(VcError::connection_lost)?;
+    call(&connect).map_err(|error| match connect.is_alive() {
+        Ok(true) => error,
+        // The call only failed because the connection did.
+        _ => match error.detail() {
+            Some(detail) => VcError::connection_lost().with_detail(detail.clone()),
+            None => VcError::connection_lost(),
+        },
+    })
 }
 
 fn open_and_check(uri: &Uri, auth: &AuthBroker) -> Result<(Connect, Capabilities), VcError> {
@@ -208,6 +245,74 @@ impl Connection for LibvirtConnection {
             }
             Ok(())
         })
+    }
+
+    fn set_autostart(
+        &self,
+        vm: &VmId,
+        autostart: Autostart,
+    ) -> BoxFuture<'static, Result<(), VcError>> {
+        let has_once = self.capabilities().autostart_once;
+        if autostart == Autostart::Once && !has_once {
+            return Box::pin(std::future::ready(Err(VcError::unsupported())));
+        }
+        self.change(vm, move |connect, id| {
+            manage::set_autostart(connect, id, autostart, has_once)
+        })
+    }
+
+    fn set_app_metadata(
+        &self,
+        vm: &VmId,
+        change: AppMetadata,
+    ) -> BoxFuture<'static, Result<(), VcError>> {
+        self.change(vm, |connect, id| {
+            manage::set_app_metadata(connect, id, change)
+        })
+    }
+
+    fn rename(&self, vm: &VmId, name: &str) -> BoxFuture<'static, Result<(), VcError>> {
+        let name = name.to_owned();
+        self.change(vm, move |connect, id| manage::rename(connect, id, &name))
+    }
+
+    fn finish_rename(&self, vm: &VmSummary) -> JobHandle {
+        let new = vm.pending_rename.as_ref().unwrap_or(&vm.name);
+        let text = |text: String| text.replace("{old}", &vm.name).replace("{new}", new);
+        let spec = JobSpec {
+            title: text(gettext("Renaming {old} to {new}")),
+            done: text(gettext("{old} is now called {new}")),
+            can_cancel: false,
+        };
+        self.job(spec, &vm.id, |connect, id, _| {
+            manage::finish_rename(connect, id)
+        })
+    }
+
+    fn delete_plan(&self, vm: &VmId) -> BoxFuture<'static, Result<DeletePlan, VcError>> {
+        let id = vm.clone();
+        self.call(move |connect| delete::plan(connect, &id))
+    }
+
+    fn delete(&self, vm: &VmSummary, files: Vec<VmFile>) -> JobHandle {
+        let text = |text: String| text.replace("{vm}", vm.display_name());
+        let spec = JobSpec {
+            title: text(gettext("Deleting {vm}")),
+            done: text(gettext("{vm} was deleted")),
+            // Half of its files are of no use to anyone.
+            can_cancel: false,
+        };
+        self.job(spec, &vm.id, move |connect, id, job| {
+            delete::delete(connect, id, &files, job)
+        })
+    }
+
+    fn guest_addresses(
+        &self,
+        vm: &VmId,
+    ) -> BoxFuture<'static, Result<Option<GuestAddresses>, VcError>> {
+        let id = vm.clone();
+        self.call(move |connect| manage::guest_addresses(connect, &id))
     }
 
     fn console_source(

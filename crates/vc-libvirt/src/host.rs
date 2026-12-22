@@ -37,6 +37,8 @@ pub fn capabilities(connect: &Connect) -> Result<Capabilities, Error> {
         power: PowerAction::ALL.to_vec(),
         autostart: true,
         autostart_once: qemu && host_version >= AUTOSTART_ONCE,
+        rename: true,
+        delete: true,
         snapshots: Some(SnapshotSupport {
             with_memory: true,
             disk_only: true,

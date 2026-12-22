@@ -19,8 +19,8 @@ use virtual_commando_core::test_support::{
     recv_within,
 };
 use virtual_commando_core::{
-    AuthBroker, Connection, ConsoleKind, ConsoleSource, ErrorKind, ModelUpdate, PowerAction,
-    Provider, Uri, VmId, VmState,
+    AuthBroker, Connection, ConsoleKind, ConsoleSource, ErrorKind, KeepReason, ModelUpdate,
+    PowerAction, Provider, Uri, VmFileKind, VmId, VmState,
 };
 use virtual_commando_libvirt::{
     ApplyReport, DomainEdit, DomainState, LibvirtConnection, LibvirtProvider, Outcome,
@@ -498,6 +498,138 @@ fn the_editor_finds_its_way_around() {
 }
 
 /// Restart the libvirt service while this waits.
+/// Runs `qemu-img create` with these arguments.
+fn create_image(arguments: &[&str]) {
+    let status = std::process::Command::new("qemu-img")
+        .args(["create", "-q", "-f", "qcow2"])
+        .args(arguments)
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+/// None of the images are in a storage pool that libvirt knows.
+#[test]
+#[ignore = "needs QEMU"]
+fn a_vm_is_deleted_with_its_files() {
+    let folder = std::env::temp_dir().join(format!("{NAME}-delete"));
+    let (images, elsewhere) = (folder.join("images"), folder.join("elsewhere"));
+    for folder in [&images, &elsewhere] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let path = |name: &str| images.join(name).to_str().unwrap().to_owned();
+    let (own, base) = (path("own.qcow2"), path("base.qcow2"));
+    let overlay = elsewhere.join("overlay.qcow2");
+    let overlay = overlay.to_str().unwrap();
+    create_image(&[&own, "16M"]);
+    create_image(&[&base, "16M"]);
+    create_image(&["-F", "qcow2", "-b", &base, overlay]);
+
+    let connect_directly = Connect::open(Some(uri().as_str())).unwrap();
+    let define = |name: &str, more: &str| {
+        let xml = format!(
+            "<domain type='qemu'><name>{name}</name><memory unit='MiB'>64</memory>{more}</domain>"
+        );
+        TestVm(connect_directly.define_domain_xml(&xml).unwrap())
+    };
+    let disk = |path: &str, target: &str| {
+        format!(
+            "<disk type='file' device='disk'><driver name='qemu' type='qcow2'/>\
+             <source file='{path}'/><target dev='{target}' bus='virtio'/></disk>"
+        )
+    };
+    let vm = define(
+        &format!("{NAME}-deleted"),
+        &format!(
+            "<os firmware='efi'><type machine='q35'>hvm</type></os><features><acpi/></features>\
+             <devices>{}{}<tpm model='tpm-crb'><backend type='emulator' version='2.0'/></tpm>\
+             </devices>",
+            disk(&own, "vda"),
+            disk(&base, "vdb")
+        ),
+    );
+    let other = define(
+        &format!("{NAME}-other"),
+        &format!(
+            "<os><type machine='q35'>hvm</type></os><devices>{}</devices>",
+            disk(overlay, "vda")
+        ),
+    );
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    // This creates the files of the firmware and the TPM.
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    block_on(connection.power(&id, PowerAction::ForceOff)).unwrap();
+    model.wait_for_state(&id, VmState::Off);
+
+    let plan = block_on(connection.delete_plan(&id)).unwrap();
+    let kinds: Vec<_> = plan.files.iter().map(|file| file.kind.clone()).collect();
+    assert_eq!(
+        kinds,
+        [
+            VmFileKind::Disk("vda".into()),
+            VmFileKind::Disk("vdb".into()),
+            VmFileKind::Nvram,
+            VmFileKind::TpmState
+        ]
+    );
+    assert_eq!(plan.files[0].keep, None, "{plan:?}");
+    assert!(plan.files[0].size.is_some_and(|size| size > 0));
+    let overlay_name = KeepReason::BackingFileOf("overlay.qcow2".into());
+    assert_eq!(plan.files[1].keep, Some(overlay_name), "{plan:?}");
+    let nvram = plan.files[2].path.clone();
+    assert!(std::path::Path::new(&nvram).exists(), "{nvram}");
+
+    let summary = model.vms[&id].clone();
+    let mut files = plan.files;
+    let kept = files.remove(1);
+    conformance::finish(&connection.delete(&summary, files)).unwrap();
+    model.wait_for("the removal", |model, _| !model.vms.contains_key(&id));
+    assert!(!std::path::Path::new(&own).exists());
+    assert!(std::path::Path::new(&kept.path).exists());
+    assert!(std::path::Path::new(overlay).exists());
+    assert!(!std::path::Path::new(&nvram).exists());
+    let pools = connect_directly.list_storage_pools().unwrap();
+    assert!(
+        !pools.iter().any(|pool| pool.starts_with(NAME)),
+        "{pools:?}"
+    );
+
+    drop((vm, other));
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// libvirt cannot rename a VM with a saved state.
+#[test]
+#[ignore = "needs QEMU"]
+fn a_name_waits_for_the_saved_state() {
+    let vm = TestVm::define();
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    let new = format!("{NAME}-new");
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    block_on(connection.rename(&id, &new)).unwrap();
+    model.wait_for("the title", |model, _| model.vms[&id].display_name() == new);
+    block_on(connection.power(&id, PowerAction::Save)).unwrap();
+    model.wait_for("the saved state", |model, _| {
+        let vm = &model.vms[&id];
+        vm.state == VmState::Off && vm.has_saved_state
+    });
+
+    let error = conformance::finish(&connection.finish_rename(&model.vms[&id])).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Cancelled, "{error:?}");
+    block_on(connection.power(&id, PowerAction::DiscardSavedState)).unwrap();
+    model.wait_for("no saved state", |model, _| !model.vms[&id].has_saved_state);
+    assert_eq!(model.vms[&id].pending_rename.as_ref(), Some(&new));
+    conformance::finish(&connection.finish_rename(&model.vms[&id])).unwrap();
+    model.wait_for("the new name", |model, _| {
+        let vm = &model.vms[&id];
+        vm.name == new && vm.pending_rename.is_none()
+    });
+}
+
 #[test]
 #[ignore = "needs someone to restart libvirt"]
 fn survives_a_restart_of_libvirt() {

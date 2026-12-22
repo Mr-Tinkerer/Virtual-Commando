@@ -9,14 +9,17 @@
 mod apply;
 mod connection;
 mod console;
+mod delete;
 mod domain;
 mod error;
 mod event_loop;
 mod events;
 mod host;
+mod manage;
 mod open;
 mod options;
 mod provider;
+mod raw;
 pub mod setup;
 mod stats;
 mod sync;

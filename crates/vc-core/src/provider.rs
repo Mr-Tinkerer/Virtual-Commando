@@ -8,9 +8,10 @@ use std::sync::Arc;
 
 use async_channel::Receiver;
 
+use crate::job::JobHandle;
 use crate::{
-    AuthBroker, Capabilities, ConsoleKind, ConsoleSource, HostInfo, ModelUpdate, PowerAction, Uri,
-    VcError, VmId,
+    AppMetadata, AuthBroker, Autostart, Capabilities, ConsoleKind, ConsoleSource, DeletePlan,
+    GuestAddresses, HostInfo, ModelUpdate, PowerAction, Uri, VcError, VmFile, VmId, VmSummary,
 };
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -67,6 +68,42 @@ pub trait Connection: Send + Sync {
     /// Resolves when the provider has accepted or refused the action. The new
     /// state arrives in `updates()`.
     fn power(&self, vm: &VmId, action: PowerAction) -> BoxFuture<'static, Result<(), VcError>>;
+
+    fn set_autostart(
+        &self,
+        vm: &VmId,
+        autostart: Autostart,
+    ) -> BoxFuture<'static, Result<(), VcError>>;
+
+    /// Remembers something about a VM, in the VM itself where that is possible.
+    fn set_app_metadata(
+        &self,
+        vm: &VmId,
+        change: AppMetadata,
+    ) -> BoxFuture<'static, Result<(), VcError>>;
+
+    /// Shows a new name at once, and remembers to change the real one, which
+    /// is only possible while the VM is off. Then `VmSummary::pending_rename`
+    /// is set, and it takes a `finish_rename`.
+    fn rename(&self, vm: &VmId, name: &str) -> BoxFuture<'static, Result<(), VcError>>;
+
+    /// Changes the real name to the pending one. If that does not work, the VM
+    /// goes back to its old name.
+    fn finish_rename(&self, vm: &VmSummary) -> JobHandle;
+
+    /// What `delete` can remove, and what should better stay.
+    fn delete_plan(&self, vm: &VmId) -> BoxFuture<'static, Result<DeletePlan, VcError>>;
+
+    /// Deletes a VM that is off, together with these files of its plan. Fails
+    /// before deleting anything if there is a new reason to keep one of them.
+    fn delete(&self, vm: &VmSummary, files: Vec<VmFile>) -> JobHandle;
+
+    /// Reads the IP addresses of a VM, or `None` if the host knows none. There
+    /// are no events for this, so the UI asks again while it shows them.
+    fn guest_addresses(
+        &self,
+        vm: &VmId,
+    ) -> BoxFuture<'static, Result<Option<GuestAddresses>, VcError>>;
 
     /// How to reach a running VM's screen.
     fn console_source(

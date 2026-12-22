@@ -8,10 +8,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_channel::{Receiver, Sender};
 
+use crate::job::{self, JobHandle, JobSpec};
 use crate::{
-    AuthBroker, BoxFuture, Capabilities, Connection, ConsoleKind, ConsoleSource, ErrorKind,
-    HostInfo, ModelUpdate, PowerAction, Provider, ProviderData, ProviderId, Uri, VcError, VmId,
-    VmState, VmSummary,
+    AppMetadata, AuthBroker, Autostart, BoxFuture, Capabilities, Connection, ConsoleKind,
+    ConsoleSource, DeletePlan, ErrorKind, GuestAddresses, HostInfo, ModelUpdate, PowerAction,
+    Provider, ProviderData, ProviderId, Uri, VcError, VmFile, VmId, VmState, VmSummary,
 };
 
 /// A provider without a hypervisor. Tests choose what it can do and change its
@@ -44,6 +45,8 @@ impl FakeProvider {
             power: PowerAction::ALL.to_vec(),
             autostart: true,
             autostart_once: true,
+            rename: true,
+            delete: true,
             snapshots: Some(crate::SnapshotSupport {
                 with_memory: true,
                 disk_only: true,
@@ -117,6 +120,10 @@ struct HostState {
     vms: BTreeMap<VmId, VmSummary>,
     /// What the update stream has told so far.
     sent: BTreeMap<VmId, VmSummary>,
+    /// What the VMs have besides their definition.
+    files: BTreeMap<VmId, DeletePlan>,
+    addresses: BTreeMap<VmId, GuestAddresses>,
+    deleted: Vec<VmFile>,
 }
 
 struct Host {
@@ -172,9 +179,10 @@ impl FakeConnection {
             state: vm_state,
             os: None,
             persistent: true,
-            autostart: false,
+            autostart: Autostart::Never,
             has_saved_state: false,
             agent_connected: false,
+            pending_rename: None,
             pending_changes: false,
             vcpus: Some(2),
             memory: Some(4 << 30),
@@ -203,6 +211,66 @@ impl FakeConnection {
             state.sent.remove(id);
             self.host.send(ModelUpdate::Removed(id.clone()));
         }
+    }
+
+    pub fn set_files(&self, id: &VmId, plan: DeletePlan) {
+        self.host.lock().files.insert(id.clone(), plan);
+    }
+
+    pub fn set_addresses(&self, id: &VmId, addresses: GuestAddresses) {
+        self.host.lock().addresses.insert(id.clone(), addresses);
+    }
+
+    /// Every file that was deleted together with its VM.
+    pub fn deleted_files(&self) -> Vec<VmFile> {
+        self.host.lock().deleted.clone()
+    }
+
+    /// Changes a VM on behalf of the app.
+    fn change_now(
+        &self,
+        id: &VmId,
+        is_supported: bool,
+        change: impl FnOnce(&mut VmSummary),
+    ) -> BoxFuture<'static, Result<(), VcError>> {
+        let result = if is_supported {
+            self.check_vm(id).map(|_| self.host.change(id, change))
+        } else {
+            Err(VcError::unsupported())
+        };
+        Box::pin(ready(result))
+    }
+
+    fn finish_rename_now(&self, id: &VmId) -> Result<(), VcError> {
+        let vm = self.check_vm(id)?;
+        if vm.state.is_active() {
+            return Err(VcError::cancelled());
+        }
+        let Some(name) = vm.pending_rename else {
+            return Ok(());
+        };
+        let taken = self.host.lock().vms.values().any(|vm| vm.name == name);
+        self.host.change(id, |vm| {
+            vm.pending_rename = None;
+            if taken {
+                vm.title = None;
+            } else {
+                vm.name = name;
+            }
+        });
+        match taken {
+            true => Err(VcError::new(ErrorKind::Failed, "The name is taken")),
+            false => Ok(()),
+        }
+    }
+
+    fn delete_now(&self, id: &VmId, files: Vec<VmFile>) -> Result<(), VcError> {
+        if self.check_vm(id)?.state.is_active() {
+            return Err(VcError::new(ErrorKind::InvalidState, "Still running"));
+        }
+        self.host.lock().deleted.extend(files);
+        self.remove_vm(id);
+        Ok(())
     }
 
     /// Takes effect at once. A real provider only changes them on reconnect.
@@ -279,6 +347,63 @@ impl Connection for FakeConnection {
         Box::pin(ready(self.power_now(vm, action)))
     }
 
+    fn set_autostart(
+        &self,
+        vm: &VmId,
+        autostart: Autostart,
+    ) -> BoxFuture<'static, Result<(), VcError>> {
+        let capabilities = self.capabilities();
+        let is_supported =
+            capabilities.autostart && (autostart != Autostart::Once || capabilities.autostart_once);
+        self.change_now(vm, is_supported, |vm| vm.autostart = autostart)
+    }
+
+    fn set_app_metadata(
+        &self,
+        vm: &VmId,
+        change: AppMetadata,
+    ) -> BoxFuture<'static, Result<(), VcError>> {
+        self.change_now(vm, true, |vm| match change {
+            AppMetadata::Folder(folder) => vm.folder = folder,
+            AppMetadata::Icon(icon) => vm.icon = icon,
+            AppMetadata::Notes(notes) => vm.notes = notes,
+        })
+    }
+
+    fn rename(&self, vm: &VmId, name: &str) -> BoxFuture<'static, Result<(), VcError>> {
+        self.change_now(vm, self.capabilities().rename, |vm| {
+            vm.pending_rename = (vm.name != name).then(|| name.into());
+            vm.title = Some(name.into());
+        })
+    }
+
+    fn finish_rename(&self, vm: &VmSummary) -> JobHandle {
+        finished_job("Renaming", self.finish_rename_now(&vm.id))
+    }
+
+    fn delete_plan(&self, vm: &VmId) -> BoxFuture<'static, Result<DeletePlan, VcError>> {
+        let result = if self.capabilities().delete {
+            self.check_vm(vm)
+        } else {
+            Err(VcError::unsupported())
+        };
+        let plan = self.host.lock().files.get(vm).cloned();
+        Box::pin(ready(result.map(|_| plan.unwrap_or_default())))
+    }
+
+    fn delete(&self, vm: &VmSummary, files: Vec<VmFile>) -> JobHandle {
+        finished_job("Deleting", self.delete_now(&vm.id, files))
+    }
+
+    fn guest_addresses(
+        &self,
+        vm: &VmId,
+    ) -> BoxFuture<'static, Result<Option<GuestAddresses>, VcError>> {
+        let result = self.check_vm(vm);
+        let addresses = self.host.lock().addresses.get(vm).cloned();
+        Box::pin(ready(result.map(|_| addresses)))
+    }
+
     fn console_source(
         &self,
         vm: &VmId,
@@ -312,4 +437,14 @@ impl Connection for FakeConnection {
     fn as_any(&self) -> &dyn Any {
         self
     }
+}
+
+fn finished_job(title: &str, result: Result<(), VcError>) -> JobHandle {
+    let (handle, context) = job::channel(JobSpec {
+        title: title.into(),
+        done: "Done".into(),
+        can_cancel: false,
+    });
+    context.finish(result);
+    handle
 }

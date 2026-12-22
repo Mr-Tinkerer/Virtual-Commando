@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use gtk::glib;
 use virtual_commando_core::job::{self, JobSpec, JobStep};
 use virtual_commando_core::test_support::{FakeConnection, FakeProvider};
-use virtual_commando_core::{Capabilities, ProviderRegistry, Uri, VcError, VmState};
+use virtual_commando_core::{Autostart, Capabilities, ProviderRegistry, Uri, VcError, VmState};
 
 use super::*;
 
@@ -178,7 +178,8 @@ fn only_news_is_logged() {
         assert!(test.activity().is_empty(), "{:?}", test.activity());
 
         test.host.change_vm(&vm, |vm| vm.state = VmState::Running);
-        test.host.change_vm(&vm, |vm| vm.autostart = true);
+        test.host
+            .change_vm(&vm, |vm| vm.autostart = Autostart::Always);
         test.host.change_vm(&vm, |vm| vm.state = VmState::Paused);
         test.host.change_vm(&vm, |vm| vm.state = VmState::Running);
         test.host.change_vm(&vm, |vm| {

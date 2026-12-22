@@ -10,9 +10,10 @@ use std::sync::Arc;
 use async_channel::Receiver;
 
 use super::{TIMEOUT, block_on, recv_within};
+use crate::job::{JobHandle, JobUpdate};
 use crate::{
-    AuthBroker, Connection, ConsoleKind, ErrorKind, ModelUpdate, PowerAction, Provider, Uri, VmId,
-    VmState, VmSummary,
+    AppMetadata, AuthBroker, Autostart, Connection, ConsoleKind, ErrorKind, ModelUpdate,
+    PowerAction, Provider, Uri, VmId, VmState, VmSummary,
 };
 
 /// Runs every check. It starts, stops and pauses the VM called `vm_name`, and
@@ -42,6 +43,8 @@ pub fn check(provider: &dyn Provider, uri: &Uri, vm_name: &str) {
         .clone();
 
     check_power(&connection, &mut model, &vm);
+    check_settings(&connection, &mut model, &vm);
+    check_rename(&connection, &mut model, &vm);
     check_unsupported(&connection, &vm);
     check_missing_vm(&connection);
 
@@ -170,6 +173,92 @@ fn check_power(connection: &Arc<dyn Connection>, model: &mut Model, vm: &VmId) {
                 "{action:?}: {error:?}"
             );
         }
+    }
+}
+
+fn check_settings(connection: &Arc<dyn Connection>, model: &mut Model, vm: &VmId) {
+    let capabilities = connection.capabilities();
+    let old = model.vms[vm].clone();
+    for (autostart, is_supported) in [
+        (Autostart::Always, capabilities.autostart),
+        (
+            Autostart::Once,
+            capabilities.autostart && capabilities.autostart_once,
+        ),
+        (old.autostart, capabilities.autostart),
+    ] {
+        let result = block_on(connection.set_autostart(vm, autostart));
+        if !is_supported {
+            let error = result.expect_err("not in capabilities");
+            assert_eq!(error.kind(), ErrorKind::Unsupported, "{autostart:?}");
+            continue;
+        }
+        result.expect("could not set autostart");
+        if model.vms[vm].autostart != autostart {
+            model.wait_for("autostart", |model, _| model.vms[vm].autostart == autostart);
+        }
+    }
+
+    for folder in [Some("Conformance & <tests>".to_owned()), old.folder] {
+        let change = AppMetadata::Folder(folder.clone());
+        block_on(connection.set_app_metadata(vm, change)).expect("could not move it");
+        if model.vms[vm].folder != folder {
+            model.wait_for("the folder", |model, _| model.vms[vm].folder == folder);
+        }
+    }
+}
+
+/// The result of a job.
+pub fn finish(job: &JobHandle) -> Result<(), crate::VcError> {
+    let updates = job.updates();
+    loop {
+        if let JobUpdate::Finished(result) = recv_within(&updates, TIMEOUT).expect("no result") {
+            return result;
+        }
+    }
+}
+
+/// Renames it and back. The title is `None` or its name afterwards.
+fn check_rename(connection: &Arc<dyn Connection>, model: &mut Model, vm: &VmId) {
+    let capabilities = connection.capabilities();
+    let old = model.vms[vm].name.clone();
+    let new = format!("{old}-renamed");
+    if !capabilities.rename {
+        let error = block_on(connection.rename(vm, &new)).expect_err("not in capabilities");
+        assert_eq!(error.kind(), ErrorKind::Unsupported);
+        return;
+    }
+    if model.vms[vm].state.is_active() {
+        block_on(connection.rename(vm, &new)).expect("could not rename");
+        model.wait_for("the new title", |model, _| {
+            let vm = &model.vms[vm];
+            vm.display_name() == new && vm.pending_rename.as_ref() == Some(&new)
+        });
+        assert_eq!(model.vms[vm].name, old);
+        // It has to wait.
+        let error = finish(&connection.finish_rename(&model.vms[vm])).expect_err("it runs");
+        assert_eq!(error.kind(), ErrorKind::Cancelled);
+        if !capabilities.can(PowerAction::ForceOff) {
+            return;
+        }
+        block_on(connection.power(vm, PowerAction::ForceOff)).expect("could not force off");
+        model.wait_for_state(vm, VmState::Off);
+        finish(&connection.finish_rename(&model.vms[vm])).expect("could not finish renaming");
+        model.wait_for("the new name", |model, _| {
+            let vm = &model.vms[vm];
+            vm.name == new && vm.pending_rename.is_none()
+        });
+    }
+    block_on(connection.rename(vm, &old)).expect("could not rename back");
+    if model.vms[vm].name != old {
+        model.wait_for("the old title", |model, _| {
+            model.vms[vm].pending_rename.as_ref() == Some(&old)
+        });
+        finish(&connection.finish_rename(&model.vms[vm])).expect("could not rename back");
+        model.wait_for("the old name", |model, _| {
+            let vm = &model.vms[vm];
+            vm.name == old && vm.pending_rename.is_none() && vm.display_name() == old
+        });
     }
 }
 

@@ -7,10 +7,13 @@ use virt::connect::Connect;
 use virt::domain::{Domain, DomainState as State};
 use virt::error::{Error, ErrorNumber};
 use virt::sys;
-use virtual_commando_core::{PowerAction, ProviderData, VcError, VmId, VmState, VmSummary};
+use virtual_commando_core::{
+    Autostart, PowerAction, ProviderData, VcError, VmId, VmState, VmSummary,
+};
 use virtual_commando_xml::{Change, DomainDef, Item, pending_changes, undo};
 
 use crate::error::{detail, from_virt, invalid_state};
+use crate::raw;
 
 /// Everything read from libvirt about a VM. The libvirt UI finds it in the
 /// `ProviderData` of a `VmSummary`.
@@ -20,7 +23,7 @@ pub struct DomainState {
     pub name: String,
     pub state: VmState,
     pub persistent: bool,
-    pub autostart: bool,
+    pub autostart: Autostart,
     pub has_managed_save: bool,
     /// The definition it runs with, while it is active.
     pub live: Option<DomainDef>,
@@ -72,7 +75,11 @@ impl DomainState {
             state,
             persistent,
             // Transient domains have neither.
-            autostart: persistent && domain.autostart()?,
+            autostart: if persistent {
+                autostart(domain)?
+            } else {
+                Autostart::Never
+            },
             has_managed_save: persistent && has_managed_save(domain)?,
             live,
             inactive,
@@ -100,6 +107,8 @@ impl DomainState {
             autostart: self.autostart,
             has_saved_state: self.has_managed_save,
             agent_connected: definition.is_some_and(DomainDef::agent_connected),
+            // Without a stored definition, nothing is left to rename.
+            pending_rename: app_data.pending_rename.filter(|_| self.persistent),
             pending_changes: !self.pending.is_empty(),
             vcpus: definition.map(DomainDef::vcpus),
             memory: definition.and_then(DomainDef::memory),
@@ -182,6 +191,19 @@ fn state(domain: &Domain) -> Result<VmState, Error> {
         None if state.to_raw() == u32::MAX => return Err(Error::last_error()),
         None => VmState::Unknown,
     })
+}
+
+fn autostart(domain: &Domain) -> Result<Autostart, Error> {
+    if domain.autostart()? {
+        return Ok(Autostart::Always);
+    }
+    match raw::autostart_once(domain) {
+        Ok(true) => Ok(Autostart::Once),
+        // Hosts before libvirt 11.2 do not have it.
+        Ok(false) => Ok(Autostart::Never),
+        Err(error) if error.code().is(ErrorNumber::NoSupport) => Ok(Autostart::Never),
+        Err(error) => Err(error),
+    }
 }
 
 pub fn has_managed_save(domain: &Domain) -> Result<bool, Error> {
