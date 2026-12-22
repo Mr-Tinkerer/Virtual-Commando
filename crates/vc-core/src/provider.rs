@@ -84,8 +84,9 @@ pub trait Connection: Send + Sync {
 
     /// Shows a new name at once, and remembers to change the real one, which
     /// is only possible while the VM is off. Then `VmSummary::pending_rename`
-    /// is set, and it takes a `finish_rename`.
-    fn rename(&self, vm: &VmId, name: &str) -> BoxFuture<'static, Result<(), VcError>>;
+    /// is set to that, which is `real_vm_name(title)`, and it takes a
+    /// `finish_rename`.
+    fn rename(&self, vm: &VmId, title: &str) -> BoxFuture<'static, Result<(), VcError>>;
 
     /// Changes the real name to the pending one. If that does not work, the VM
     /// goes back to its old name.

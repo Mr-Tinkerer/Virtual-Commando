@@ -11,6 +11,7 @@ use virt::error::{Error, ErrorNumber};
 use virt::sys;
 use virtual_commando_core::{
     AddressSource, AppMetadata, Autostart, ErrorKind, GuestAddresses, VcError, VmId, check_vm_name,
+    real_vm_name,
 };
 use virtual_commando_xml::DomainDef;
 
@@ -77,13 +78,15 @@ pub fn set_app_metadata(connect: &Connect, id: &VmId, new: AppMetadata) -> Resul
 }
 
 /// Changes the title, and stores the name for `finish_rename`.
-pub fn rename(connect: &Connect, id: &VmId, name: &str) -> Result<(), VcError> {
-    check_vm_name(name).map_err(|problem| VcError::new(ErrorKind::Failed, problem.text()))?;
+pub fn rename(connect: &Connect, id: &VmId, title: &str) -> Result<(), VcError> {
+    check_vm_name(title).map_err(|problem| VcError::new(ErrorKind::Failed, problem.text()))?;
     change(connect, id, |definition| {
-        let is_new = definition.name() != Some(name);
-        definition.set_title(Some(name));
+        let name = real_vm_name(title);
+        // Other tools can make names with spaces, and those are fine as well.
+        let is_new = ![Some(title), Some(name.as_str())].contains(&definition.name());
+        definition.set_title(Some(title));
         let mut data = definition.app_data();
-        data.pending_rename = is_new.then(|| name.to_owned());
+        data.pending_rename = is_new.then_some(name);
         definition.set_app_data(&data);
     })
 }
@@ -108,7 +111,8 @@ pub fn finish_rename(connect: &Connect, id: &VmId) -> Result<(), VcError> {
             let mut data = definition.app_data();
             data.pending_rename = None;
             definition.set_app_data(&data);
-            if !is_renamed && definition.title() == Some(name.as_str()) {
+            let is_ours = |title: &str| real_vm_name(title) == name;
+            if !is_renamed && definition.title().is_some_and(is_ours) {
                 definition.set_title(None);
             }
         })

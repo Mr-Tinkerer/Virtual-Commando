@@ -222,7 +222,9 @@ pub fn finish(job: &JobHandle) -> Result<(), crate::VcError> {
 fn check_rename(connection: &Arc<dyn Connection>, model: &mut Model, vm: &VmId) {
     let capabilities = connection.capabilities();
     let old = model.vms[vm].name.clone();
-    let new = format!("{old}-renamed");
+    let new = format!("{old} renamed");
+    // Other tools get dashes.
+    let real = format!("{old}-renamed");
     if !capabilities.rename {
         let error = block_on(connection.rename(vm, &new)).expect_err("not in capabilities");
         assert_eq!(error.kind(), ErrorKind::Unsupported);
@@ -232,7 +234,7 @@ fn check_rename(connection: &Arc<dyn Connection>, model: &mut Model, vm: &VmId) 
         block_on(connection.rename(vm, &new)).expect("could not rename");
         model.wait_for("the new title", |model, _| {
             let vm = &model.vms[vm];
-            vm.display_name() == new && vm.pending_rename.as_ref() == Some(&new)
+            vm.display_name() == new && vm.pending_rename.as_ref() == Some(&real)
         });
         assert_eq!(model.vms[vm].name, old);
         // It has to wait.
@@ -246,7 +248,7 @@ fn check_rename(connection: &Arc<dyn Connection>, model: &mut Model, vm: &VmId) 
         finish(&connection.finish_rename(&model.vms[vm])).expect("could not finish renaming");
         model.wait_for("the new name", |model, _| {
             let vm = &model.vms[vm];
-            vm.name == new && vm.pending_rename.is_none()
+            vm.name == real && vm.pending_rename.is_none() && vm.display_name() == new
         });
     }
     block_on(connection.rename(vm, &old)).expect("could not rename back");

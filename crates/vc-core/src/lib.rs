@@ -27,7 +27,7 @@ pub use model::{
     AddressSource, AppMetadata, Autostart, CpuTime, GuestAddresses, HostInfo, ModelUpdate,
     ObjectKind, PoolUsage, PowerAction, ProviderData, Usage, VmId, VmState, VmSummary,
 };
-pub use name::{MAX_NAME_LENGTH, NameProblem, check_vm_name};
+pub use name::{MAX_NAME_LENGTH, NameProblem, check_vm_name, real_vm_name};
 pub use provider::{BoxFuture, Connection, Provider, ProviderId};
 pub use registry::ProviderRegistry;
 pub use uri::Uri;

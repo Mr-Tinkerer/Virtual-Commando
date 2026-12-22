@@ -271,14 +271,16 @@ impl Connection for LibvirtConnection {
         })
     }
 
-    fn rename(&self, vm: &VmId, name: &str) -> BoxFuture<'static, Result<(), VcError>> {
-        let name = name.to_owned();
-        self.change(vm, move |connect, id| manage::rename(connect, id, &name))
+    fn rename(&self, vm: &VmId, title: &str) -> BoxFuture<'static, Result<(), VcError>> {
+        let title = title.to_owned();
+        self.change(vm, move |connect, id| manage::rename(connect, id, &title))
     }
 
     fn finish_rename(&self, vm: &VmSummary) -> JobHandle {
-        let new = vm.pending_rename.as_ref().unwrap_or(&vm.name);
-        let text = |text: String| text.replace("{old}", &vm.name).replace("{new}", new);
+        let text = |text: String| {
+            text.replace("{old}", &vm.name)
+                .replace("{new}", vm.display_name())
+        };
         let spec = JobSpec {
             title: text(gettext("Renaming {old} to {new}")),
             done: text(gettext("{old} is now called {new}")),

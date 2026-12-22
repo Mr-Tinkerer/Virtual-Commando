@@ -198,14 +198,15 @@ fn a_new_name_is_checked_and_waits_for_the_vm() {
     for (name, hint, is_good) in [
         (
             "web",
-            "Letters, numbers, dots, dashes and underscores",
+            "Letters, numbers, spaces, dots, dashes and underscores",
             false,
         ),
         ("post", "Another virtual machine has this name", false),
-        ("web 2", "Spaces are not possible, but dashes are", false),
+        ("web/2", "“/” is not possible", false),
+        (" web 2 ", "Other tools show it as “web-2”", true),
         (
             "web-2",
-            "Letters, numbers, dots, dashes and underscores",
+            "Letters, numbers, spaces, dots, dashes and underscores",
             true,
         ),
     ] {
@@ -213,8 +214,9 @@ fn a_new_name_is_checked_and_waits_for_the_vm() {
         assert_eq!(imp.hint.label(), hint, "{name}");
         assert_eq!(imp.rename.is_sensitive(), is_good, "{name}");
     }
+    imp.name_row.set_text("web 2 ");
     imp.rename.emit_clicked();
-    wait_until(|| vm.display_name() == "web-2" && vm.busy().is_none());
+    wait_until(|| vm.display_name() == "web 2" && vm.busy().is_none());
     assert_eq!(vm.with(|vm| vm.name.clone()), "web");
     let details = details(&app);
     let row = &details.imp().name_row;
@@ -222,7 +224,8 @@ fn a_new_name_is_checked_and_waits_for_the_vm() {
 
     app.vm_action("shut-down").activate(None);
     wait_until(|| vm.with(|vm| vm.name == "web-2" && vm.pending_rename.is_none()));
-    assert_eq!(row.subtitle().unwrap(), "web-2");
+    // The dash stays out of sight.
+    assert_eq!(row.subtitle().unwrap(), "web 2");
 }
 
 #[gtk::test]

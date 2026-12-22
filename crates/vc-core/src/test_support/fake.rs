@@ -13,6 +13,7 @@ use crate::{
     AppMetadata, AuthBroker, Autostart, BoxFuture, Capabilities, Connection, ConsoleKind,
     ConsoleSource, DeletePlan, ErrorKind, GuestAddresses, HostInfo, ModelUpdate, PowerAction,
     Provider, ProviderData, ProviderId, Uri, VcError, VmFile, VmId, VmState, VmSummary,
+    real_vm_name,
 };
 
 /// A provider without a hypervisor. Tests choose what it can do and change its
@@ -379,10 +380,11 @@ impl Connection for FakeConnection {
         })
     }
 
-    fn rename(&self, vm: &VmId, name: &str) -> BoxFuture<'static, Result<(), VcError>> {
+    fn rename(&self, vm: &VmId, title: &str) -> BoxFuture<'static, Result<(), VcError>> {
         self.change_now(vm, self.capabilities().rename, |vm| {
-            vm.pending_rename = (vm.name != name).then(|| name.into());
-            vm.title = Some(name.into());
+            let real = real_vm_name(title);
+            vm.pending_rename = (vm.name != title && vm.name != real).then_some(real);
+            vm.title = Some(title.into());
         })
     }
 

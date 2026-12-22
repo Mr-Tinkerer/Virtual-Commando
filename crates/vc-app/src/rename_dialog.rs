@@ -7,7 +7,7 @@ use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gettextrs::gettext;
 use gtk::{CompositeTemplate, glib};
-use virtual_commando_core::{NameProblem, check_vm_name};
+use virtual_commando_core::{NameProblem, check_vm_name, real_vm_name};
 
 use crate::errors;
 use crate::library::{Status, VcVm, items, watch};
@@ -74,10 +74,16 @@ pub fn problem(vm: &VcVm, name: &str) -> Option<NameProblem> {
     if let Err(problem) = check_vm_name(name) {
         return Some(problem);
     }
+    let real = real_vm_name(name);
     let others = vm.connection().map(|connection| items(connection.vms()));
     let is_taken = others.unwrap_or_default().iter().any(|other: &VcVm| {
+        // Two VMs that look the same would be confusing too.
         other != vm
-            && other.with(|vm| vm.name == name || vm.pending_rename.as_deref() == Some(name))
+            && other.with(|vm| {
+                vm.display_name() == name
+                    || vm.name == real
+                    || vm.pending_rename.as_ref() == Some(&real)
+            })
     });
     is_taken.then_some(NameProblem::Taken)
 }
@@ -86,7 +92,7 @@ pub fn problem(vm: &VcVm, name: &str) -> Option<NameProblem> {
 pub fn is_new(vm: &VcVm, name: &str) -> bool {
     vm.with(|vm| {
         let real = vm.pending_rename.as_ref().unwrap_or(&vm.name);
-        vm.display_name() != name || real != name
+        vm.display_name() != name || (real != name && *real != real_vm_name(name))
     })
 }
 
@@ -159,6 +165,11 @@ impl VcRenameDialog {
         self.imp().vm.get().expect("set by ask()")
     }
 
+    /// Nobody wants spaces around it.
+    fn name(&self) -> String {
+        self.imp().name_row.text().trim().to_owned()
+    }
+
     fn update(&self) {
         let imp = self.imp();
         let vm = self.vm();
@@ -177,7 +188,7 @@ impl VcRenameDialog {
         }
         imp.waits.set_revealed(waits.is_some());
 
-        let name = imp.name_row.text();
+        let name = self.name();
         let problem = problem(vm, &name);
         if problem.is_some() {
             imp.name_row.add_css_class("error");
@@ -187,7 +198,15 @@ impl VcRenameDialog {
             imp.hint.remove_css_class("error");
         }
         imp.hint.set_label(&problem.map_or_else(
-            || gettext("Letters, numbers, dots, dashes and underscores"),
+            || {
+                if name.contains(' ') && is_new(vm, &name) {
+                    // The name with dashes only matters outside of the app.
+                    gettext("Other tools show it as “{name}”")
+                        .replace("{name}", &real_vm_name(&name))
+                } else {
+                    gettext("Letters, numbers, spaces, dots, dashes and underscores")
+                }
+            },
             NameProblem::text,
         ));
         let can_rename = problem.is_none() && is_new(vm, &name) && is_ready(vm);
@@ -200,7 +219,7 @@ impl VcRenameDialog {
             return;
         }
         if let Some(view) = imp.view.upgrade() {
-            rename(&view, self.vm(), &imp.name_row.text());
+            rename(&view, self.vm(), &self.name());
         }
         self.close();
     }
