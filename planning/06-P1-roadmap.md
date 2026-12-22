@@ -194,7 +194,9 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 - **Move to Folder** came with the context menu. Dragging VMs onto folders, and the context menu of folders, have no milestone yet.
 - **Greyed-out menu entries have no tooltip,** because GTK menus can't show one. Only the first power button names the provider.
 - **The power menu has no icons,** unlike mockup 02b, because GTK menus don't show them next to text.
-- **Checked on a real libvirt** with software emulation: every power action, renaming with a saved state, and deleting disks, UEFI settings and TPM state. **Not tested yet:** IP addresses from a real guest (agent, DHCP and ARP), a guest that ignores Shut Down, `autostartOnce` over a real reboot, and anything on real KVM.
+- **Checked on a real libvirt** with software emulation: every power action, renaming with a saved state, and deleting disks, UEFI settings and TPM state. The owner checked it on KVM, on KDE Plasma: the power actions with a Linux guest, IP addresses from the guest agent, renaming and deleting. **Not tested yet:** IP addresses from DHCP and ARP, a guest that ignores Shut Down, and `autostartOnce` over a real reboot.
+- **Names can have spaces.** `real_vm_name` turns them into dashes for libvirt. The wizard (M9) and cloning (M11) need the same.
+- **GTK can log "Duplicate call to gdk_frame_timings_presented()".** It comes from GTK, and other GTK apps have it too.
 
 **Builds:** everything in doc 02 §3 marked P1, plus the Jobs UI the later milestones rely on. Mockups: 02b, 03c (without the file list), 03d.
 
