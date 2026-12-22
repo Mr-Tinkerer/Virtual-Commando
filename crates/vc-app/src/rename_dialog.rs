@@ -201,7 +201,7 @@ impl VcRenameDialog {
             || {
                 if name.contains(' ') && is_new(vm, &name) {
                     // The name with dashes only matters outside of the app.
-                    gettext("Other tools show it as “{name}”")
+                    gettext("Command-line tools call it “{name}”")
                         .replace("{name}", &real_vm_name(&name))
                 } else {
                     gettext("Letters, numbers, spaces, dots, dashes and underscores")

@@ -209,7 +209,7 @@ fn a_new_name_is_checked_and_waits_for_the_vm() {
         ),
         ("post", "Another virtual machine has this name", false),
         ("web/2", "“/” is not possible", false),
-        (" web 2 ", "Other tools show it as “web-2”", true),
+        (" web 2 ", "Command-line tools call it “web-2”", true),
         (
             "web-2",
             "Letters, numbers, spaces, dots, dashes and underscores",
