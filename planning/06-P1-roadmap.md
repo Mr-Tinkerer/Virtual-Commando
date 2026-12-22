@@ -187,6 +187,15 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 
 ### M5 · Lifecycle, power and jobs
 
+**Done 2026-12-22.** What later milestones need to know:
+
+- **Actions on a VM** are the `vm.…` group in `vm_actions.rs`. The header, its menus, the shortcuts and the context menu all use it, so a new action needs its code there, a line in `menu()`, and maybe one in `shortcuts.rs`.
+- **Jobs:** `job::spawn` runs the work on its own thread, and `JobStore::add` shows it. While a job for a VM runs, the VM is busy and nothing else can be done with it. `errors.rs` and `main_view.rs` tell how it ended.
+- **Move to Folder** came with the context menu. Dragging VMs onto folders, and the context menu of folders, have no milestone yet.
+- **Greyed-out menu entries have no tooltip,** because GTK menus can't show one. Only the first power button names the provider.
+- **The power menu has no icons,** unlike mockup 02b, because GTK menus don't show them next to text.
+- **Checked on a real libvirt** with software emulation: every power action, renaming with a saved state, and deleting disks, UEFI settings and TPM state. **Not tested yet:** IP addresses from a real guest (agent, DHCP and ARP), a guest that ignores Shut Down, `autostartOnce` over a real reboot, and anything on real KVM.
+
 **Builds:** everything in doc 02 §3 marked P1, plus the Jobs UI the later milestones rely on. Mockups: 02b, 03c (without the file list), 03d.
 
 - Power actions through `Connection::power`: Start, Shut Down (ACPI), Reboot, Force Off, Force Reset, Pause/Resume, Suspend to disk (managed save) and Restore, Discard Saved State. Linked header button pair with the primary action for the current state, the power menu (mockup 02b), shortcuts Ctrl+B, Ctrl+Shift+P/Q/R/S. Force Off and Discard confirm unless "Don't ask again".

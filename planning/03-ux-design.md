@@ -390,10 +390,12 @@ These screens follow the same patterns and will get mockups when we reach their 
 
 - Add Connection dialog (SSH host, user, URI preview; advanced transports)
 - Host tab: host overview, capabilities browser, node devices with VFIO detach (P2/P3)
-- Clone dialog (full vs. linked), Export wizard pages, Delete dialog
-- Migration dialog and the Jobs popover (P2)
+- Clone dialog (full vs. linked), Export wizard pages
+- Migration dialog (P2)
 - Backup and checkpoints, Event log (P2/P3)
 - Narrow / mobile-width layouts
+
+The Delete dialog and the Jobs popover were built in M5 without a mockup.
 
 ## 10. Open questions
 

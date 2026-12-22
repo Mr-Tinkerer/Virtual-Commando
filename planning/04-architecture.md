@@ -153,6 +153,13 @@ pub trait Connection: Send + Sync {
     fn updates(&self) -> async_channel::Receiver<ModelUpdate>;   // same stream for every provider
     fn reconnect(&self) -> BoxFuture<'static, Result<(), VcError>>;
     fn power(&self, vm: &VmId, action: PowerAction) -> BoxFuture<'static, Result<(), VcError>>;
+    fn set_autostart(&self, vm: &VmId, autostart: Autostart) -> BoxFuture<'static, Result<(), VcError>>;
+    fn set_app_metadata(&self, vm: &VmId, change: AppMetadata) -> BoxFuture<'static, Result<(), VcError>>;
+    fn rename(&self, vm: &VmId, name: &str) -> BoxFuture<'static, Result<(), VcError>>;
+    fn finish_rename(&self, vm: &VmSummary) -> JobHandle;       // once the VM is off
+    fn delete_plan(&self, vm: &VmId) -> BoxFuture<'static, Result<DeletePlan, VcError>>;
+    fn delete(&self, vm: &VmSummary, files: Vec<VmFile>) -> JobHandle;
+    fn guest_addresses(&self, vm: &VmId) -> BoxFuture<'static, Result<Option<GuestAddresses>, VcError>>;
     fn console_source(&self, vm: &VmId, kind: ConsoleKind) -> BoxFuture<'static, Result<ConsoleSource, VcError>>;
     fn as_any(&self) -> &dyn Any;
 
@@ -161,7 +168,7 @@ pub trait Connection: Send + Sync {
     // fn storage(&self)   -> Option<&dyn StorageOps>;
     // fn networks(&self)  -> Option<&dyn NetworkOps>;
     // fn migration(&self) -> Option<&dyn MigrationOps>;
-    // …starting jobs, stats, app metadata, rename, clone, delete
+    // …stats, clone
 }
 ```
 
@@ -269,6 +276,12 @@ This section is the first implementation of the section 3 contract. `LibvirtConn
 - **libvirt has no event for discarding a saved state,** so the provider reads the VM again after that action.
 - **The close callback isn't registered on `test:///`**, which avoids the leak described above.
 
+**Learned in M5 (2026-12-22):**
+
+- **`virDomainRename` refuses a VM with a saved state,** so a new name waits until the VM is restored and shut down.
+- **There are no events for autostart and IP addresses.** After changing autostart, the provider reads the VM again. IP addresses are read every few seconds while they are on the screen.
+- **`virDomainUndefineFlags` has to be told whether to keep or delete the NVRAM and TPM state,** and it can't delete disks at all. Those go through their storage pool, or through a temporary pool for files outside of one.
+
 **Learned in M4 (2026-12-22):**
 
 - **Don't use libvirt's default event loop (`virEventRunDefaultImpl`) in a GTK app.** It runs GLib's default main context, which is GTK's. GTK's thread then runs libvirt's callbacks, and sometimes the event thread runs the app's, which crashes it. `vc-libvirt` has its own small event loop instead, and libvirt's thread must never touch GLib's default context.
@@ -363,7 +376,7 @@ Each provider connection keeps its own cache and sends generic `VmSummary` updat
 | `VcVm` | id (`VmId`), provider-id, name, display-name (title), state, icon, os, busy, has-pending-changes, pending-rename, agent-connected, cpu-percent, mem-used, ip-addresses | one `gio::ListStore` per connection |
 | `VcNetwork`, `VcPool`, `VcVolume` | as needed by pages 08 and 09 (libvirt `ProviderUi`) | per-connection stores, only for providers that have them |
 | `VcSnapshot` | name, description, created, is-current, has-memory, children | `gtk::TreeListModel` built on open |
-| `VcJob` | title, progress, state, can-cancel | app-wide store |
+| `VcJob` | title, progress, steps, status text, can-cancel | app-wide `JobStore`, which a job leaves when it ends |
 
 - The sidebar is a `gtk::TreeListModel` over `LibraryTree`, which builds the rows from these stores, already sorted and searched. Folders exist only as text on their VMs, and a search has to keep the parents of what it finds, so GTK's `FilterListModel` and `SortListModel` don't fit. Rows keep their objects, so nothing flickers or loses its selection.
 - Widgets follow the `changed` signal of the view-model, so one `VcVm` update refreshes its sidebar row, home tile, tab title and details page together.
