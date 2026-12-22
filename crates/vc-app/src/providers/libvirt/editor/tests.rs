@@ -371,3 +371,18 @@ fn applied_changes_reach_the_vm() {
     wait_until(|| setup.editor.vm().display_name() == "Web & more");
     assert_eq!(setup.definition().title(), Some("Web & more"));
 }
+
+#[gtk::test]
+fn it_fits_into_a_narrow_window() {
+    let setup = Setup::new(Some("disk 0"));
+    let imp = setup.editor.imp();
+    assert!(imp.revert_button.is_visible());
+    // Without the main window, the dialog has a window of its own.
+    let window = setup.editor.root().and_downcast::<gtk::Window>().unwrap();
+    window.set_default_size(360, 600);
+    wait_until(|| imp.split_view.is_collapsed() && !imp.revert_button.is_visible());
+    settle();
+    let content = imp.content_page.get();
+    let (needed, ..) = content.measure(gtk::Orientation::Horizontal, -1);
+    assert!(needed <= 360, "it needs {needed}");
+}

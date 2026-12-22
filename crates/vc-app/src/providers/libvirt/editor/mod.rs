@@ -164,6 +164,7 @@ mod imp {
         fn class_init(klass: &mut Self::Class) {
             VcXmlView::ensure_type();
             klass.bind_template();
+            klass.bind_template_instance_callbacks();
         }
 
         fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
@@ -221,7 +222,13 @@ pub fn open(parent: &gtk::Widget, vm: &VcVm, page: Option<&str>) -> VcHardwareEd
     editor
 }
 
+#[gtk::template_callbacks]
 impl VcHardwareEditor {
+    #[template_callback]
+    fn revert_clicked(&self) {
+        self.revert();
+    }
+
     fn set_up(&self) {
         let imp = self.imp();
         let on_click = |button: &gtk::Button, react: fn(&Self)| {

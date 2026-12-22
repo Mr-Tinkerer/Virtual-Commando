@@ -17,6 +17,17 @@ template $VcHardwareEditor: Adw.Dialog {
     }
   }
 
+  Adw.Breakpoint {
+    condition ("max-width: 560sp")
+
+    setters {
+      split_view.collapsed: true;
+      mode.visible: false;
+      revert_button.visible: false;
+      narrow_bar.visible: true;
+    }
+  }
+
   child: Adw.ToastOverlay toasts {
     child: Adw.NavigationSplitView split_view {
       min-sidebar-width: 240;
@@ -143,6 +154,35 @@ template $VcHardwareEditor: Adw.Dialog {
                 valign: center;
               }
             };
+          }
+
+          [bottom]
+          ActionBar narrow_bar {
+            visible: false;
+
+            [start]
+            Adw.ToggleGroup {
+              active-name: bind mode.active-name bidirectional;
+              sensitive: bind mode.sensitive;
+
+              Adw.Toggle {
+                name: "settings";
+                label: _("Settings");
+              }
+
+              Adw.Toggle {
+                name: "xml";
+                label: "XML";
+              }
+            }
+
+            [end]
+            Button {
+              label: _("Re_vert");
+              use-underline: true;
+              sensitive: bind revert_button.sensitive;
+              clicked => $revert_clicked() swapped;
+            }
           }
 
           content: Stack stack {
