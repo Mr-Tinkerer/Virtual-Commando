@@ -8,7 +8,7 @@ use virt::domain::{Domain, DomainState as State};
 use virt::error::{Error, ErrorNumber};
 use virt::sys;
 use virtual_commando_core::{PowerAction, ProviderData, VcError, VmId, VmState, VmSummary};
-use virtual_commando_xml::DomainDef;
+use virtual_commando_xml::{Change, DomainDef, Item, pending_changes};
 
 use crate::error::{detail, from_virt, invalid_state};
 
@@ -26,6 +26,8 @@ pub struct DomainState {
     pub live: Option<DomainDef>,
     /// The definition it starts with next time, unless it is transient.
     pub inactive: Option<DomainDef>,
+    /// What only changes after it shuts down.
+    pub pending: Vec<Change>,
 }
 
 impl DomainState {
@@ -42,11 +44,19 @@ impl DomainState {
     fn try_read(domain: &Domain) -> Result<Self, Failure> {
         let state = state(domain)?;
         let persistent = domain.is_persistent()?;
-        let definition = |flags| -> Result<_, Failure> {
-            let xml = domain.xml_desc(flags)?;
-            DomainDef::parse(xml)
-                .map(Some)
-                .map_err(|error| Failure::Vc(VcError::internal(error.to_string())))
+        let live = if state.is_active() {
+            Some(definition(domain, 0)?)
+        } else {
+            None
+        };
+        let inactive = if persistent {
+            Some(definition(domain, sys::VIR_DOMAIN_XML_INACTIVE)?)
+        } else {
+            None
+        };
+        let pending = match (&live, &inactive) {
+            (Some(live), Some(inactive)) => pending(domain, live, inactive),
+            _ => Vec::new(),
         };
         Ok(Self {
             id: VmId::new(domain.uuid_string()?),
@@ -56,16 +66,9 @@ impl DomainState {
             // Transient domains have neither.
             autostart: persistent && domain.autostart()?,
             has_managed_save: persistent && has_managed_save(domain)?,
-            live: if state.is_active() {
-                definition(0)?
-            } else {
-                None
-            },
-            inactive: if persistent {
-                definition(sys::VIR_DOMAIN_XML_INACTIVE)?
-            } else {
-                None
-            },
+            live,
+            inactive,
+            pending,
         })
     }
 
@@ -87,6 +90,7 @@ impl DomainState {
             autostart: self.autostart,
             has_saved_state: self.has_managed_save,
             agent_connected: definition.is_some_and(DomainDef::agent_connected),
+            pending_changes: !self.pending.is_empty(),
             // These come with the accessors of milestone M3.
             vcpus: None,
             memory: None,
@@ -98,7 +102,7 @@ impl DomainState {
     }
 }
 
-enum Failure {
+pub enum Failure {
     Virt(Error),
     Vc(VcError),
 }
@@ -107,6 +111,41 @@ impl From<Error> for Failure {
     fn from(error: Error) -> Self {
         Self::Virt(error)
     }
+}
+
+impl From<Failure> for VcError {
+    fn from(failure: Failure) -> Self {
+        match failure {
+            Failure::Virt(error) => from_virt(&error),
+            Failure::Vc(error) => error,
+        }
+    }
+}
+
+/// Reads the definition that `flags` pick.
+pub fn definition(domain: &Domain, flags: sys::virDomainXMLFlags) -> Result<DomainDef, Failure> {
+    let xml = domain.xml_desc(flags)?;
+    DomainDef::parse(xml).map_err(|error| Failure::Vc(VcError::internal(error.to_string())))
+}
+
+/// What of a running VM changes when it next starts.
+pub fn pending(domain: &Domain, live: &DomainDef, inactive: &DomainDef) -> Vec<Change> {
+    let mut changes = pending_changes(live, inactive);
+    let cpu = Item::Setting("cpu".into());
+    if changes.iter().any(|change| change.item == cpu) {
+        // While a VM runs, libvirt lists every feature of its processor. The
+        // form for migration still has the setting that it started with.
+        match definition(domain, sys::VIR_DOMAIN_XML_MIGRATABLE) {
+            Ok(original) => {
+                let real = pending_changes(&original, inactive);
+                changes.retain(|change| change.item != cpu);
+                changes.extend(real.into_iter().filter(|change| change.item == cpu));
+            }
+            // Other drivers than QEMU do not have it.
+            Err(_) => tracing::debug!("Cannot read the processor that a VM started with"),
+        }
+    }
+    changes
 }
 
 fn state(domain: &Domain) -> Result<VmState, Error> {
@@ -125,7 +164,7 @@ fn state(domain: &Domain) -> Result<VmState, Error> {
     })
 }
 
-fn has_managed_save(domain: &Domain) -> Result<bool, Error> {
+pub fn has_managed_save(domain: &Domain) -> Result<bool, Error> {
     match domain.has_managed_save(0) {
         Err(error) if error.code().is(ErrorNumber::NoSupport) => Ok(false),
         result => result,

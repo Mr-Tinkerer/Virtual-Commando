@@ -120,6 +120,8 @@ pub struct VmSummary {
     pub autostart: bool,
     pub has_saved_state: bool,
     pub agent_connected: bool,
+    /// Whether some settings only change after it shuts down.
+    pub pending_changes: bool,
     pub vcpus: Option<u32>,
     /// In bytes.
     pub memory: Option<u64>,

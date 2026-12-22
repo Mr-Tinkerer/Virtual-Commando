@@ -175,6 +175,7 @@ impl FakeConnection {
             autostart: false,
             has_saved_state: false,
             agent_connected: false,
+            pending_changes: false,
             vcpus: Some(2),
             memory: Some(4 << 30),
             icon: None,
