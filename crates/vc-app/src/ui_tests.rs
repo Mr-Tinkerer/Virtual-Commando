@@ -494,6 +494,19 @@ fn dialogs_stay_inside_the_window_with_any_title_bar() {
 }
 
 #[gtk::test]
+fn a_tab_stops_loading_when_it_shows_something_else() {
+    set_up();
+    let app = App::new(FakeProvider::full_capabilities());
+    app.view
+        .open(Node::Connection(app.connection.clone()), false);
+    let page = app.view.imp().tab_view.selected_page().unwrap();
+    assert!(page.is_loading());
+    app.view.open(Node::Networks(app.connection.clone()), false);
+    assert_eq!(app.view.imp().tab_view.selected_page(), Some(page.clone()));
+    assert!(!page.is_loading());
+}
+
+#[gtk::test]
 fn every_shortcut_has_an_action() {
     set_up();
     let app = App::new(FakeProvider::full_capabilities());

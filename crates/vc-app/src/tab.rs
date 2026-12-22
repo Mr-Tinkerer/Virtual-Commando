@@ -215,6 +215,10 @@ impl VcTab {
     /// Makes the tab in the tab bar look like its content.
     pub fn decorate(&self, page: &adw::TabPage) {
         page.set_title(&self.title());
+        page.set_loading(match self.node() {
+            Node::Connection(connection) => connection.state() == ConnectionState::Connecting,
+            _ => false,
+        });
         let icon = |name| Some(gtk::gio::ThemedIcon::new(name));
         page.set_icon(
             match self.node() {
@@ -224,10 +228,7 @@ impl VcTab {
                 Node::Storage(_) => icon("drive-harddisk-symbolic"),
                 Node::Connection(connection)
                 | Node::Folder(connection, _)
-                | Node::Empty(connection) => {
-                    page.set_loading(connection.state() == ConnectionState::Connecting);
-                    icon(connection.icon())
-                }
+                | Node::Empty(connection) => icon(connection.icon()),
             }
             .as_ref(),
         );
