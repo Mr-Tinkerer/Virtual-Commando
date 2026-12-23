@@ -71,7 +71,7 @@ fn mode_name(model: &CpuModel) -> String {
         CpuModel::Default => gettext("Default"),
         CpuModel::HostPassthrough => gettext("Same as the host (host-passthrough)"),
         CpuModel::HostModel => gettext("Close to the host (host-model)"),
-        CpuModel::Maximum => gettext("Everything QEMU can emulate (maximum)"),
+        CpuModel::Maximum => gettext("All that QEMU can do (maximum)"),
         CpuModel::Custom(_) => gettext("Chosen model"),
     }
 }

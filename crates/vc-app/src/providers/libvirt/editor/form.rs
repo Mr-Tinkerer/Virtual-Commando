@@ -241,6 +241,7 @@ impl Form {
         let texts: Vec<_> = texts.iter().map(String::as_str).collect();
         let model = gtk::StringList::new(&texts);
         let row = adw::ComboRow::builder().title(title).model(&model).build();
+        show_all_text(&row);
         if options.len() > 12 {
             let text = gtk::PropertyExpression::new(
                 gtk::StringObject::static_type(),
@@ -485,6 +486,83 @@ impl Form {
     }
 }
 
+/// So much of a chosen value always fits into its row.
+const VALUE_CHARS: usize = 24;
+
+/// What a row shows for a chosen value. If it is long, that is without the
+/// explanation in parentheses at its end.
+fn short_value(text: &str) -> &str {
+    match text.rfind(" (") {
+        Some(at) if text.ends_with(')') && text.chars().count() > VALUE_CHARS => &text[..at],
+        _ => text,
+    }
+}
+
+/// By default, a combo row cuts off long texts as soon as its title or help
+/// needs the space, and its list cuts them off as well. Here the help gets
+/// another line instead, and the list is as wide as its texts.
+fn show_all_text(row: &adw::ComboRow) {
+    let factory = text_factory(|item, label| {
+        label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        label.set_xalign(1.0);
+        item.set_child(Some(label));
+    });
+    factory.connect_bind(|_, item| {
+        if let Some((text, label)) = text_and_label(item) {
+            let short = short_value(&text);
+            label.set_label(short);
+            label.set_width_chars(short.chars().count().min(VALUE_CHARS) as i32);
+            label.set_tooltip_text((short.chars().count() > VALUE_CHARS).then_some(short));
+        }
+    });
+    row.set_factory(Some(&factory));
+
+    let factory = text_factory(|item, label| {
+        let check = gtk::Image::builder()
+            .icon_name("object-select-symbolic")
+            .accessible_role(gtk::AccessibleRole::Presentation)
+            .build();
+        item.bind_property("selected", &check, "opacity")
+            .transform_to(|_, is_selected: bool| Some(f64::from(u8::from(is_selected))))
+            .sync_create()
+            .build();
+        let content = gtk::Box::builder().spacing(6).build();
+        content.append(label);
+        content.append(&check);
+        item.set_child(Some(&content));
+    });
+    factory.connect_bind(|_, item| {
+        if let Some((text, label)) = text_and_label(item) {
+            label.set_label(&text);
+        }
+    });
+    row.set_list_factory(Some(&factory));
+}
+
+fn text_factory(
+    set_up: impl Fn(&gtk::ListItem, &gtk::Label) + 'static,
+) -> gtk::SignalListItemFactory {
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_setup(move |_, item| {
+        if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
+            set_up(item, &gtk::Label::builder().xalign(0.0).build());
+        }
+    });
+    factory
+}
+
+fn text_and_label(item: &glib::Object) -> Option<(glib::GString, gtk::Label)> {
+    let item = item.downcast_ref::<gtk::ListItem>()?;
+    let text = item.item().and_downcast::<gtk::StringObject>()?.string();
+    let child = item.child()?;
+    let label = child.downcast::<gtk::Label>();
+    let label = label.or_else(|content| {
+        let first = content.first_child().and_downcast::<gtk::Label>();
+        first.ok_or(content)
+    });
+    Some((text, label.ok()?))
+}
+
 /// For a text that can be anything.
 pub fn anything(_: &DomainEdit, _: &str) -> Option<String> {
     None
@@ -556,4 +634,20 @@ pub fn or_default<T: ToString>(value: &Option<T>) -> String {
 /// left to libvirt.
 pub fn offers<T: PartialEq>(host: Option<&Vec<T>>, wanted: &T) -> bool {
     host.is_none_or(|host| host.is_empty() || host.contains(wanted))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_values_lose_their_explanation() {
+        assert_eq!(
+            short_value("Same as the host (host-passthrough)"),
+            "Same as the host"
+        );
+        assert_eq!(short_value("SPICE (remote)"), "SPICE (remote)");
+        let name = "A long name without an explanation";
+        assert_eq!(short_value(name), name);
+    }
 }
