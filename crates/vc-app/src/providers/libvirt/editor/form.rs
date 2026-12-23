@@ -67,7 +67,7 @@ pub fn dot() -> gtk::Widget {
         .halign(gtk::Align::Center)
         .valign(gtk::Align::Center)
         .visible(false)
-        .accessible_role(gtk::AccessibleRole::Presentation)
+        .accessible_role(gtk::AccessibleRole::Img)
         .build()
         .upcast()
 }
@@ -81,7 +81,9 @@ pub fn set_dot(dot: &gtk::Widget, mark: Mark) {
     {
         parent.set_visible(is_visible);
     }
-    dot.set_tooltip_text(mark_text(mark).as_deref());
+    let text = mark_text(mark);
+    dot.set_tooltip_text(text.as_deref());
+    dot.update_property(&[gtk::accessible::Property::Label(&text.unwrap_or_default())]);
 }
 
 pub fn mark_text(mark: Mark) -> Option<String> {
@@ -193,19 +195,14 @@ impl Form {
         }
     }
 
-    /// Adds the dot, and says in the subtitle what it means.
+    /// Adds the help and the dot, whose tooltip says what it means.
     fn track(&self, row: &impl IsA<adw::ActionRow>, help: &str, key: Key) {
-        let row = row.clone().upcast::<adw::ActionRow>();
+        let row = row.upcast_ref::<adw::ActionRow>();
         row.set_use_markup(false);
         row.set_subtitle(help);
         let dot = dot();
         row.add_prefix(&dot);
-        let help = help.to_owned();
-        self.on_update(move |editor| {
-            let mark = editor.mark(&key);
-            set_dot(&dot, mark);
-            row.set_subtitle(mark_text(mark).as_ref().unwrap_or(&help));
-        });
+        self.on_update(move |editor| set_dot(&dot, editor.mark(&key)));
     }
 
     /// One of `options`. A current value that is not among them is added.
