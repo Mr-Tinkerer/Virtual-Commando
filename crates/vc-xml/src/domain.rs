@@ -9,7 +9,7 @@ use crate::device::{
     Graphics, HostDevice, Interface, Rng, Tpm, Video, random_serial,
 };
 use crate::fields::document;
-use crate::tree::Element;
+use crate::tree::{Element, XmlError};
 use crate::value::{read_size, values, write_size};
 
 /// The order in which libvirt writes the parts of a VM.
@@ -719,6 +719,50 @@ impl DomainDef {
     }
 
     /// What this app stored in the definition.
+    /// The XML of the parts with these names, such as `vcpu` and `cpu`.
+    pub fn section(&self, names: &[&str]) -> String {
+        let parts = self.element().elements();
+        let parts = parts.filter(|part| names.contains(&part.name()));
+        parts
+            .map(Element::to_pretty_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Replaces what `section` returned for the same names. Parts that are the
+    /// same stay as they are. The outer error is about the text, and the inner
+    /// one is the name of a part that belongs somewhere else.
+    pub fn set_section(
+        &mut self,
+        names: &[&str],
+        text: &str,
+    ) -> Result<Result<(), String>, XmlError> {
+        let new = Element::parse(&format!("<domain>{text}</domain>"))?;
+        let stranger = new.elements().find(|part| !names.contains(&part.name()));
+        if let Some(stranger) = stranger {
+            return Ok(Err(stranger.name().into()));
+        }
+        let root = self.element_mut();
+        for &name in names {
+            let pretty = |element: &Element| -> Vec<String> {
+                element.all(name).map(Element::to_pretty_string).collect()
+            };
+            if pretty(root) == pretty(&new) {
+                continue;
+            }
+            let count = (root.all(name).count(), new.all(name).count());
+            if let (1, 1, Some(part)) = (count.0, count.1, new.find(name)) {
+                root.replace(name, part.clone(), DOMAIN_ORDER);
+                continue;
+            }
+            root.remove_all(|part| part.name() == name);
+            for part in new.all(name) {
+                root.insert_in_order(part.clone(), DOMAIN_ORDER);
+            }
+        }
+        Ok(Ok(()))
+    }
+
     pub fn app_data(&self) -> AppData {
         self.metadata(AppData::NAMESPACE)
             .map(AppData::read)
@@ -902,6 +946,34 @@ mod tests {
         let domain = DomainDef::parse(xml).unwrap();
         assert!(!domain.agent_connected());
         assert!(domain.has_guest_agent());
+    }
+
+    #[test]
+    fn a_section_can_be_edited_on_its_own() {
+        const CPU: &[&str] = &["vcpu", "cputune", "cpu"];
+        let mut domain = DomainDef::parse(
+            "<domain type='kvm'>\n  <memory>9</memory>\n  <vcpu  current='1'>2</vcpu>\n  \
+             <os/>\n  <cpu mode='host-model'/>\n</domain>\n",
+        )
+        .unwrap();
+        let before = domain.xml();
+        let text = domain.section(CPU);
+        assert!(
+            text.starts_with("<vcpu") && !text.contains("<memory>"),
+            "{text}"
+        );
+        assert_eq!(domain.set_section(CPU, &text), Ok(Ok(())));
+        assert_eq!(domain.xml(), before);
+
+        let new = "<vcpu>7</vcpu>\n<cputune>\n  <shares>9</shares>\n</cputune>";
+        assert_eq!(domain.set_section(CPU, new), Ok(Ok(())));
+        assert_eq!(domain.section(CPU), new);
+        assert_eq!(domain.vcpus(), 7);
+
+        let stranger = Ok(Err("memory".to_owned()));
+        assert_eq!(domain.set_section(CPU, "<memory>1</memory>"), stranger);
+        assert!(domain.set_section(CPU, "<vcpu>7").is_err());
+        assert_eq!(domain.section(CPU), new);
     }
 
     #[test]

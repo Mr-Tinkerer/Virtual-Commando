@@ -37,6 +37,8 @@ mod imp {
         #[template_child]
         pub status: TemplateChild<gtk::Label>,
         #[template_child]
+        pub scope: TemplateChild<adw::ToggleGroup>,
+        #[template_child]
         pub mode: TemplateChild<adw::ToggleGroup>,
         #[template_child]
         pub copy_button: TemplateChild<gtk::Button>,
@@ -210,6 +212,41 @@ impl VcXmlView {
             false,
             glib::closure_local!(move |_: Self| react()),
         );
+    }
+
+    /// Lets the user switch between a part of the XML and all of it.
+    pub fn show_scope(&self, settings: &gio::Settings, key: &str) {
+        let scope = &self.imp().scope;
+        scope.set_visible(true);
+        settings.bind(key, &**scope, "active-name").build();
+    }
+
+    pub fn connect_scope(&self, react: impl Fn() + 'static) {
+        self.imp()
+            .scope
+            .connect_active_name_notify(move |_| react());
+    }
+
+    /// Whether to show only a part.
+    pub fn wants_section(&self) -> bool {
+        self.imp().scope.active_name().as_deref() == Some("section")
+    }
+
+    /// `why_not` says why there is no smaller part to show.
+    pub fn set_can_change_scope(&self, can_change: bool, why_not: Option<&str>) {
+        let scope = &self.imp().scope;
+        scope.set_sensitive(can_change && why_not.is_none());
+        scope.set_tooltip_text(why_not);
+    }
+
+    /// Scrolls to a line, counted from 0.
+    pub fn go_to_line(&self, line: i32) {
+        let editor = &self.imp().editor;
+        let buffer = buffer(editor);
+        if let Some(position) = buffer.iter_at_line(line) {
+            buffer.place_cursor(&position);
+            editor.scroll_to_mark(&buffer.get_insert(), 0.0, true, 0.0, 0.1);
+        }
     }
 
     pub fn shows_diff(&self) -> bool {

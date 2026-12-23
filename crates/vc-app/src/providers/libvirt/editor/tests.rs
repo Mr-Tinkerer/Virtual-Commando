@@ -388,3 +388,41 @@ fn it_fits_into_a_narrow_window() {
     let (needed, ..) = content.measure(gtk::Orientation::Horizontal, -1);
     assert!(needed <= 360, "it needs {needed}");
 }
+
+#[gtk::test]
+fn the_xml_view_shows_a_section_or_everything() {
+    let setup = Setup::new(Some("cpu"));
+    let imp = setup.editor.imp();
+    let view: VcXmlView = imp.xml_view.get();
+    let scope = view.imp().scope.get();
+    setup.editor.show_xml_mode();
+    settle();
+    assert!(view.text().starts_with("<vcpu"), "{}", view.text());
+    let memory = setup.definition().memory();
+
+    // Something from elsewhere, or half of a tag.
+    for wrong in ["<memory>1</memory>", "<vcpu>3"] {
+        view.type_text(wrong);
+        settle();
+        assert!(!imp.apply_button.is_sensitive() && !scope.is_sensitive());
+    }
+    view.type_text("<vcpu>3</vcpu>");
+    settle();
+    assert_eq!(setup.definition().vcpus(), 3);
+    assert_eq!(setup.definition().memory(), memory);
+    assert!(imp.apply_button.is_sensitive() && scope.is_sensitive());
+
+    scope.set_active_name(Some("all"));
+    settle();
+    let text = view.text();
+    assert!(text.starts_with("<domain") && text.contains("<vcpu>3</vcpu>"));
+    view.type_text(&text.replace("<vcpu>3<", "<vcpu>2<"));
+    settle();
+    assert_eq!(setup.definition().vcpus(), 2);
+    // The choice stays on every page.
+    setup.show(Page::Device(DeviceRef::new("interface", 0)));
+    assert!(view.text().starts_with("<domain"));
+    scope.set_active_name(Some("section"));
+    settle();
+    assert!(view.text().starts_with("<interface"), "{}", view.text());
+}

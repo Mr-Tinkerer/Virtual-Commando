@@ -41,7 +41,7 @@ use super::devices::{self, Description};
 use crate::library::{VcVm, watch};
 use crate::main_view::VcMainView;
 use crate::widgets::VcXmlView;
-use crate::{errors, restart, vm_actions};
+use crate::{errors, restart, settings, vm_actions};
 
 /// One line in the list on the left.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -293,6 +293,12 @@ impl VcHardwareEditor {
             self,
             move |text| editor.xml_edited(text)
         ));
+        imp.xml_view.show_scope(&settings::app(), "xml-scope");
+        imp.xml_view.connect_scope(glib::clone!(
+            #[weak(rename_to = editor)]
+            self,
+            move || editor.show_mode()
+        ));
         imp.xml_view.connect_mode(glib::clone!(
             #[weak(rename_to = editor)]
             self,
@@ -527,6 +533,7 @@ impl VcHardwareEditor {
                 .borrow()
                 .as_ref()
                 .is_some_and(|form| form.has_errors());
+        self.update_xml_scope();
         let changed = self.has_changes();
         let idle = !imp.is_applying.get();
         imp.apply_button

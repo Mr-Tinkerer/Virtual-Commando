@@ -72,6 +72,14 @@
       <default>true</default>
       <summary>Whether to ask before discarding a saved state</summary>
     </key>
+    <key name="xml-scope" type="s">
+      <choices>
+        <choice value="section"/>
+        <choice value="all"/>
+      </choices>
+      <default>"section"</default>
+      <summary>Whether the XML view of the settings shows the current section or the whole file</summary>
+    </key>
     <key name="ask-close-with-jobs" type="b">
       <default>true</default>
       <summary>Whether to ask before closing the window while jobs run</summary>

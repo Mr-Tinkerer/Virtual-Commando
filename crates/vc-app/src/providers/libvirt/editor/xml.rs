@@ -16,25 +16,83 @@ use crate::widgets::{XmlStatus, check_schema};
 const SCHEMA: &str = "domain.rng";
 
 impl VcHardwareEditor {
-    /// The XML for the current page: the device, or else the whole VM.
+    /// What the XML view shows of the current page.
+    fn xml_part(&self) -> Part {
+        if !self.imp().xml_view.wants_section() {
+            return Part::All;
+        }
+        self.section().unwrap_or(Part::All)
+    }
+
+    /// The part of the XML that belongs to the current page. `None` if it is
+    /// in several places.
+    fn section(&self) -> Option<Part> {
+        Some(match self.page() {
+            Page::Device(place) => Part::Device(place),
+            Page::Overview => {
+                Part::Named(&["name", "uuid", "title", "description", "metadata", "os"])
+            }
+            Page::Cpu => Part::Named(&["vcpu", "vcpus", "cputune", "cpu"]),
+            Page::Memory => Part::Named(&[
+                "maxMemory",
+                "memory",
+                "currentMemory",
+                "memoryBacking",
+                "memtune",
+            ]),
+            Page::Boot => {
+                let is_spread = self.read(|edit| {
+                    let mut devices = edit.definition.devices();
+                    devices.any(|device| device.find("boot").is_some())
+                });
+                if is_spread.unwrap_or(true) {
+                    return None;
+                }
+                Part::Named(&["os"])
+            }
+        })
+    }
+
     fn xml_text(&self) -> String {
-        let page = self.page();
-        self.read(|edit| page_xml(&edit.definition, &page))
+        let part = self.xml_part();
+        self.read(|edit| part.xml(&edit.definition))
             .unwrap_or_default()
+    }
+
+    /// Whether the user can switch between the section and the whole file.
+    pub(super) fn update_xml_scope(&self) {
+        let imp = self.imp();
+        let why_not = self.section().is_none().then(|| {
+            gettext("Every device has its own place in the boot order, so there is no smaller part")
+        });
+        // Another part would lose what is wrong in this one.
+        let can_change = !imp.xml_is_broken.get();
+        imp.xml_view
+            .set_can_change_scope(can_change, why_not.as_deref());
     }
 
     pub(super) fn show_xml(&self) {
         let imp = self.imp();
         if !imp.xml_is_broken.get() {
-            imp.xml_view.set_text(&self.xml_text());
+            let text = self.xml_text();
+            imp.xml_view.set_text(&text);
+            if self.xml_part() == Part::All
+                && let Some(line) = self.section().and_then(|section| section.line_in(&text))
+            {
+                imp.xml_view.go_to_line(line);
+            }
             self.check_xml();
         }
+        self.update_xml_scope();
         self.update_xml_diff();
     }
 
     pub(super) fn xml_edited(&self, text: &str) {
-        let result = match self.page() {
-            Page::Device(place) => Element::parse(text)
+        let change = |new: DomainDef| {
+            self.set_xml(|| self.change(|edit| edit.definition = new));
+        };
+        let result = match self.xml_part() {
+            Part::Device(place) => Element::parse(text)
                 .map_err(|error| error.to_string())
                 .and_then(|device| {
                     if device.name() == place.tag {
@@ -49,11 +107,25 @@ impl VcHardwareEditor {
                         self.change(|edit| edit.definition.replace_device(&place, device));
                     });
                 }),
-            _ => DomainDef::parse(text)
+            Part::Named(names) => {
+                let new = self.read(|edit| edit.definition.clone());
+                new.map_or(Ok(()), |mut new| {
+                    match new.set_section(names, text) {
+                        Ok(Ok(())) => {
+                            change(new);
+                            Ok(())
+                        }
+                        Ok(Err(tag)) => {
+                            let text = gettext("<{tag}> does not belong to this section. Switch to the whole file to change it.");
+                            Err(text.replace("{tag}", &tag))
+                        }
+                        Err(error) => Err(error.to_string()),
+                    }
+                })
+            }
+            Part::All => DomainDef::parse(text)
                 .map_err(|error| error.to_string())
-                .map(|domain| {
-                    self.set_xml(|| self.change(|edit| edit.definition = domain));
-                }),
+                .map(change),
         };
         if let Err(error) = result {
             let imp = self.imp();
@@ -107,11 +179,11 @@ impl VcHardwareEditor {
             let state = self.imp().state.borrow();
             self.read(|edit| {
                 let running = running_settings(edit, state.as_ref());
-                match self.page() {
-                    Page::Device(place) => follow(&place, &edit.definition, &running)
-                        .map(|place| device_xml(&running, &place))
+                match self.xml_part() {
+                    Part::Device(place) => follow(&place, &edit.definition, &running)
+                        .map(|place| Part::Device(place).xml(&running))
                         .unwrap_or_default(),
-                    page => page_xml(&running, &page),
+                    part => part.xml(&running),
                 }
             })
         };
@@ -119,14 +191,48 @@ impl VcHardwareEditor {
     }
 }
 
-fn device_xml(domain: &DomainDef, place: &DeviceRef) -> String {
-    let device = domain.device(place);
-    device.map(Element::to_pretty_string).unwrap_or_default()
+/// What the XML view shows.
+#[derive(PartialEq)]
+enum Part {
+    All,
+    Device(DeviceRef),
+    /// The elements of the domain with these names.
+    Named(&'static [&'static str]),
 }
 
-fn page_xml(domain: &DomainDef, page: &Page) -> String {
-    match page {
-        Page::Device(place) => device_xml(domain, place),
-        _ => domain.xml(),
+impl Part {
+    fn xml(&self, domain: &DomainDef) -> String {
+        match self {
+            Self::All => domain.xml(),
+            Self::Device(place) => {
+                let device = domain.device(place);
+                device.map(Element::to_pretty_string).unwrap_or_default()
+            }
+            Self::Named(names) => domain.section(names),
+        }
+    }
+
+    /// Where it starts in the XML of the whole VM. That is only for scrolling,
+    /// so it goes by the indentation that libvirt always has.
+    fn line_in(&self, xml: &str) -> Option<i32> {
+        let starts = |line: &str, indent: &str, tag: &str| {
+            line.strip_prefix(indent)
+                .and_then(|line| line.strip_prefix('<'))
+                .and_then(|line| line.strip_prefix(tag))
+                .is_some_and(|rest| rest.starts_with([' ', '>', '/']))
+        };
+        let mut lines = xml.lines();
+        let line = match self {
+            Self::All => None,
+            Self::Device(place) => lines
+                .enumerate()
+                .filter(|(_, line)| starts(line, "    ", &place.tag))
+                .nth(place.index)
+                .map(|(number, _)| number),
+            Self::Named(names) => {
+                lines.position(|line| names.iter().any(|name| starts(line, "  ", name)))
+            }
+        };
+        line.and_then(|line| i32::try_from(line).ok())
     }
 }

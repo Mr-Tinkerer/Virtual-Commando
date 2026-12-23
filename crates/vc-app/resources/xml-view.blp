@@ -13,6 +13,56 @@ template $VcXmlView: Adw.Bin {
     margin-top: 18;
     margin-bottom: 18;
 
+    Adw.WrapBox {
+      child-spacing: 8;
+      line-spacing: 8;
+      justify: spread;
+      justify-last-line: true;
+
+      Adw.ToggleGroup scope {
+        valign: center;
+        visible: false;
+
+        Adw.Toggle {
+          name: "section";
+          label: _("This Section");
+        }
+
+        Adw.Toggle {
+          name: "all";
+          label: _("Whole File");
+        }
+      }
+
+      Box {
+        spacing: 8;
+
+        Adw.ToggleGroup mode {
+          valign: center;
+
+          Adw.Toggle {
+            name: "edit";
+            label: _("Edit");
+          }
+
+          Adw.Toggle {
+            name: "diff";
+            label: _("Diff");
+          }
+        }
+
+        Button copy_button {
+          icon-name: "edit-copy-symbolic";
+          tooltip-text: _("Copy the XML");
+          valign: center;
+
+          styles [
+            "flat",
+          ]
+        }
+      }
+    }
+
     Box {
       spacing: 8;
 
@@ -26,30 +76,6 @@ template $VcXmlView: Adw.Bin {
         wrap: true;
         wrap-mode: word_char;
         selectable: true;
-      }
-
-      Adw.ToggleGroup mode {
-        valign: center;
-
-        Adw.Toggle {
-          name: "edit";
-          label: _("Edit");
-        }
-
-        Adw.Toggle {
-          name: "diff";
-          label: _("Diff");
-        }
-      }
-
-      Button copy_button {
-        icon-name: "edit-copy-symbolic";
-        tooltip-text: _("Copy the XML");
-        valign: center;
-
-        styles [
-          "flat",
-        ]
       }
     }
 
