@@ -5,7 +5,7 @@
 //! the worst this app can do, so when in doubt, a file stays.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use gettextrs::gettext;
@@ -36,8 +36,17 @@ pub fn plan(connect: &Connect, id: &VmId) -> Result<DeletePlan, VcError> {
         .filter(|disk| !disk.is_removable())
         .collect();
     if !disks.is_empty() {
-        let users = Users::find(connect, id)?;
+        let mut users = Users::find(connect, id)?;
         for disk in disks {
+            let path = disk
+                .source()
+                .and_then(|source| source_path(connect, &source));
+            // Without it, the plan says that the file is out of reach.
+            if let Some(path) = path
+                && let Err(error) = users.look_around(connect, &path)
+            {
+                tracing::warn!("Cannot look at a folder: {}", error.full_text());
+            }
             files.extend(plan_disk(connect, &disk, &users));
         }
     }
@@ -129,7 +138,9 @@ struct Users {
     /// Paths and the VMs with them.
     vms: HashMap<String, String>,
     /// Paths and what stores its differences to them.
-    overlays: HashMap<String, String>,
+    overlays: HashMap<String, Vec<String>>,
+    /// Where `look_around` was.
+    folders: HashSet<PathBuf>,
     /// A VM with a disk that could not be looked at, so there may be more.
     unknown: Option<String>,
 }
@@ -184,6 +195,26 @@ impl Users {
         Ok(users)
     }
 
+    /// Looks at the other files in the folder of `path`, which may not be in a
+    /// pool.
+    fn look_around(&mut self, connect: &Connect, path: &str) -> Result<(), VcError> {
+        let folder = Path::new(path).parent().map(Path::to_owned);
+        if !folder.is_some_and(|folder| self.folders.insert(folder)) {
+            return Ok(());
+        }
+        let files = with_volume(connect, path, |volume| {
+            let volumes = volume.lookup_storage_pool()?.list_all_volumes(0)?;
+            Ok(volumes
+                .iter()
+                .filter_map(|volume| read_volume(volume).ok()?)
+                .collect::<Vec<_>>())
+        })?;
+        for (path, backing) in files.unwrap_or_default() {
+            self.add_overlay(&path, backing);
+        }
+        Ok(())
+    }
+
     /// Returns the paths of its disks.
     fn add_vm(&mut self, connect: &Connect, domain: &Domain) -> Result<Vec<String>, VcError> {
         let mut definitions = Vec::new();
@@ -204,7 +235,9 @@ impl Users {
                 }
                 // While it runs, libvirt lists all its backing files.
                 for path in backing_paths(disk.element()) {
-                    self.overlays.insert(self.normal(&path), name.clone());
+                    let overlay = name.clone();
+                    let path = self.normal(&path);
+                    self.overlays.entry(path).or_default().push(overlay);
                 }
             }
         }
@@ -213,8 +246,9 @@ impl Users {
 
     fn add_overlay(&mut self, path: &str, backing: Option<String>) {
         if let Some(backing) = backing {
-            let name = path.rsplit('/').next().unwrap_or(path).to_owned();
-            self.overlays.insert(self.normal(&backing), name);
+            let overlay = path.rsplit('/').next().unwrap_or(path).to_owned();
+            let backing = self.normal(&backing);
+            self.overlays.entry(backing).or_default().push(overlay);
         }
     }
 
@@ -234,7 +268,7 @@ impl Users {
         if let Some(vm) = self.vms.get(&path) {
             return Some(KeepReason::UsedBy(vm.clone()));
         }
-        if let Some(overlay) = self.overlays.get(&path) {
+        if let Some(overlay) = self.overlays.get(&path).and_then(|all| all.first()) {
             return Some(KeepReason::BackingFileOf(overlay.clone()));
         }
         self.unknown.clone().map(KeepReason::Unchecked)

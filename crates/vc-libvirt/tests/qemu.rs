@@ -524,6 +524,10 @@ fn a_vm_is_deleted_with_its_files() {
     create_image(&[&own, "16M"]);
     create_image(&[&base, "16M"]);
     create_image(&["-F", "qcow2", "-b", &base, overlay]);
+    // No VM and no pool knows the second one.
+    let template = path("template.qcow2");
+    create_image(&[&template, "16M"]);
+    create_image(&["-F", "qcow2", "-b", &template, &path("loose.qcow2")]);
 
     let connect_directly = Connect::open(Some(uri().as_str())).unwrap();
     let define = |name: &str, more: &str| {
@@ -542,10 +546,11 @@ fn a_vm_is_deleted_with_its_files() {
         &format!("{NAME}-deleted"),
         &format!(
             "<os firmware='efi'><type machine='q35'>hvm</type></os><features><acpi/></features>\
-             <devices>{}{}<tpm model='tpm-crb'><backend type='emulator' version='2.0'/></tpm>\
+             <devices>{}{}{}<tpm model='tpm-crb'><backend type='emulator' version='2.0'/></tpm>\
              </devices>",
             disk(&own, "vda"),
-            disk(&base, "vdb")
+            disk(&base, "vdb"),
+            disk(&template, "vdc")
         ),
     );
     let other = define(
@@ -570,6 +575,7 @@ fn a_vm_is_deleted_with_its_files() {
         [
             VmFileKind::Disk("vda".into()),
             VmFileKind::Disk("vdb".into()),
+            VmFileKind::Disk("vdc".into()),
             VmFileKind::Nvram,
             VmFileKind::TpmState
         ]
@@ -578,11 +584,14 @@ fn a_vm_is_deleted_with_its_files() {
     assert!(plan.files[0].size.is_some_and(|size| size > 0));
     let overlay_name = KeepReason::BackingFileOf("overlay.qcow2".into());
     assert_eq!(plan.files[1].keep, Some(overlay_name), "{plan:?}");
-    let nvram = plan.files[2].path.clone();
+    let loose = KeepReason::BackingFileOf("loose.qcow2".into());
+    assert_eq!(plan.files[2].keep, Some(loose), "{plan:?}");
+    let nvram = plan.files[3].path.clone();
     assert!(std::path::Path::new(&nvram).exists(), "{nvram}");
 
     let summary = model.vms[&id].clone();
     let mut files = plan.files;
+    files.remove(2);
     let kept = files.remove(1);
     conformance::finish(&connection.delete(&summary, files)).unwrap();
     model.wait_for("the removal", |model, _| !model.vms.contains_key(&id));
