@@ -181,6 +181,10 @@ fn is_runtime_value(live: &Element, value: &ValueChange) -> bool {
     if live.name() == "graphics" && matches!(path, "@port" | "@tlsPort" | "@websocket") {
         return auto_port;
     }
+    // For what is connected to the network. It stands for the default.
+    if path == "source@tls" && value.old.as_deref() == Some("no") {
+        return value.new.is_none();
+    }
     // The rest is about values that only the running VM has.
     if value.new.is_some() {
         // libvirt leaves the format out for an empty drive.
@@ -850,6 +854,22 @@ mod tests {
             })
             .collect();
         assert_eq!(items, ["cpu", "title", "interface", "video"]);
+    }
+
+    #[test]
+    fn the_default_encryption_of_a_port_is_not_pending() {
+        let serial = |tls: &str| {
+            let xml = format!(
+                "<domain><devices><serial type='tcp'>\
+                 <source mode='bind' host='127.0.0.1' service='4555'{tls}/>\
+                 <target port='0'/></serial></devices></domain>"
+            );
+            DomainDef::parse(&xml).unwrap()
+        };
+        let (none, off, on) = (serial(""), serial(" tls='no'"), serial(" tls='yes'"));
+        assert_eq!(pending_changes(&off, &none), []);
+        assert_eq!(pending_changes(&on, &none).len(), 1);
+        assert_eq!(pending_changes(&off, &on).len(), 1);
     }
 
     #[test]
