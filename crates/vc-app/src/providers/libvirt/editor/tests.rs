@@ -500,6 +500,25 @@ fn another_image_format_needs_a_yes() {
 }
 
 #[gtk::test]
+fn the_advanced_row_stays_open() {
+    let setup = Setup::new(None);
+    setup.show(Page::Device(DeviceRef::new("disk", 0)));
+    let advanced = || setup.row::<adw::ExpanderRow>("Advanced");
+    assert!(!advanced().is_expanded());
+    advanced().set_expanded(true);
+    // The list does this when a closed dialog gives it the focus.
+    let list = &setup.editor.imp().list;
+    list.emit_by_name::<()>("row-selected", &[&list.selected_row()]);
+    settle();
+    assert!(advanced().is_expanded());
+    setup.editor.rebuild();
+    settle();
+    assert!(advanced().is_expanded());
+    setup.show(Page::Device(DeviceRef::new("disk", 2)));
+    assert!(!advanced().is_expanded());
+}
+
+#[gtk::test]
 fn the_boot_order_has_its_own_xml() {
     let setup = Setup::new(None);
     setup.show(Page::Boot);

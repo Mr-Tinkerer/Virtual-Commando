@@ -102,6 +102,8 @@ pub struct Form {
     page: adw::PreferencesPage,
     group: RefCell<adw::PreferencesGroup>,
     advanced: RefCell<Option<adw::ExpanderRow>>,
+    /// Every "Advanced" row.
+    expanders: RefCell<Vec<adw::ExpanderRow>>,
     updates: RefCell<Vec<Update>>,
     is_syncing: Cell<bool>,
     /// The rows whose text cannot be used.
@@ -115,6 +117,7 @@ impl Form {
             page: adw::PreferencesPage::new(),
             group: RefCell::default(),
             advanced: RefCell::default(),
+            expanders: RefCell::default(),
             updates: RefCell::default(),
             is_syncing: Cell::default(),
             errors: RefCell::default(),
@@ -162,7 +165,16 @@ impl Form {
             .title(gettext("Advanced"))
             .build();
         self.group.borrow().add(&row);
+        self.expanders.borrow_mut().push(row.clone());
         self.advanced.replace(Some(row));
+    }
+
+    /// Opens what is open in `old`, an earlier form for the same page.
+    pub fn expand_like(&self, old: &Self) {
+        let old = old.expanders.borrow();
+        for (row, old) in self.expanders.borrow().iter().zip(old.iter()) {
+            row.set_expanded(old.is_expanded());
+        }
     }
 
     pub fn add(&self, row: &impl IsA<gtk::Widget>) {
@@ -290,6 +302,17 @@ impl Form {
                     move |_, _| editor.change(|edit| set(edit, &value))
                 ),
             );
+            // The list that had the focus is gone. Without this, another widget
+            // gets it.
+            let row = row.downgrade();
+            question.connect_closed(move |_| {
+                let row = row.clone();
+                glib::idle_add_local_once(move || {
+                    if let Some(row) = row.upgrade() {
+                        row.grab_focus();
+                    }
+                });
+            });
             question.present(Some(&editor));
         });
         self.add(&row);

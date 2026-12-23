@@ -267,7 +267,8 @@ impl VcHardwareEditor {
                     .get(row.index() as usize)
                     .map(|(page, _)| page.clone());
                 drop(items);
-                if let Some(page) = page {
+                // The list also selects the row again when it gets the focus.
+                if let Some(page) = page.filter(|page| *page != editor.page()) {
                     editor.show_page(page);
                 }
             }
@@ -673,7 +674,7 @@ impl VcHardwareEditor {
             _ => true,
         };
         let page = if exists { page } else { Page::Overview };
-        imp.page.replace(Some(page.clone()));
+        let old_page = imp.page.replace(Some(page.clone()));
         self.select_row();
         let title = self.page_title(&page);
         imp.page_title.set_title(&title);
@@ -694,6 +695,11 @@ impl VcHardwareEditor {
             self.add_remove_button(&form, device);
         }
         form.sync(self);
+        if let Some(old) = &*imp.current_form.borrow()
+            && old_page.as_ref() == Some(&page)
+        {
+            form.expand_like(old);
+        }
         imp.form.set_child(Some(form.widget()));
         imp.current_form.replace(Some(form));
         self.show_mode();
