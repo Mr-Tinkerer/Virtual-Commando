@@ -10,7 +10,8 @@ use gtk::glib;
 use virtual_commando_xml::{
     Audio, AudioKind, Channel, DeviceRef, DiscardMode, DiskDevice, DiskSource, DomainDef, Element,
     Filesystem, FilesystemDriver, Graphics, HostDevice, Rng, RngBackend, Sound, SoundModel, Tpm,
-    TpmBackend, TpmModel, TpmVersion, UsbDevice, Video, VideoModel, random_serial,
+    TpmBackend, TpmModel, TpmVersion, UsbDevice, Video, VideoModel, Watchdog, WatchdogAction,
+    WatchdogModel, random_serial,
 };
 
 use super::{VcHardwareEditor, network, storage};
@@ -29,6 +30,7 @@ pub enum Kind {
     SharedFolder,
     Tpm,
     RandomNumbers,
+    Watchdog,
     GuestAgent,
     SpiceAgent,
 }
@@ -167,6 +169,18 @@ fn groups(editor: &VcHardwareEditor, domain: &DomainDef) -> Vec<(String, Vec<Ent
                     "view-refresh-symbolic",
                     gettext("Random Numbers"),
                     gettext("Good random numbers from the host, for faster starts"),
+                ),
+                once(
+                    entry(
+                        Kind::Watchdog,
+                        "alarm-symbolic",
+                        gettext("Watchdog"),
+                        gettext("Restarts the guest when it hangs"),
+                    ),
+                    // The one of the chipset does not count.
+                    domain
+                        .watchdogs()
+                        .any(|watchdog| watchdog.model() != Some(WatchdogModel::Itco)),
                 ),
                 once(
                     entry(
@@ -353,6 +367,16 @@ fn new_device(editor: &VcHardwareEditor, kind: Kind) -> Element {
             Tpm::new(model, &TpmBackend::Emulator(Some(TpmVersion::V2))).0
         }
         Kind::RandomNumbers => Rng::new(&RngBackend::Random("/dev/urandom".into())).0,
+        Kind::Watchdog => {
+            let mut watchdog = Watchdog::new(&WatchdogModel::I6300Esb);
+            // All have to do the same.
+            let action = editor.read(|edit| {
+                let mut others = edit.definition.watchdogs();
+                others.find_map(|other| other.action())
+            });
+            watchdog.set_action(action.flatten().or(Some(WatchdogAction::Reset)));
+            watchdog.0
+        }
         Kind::GuestAgent => Channel::guest_agent().0,
         Kind::SpiceAgent => Channel::spice_agent().0,
     }

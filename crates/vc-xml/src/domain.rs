@@ -6,8 +6,8 @@ use std::fmt;
 use crate::app_data::AppData;
 use crate::device::{
     Audio, Channel, Controller, ControllerType, DEVICE_ORDER, Disk, DiskBus, DiskDevice,
-    Filesystem, Graphics, GraphicsType, HostDevice, Interface, Rng, Tpm, VNC_PASSWORD, Video,
-    random_serial,
+    Filesystem, Graphics, GraphicsType, HostDevice, Interface, MemoryBalloon, Rng, Tpm,
+    VNC_PASSWORD, Video, Watchdog, WatchdogAction, random_serial,
 };
 use crate::fields::document;
 use crate::tree::{Element, XmlError};
@@ -173,6 +173,8 @@ impl DomainDef {
         interfaces / interfaces_mut: Interface "interface";
         videos / videos_mut: Video "video";
         audios / audios_mut: Audio "audio";
+        watchdogs / watchdogs_mut: Watchdog "watchdog";
+        balloons / balloons_mut: MemoryBalloon "memballoon";
         graphics / graphics_mut: Graphics "graphics";
         host_devices / host_devices_mut: HostDevice "hostdev";
         tpms / tpms_mut: Tpm "tpm";
@@ -444,6 +446,28 @@ impl DomainDef {
             video.set_primary((position == index).then_some(true));
         }
     }
+
+    // Watchdogs
+
+    /// Such as `pc-q35-9.0`.
+    pub fn is_q35(&self) -> bool {
+        self.machine()
+            .is_some_and(|machine| machine.contains("q35"))
+    }
+
+    pub fn is_i440fx(&self) -> bool {
+        let machine = self.machine().unwrap_or_default();
+        machine == "pc" || machine.starts_with("pc-i440fx")
+    }
+
+    /// QEMU only has one for all of them.
+    pub fn set_watchdog_action(&mut self, action: &WatchdogAction) {
+        for mut watchdog in self.watchdogs_mut() {
+            watchdog.set_action(Some(action.clone()));
+        }
+    }
+
+    // Sound outputs
 
     /// An ID that no sound output has.
     pub fn free_audio_id(&self) -> u32 {
@@ -1532,6 +1556,17 @@ mod tests {
         domain.set_main_video(1);
         assert_eq!(domain.main_video(), 1);
         assert_eq!(domain.xml().matches("primary=").count(), 1);
+    }
+
+    #[test]
+    fn all_watchdogs_do_the_same() {
+        let mut domain = domain(
+            "<os><type machine='pc-q35-9.0'>hvm</type></os>\
+             <devices><watchdog model='itco' action='reset'/><watchdog model='i6300esb'/></devices>",
+        );
+        assert!(domain.is_q35() && !domain.is_i440fx());
+        domain.set_watchdog_action(&WatchdogAction::Pause);
+        assert_eq!(domain.xml().matches("action='pause'").count(), 2);
     }
 
     #[test]

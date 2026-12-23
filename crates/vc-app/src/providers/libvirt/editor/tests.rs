@@ -6,7 +6,9 @@
 use std::sync::Arc;
 
 use virtual_commando_core::{ProviderRegistry, Uri};
-use virtual_commando_xml::{Controller, Disk, DiskBus, Element, Firmware, Interface};
+use virtual_commando_xml::{
+    Controller, Disk, DiskBus, Element, Firmware, Interface, WatchdogAction,
+};
 
 use super::add::Kind;
 use super::*;
@@ -851,4 +853,52 @@ fn sound_has_a_card_and_an_output() {
     setup.show(Page::Device(DeviceRef::new("sound", 0)));
     choose(&setup.row("Sound output"), "2 · No sound");
     assert_eq!(setup.device("sound").get("audio@id"), Some("2"));
+}
+
+#[gtk::test]
+fn the_watchdog_of_the_chipset_stays() {
+    let setup = Setup::new(Some("watchdog 0"));
+    let is_grey = || {
+        let remove: adw::ButtonRow = setup.row("_Remove Device…");
+        !remove.is_sensitive()
+    };
+    assert!(is_grey());
+    glib::MainContext::default().block_on(add::add(&setup.editor, Kind::Watchdog));
+    settle();
+    let second = DeviceRef::new("watchdog", 1);
+    assert_eq!(setup.editor.page(), Page::Device(second.clone()));
+    assert!(!is_grey());
+    let help = choose(&setup.row("When the guest hangs"), "Pause");
+    assert!(help.contains("look at it"), "{help}");
+    let definition = setup.definition();
+    let actions: Vec<_> = definition.watchdogs().map(|it| it.action()).collect();
+    assert_eq!(
+        actions,
+        [Some(WatchdogAction::Pause), Some(WatchdogAction::Pause)]
+    );
+}
+
+#[gtk::test]
+fn the_memory_balloon_can_be_off() {
+    let setup = Setup::new(Some("memballoon 0"));
+    let has = |text: &str| {
+        texts(&setup.editor)
+            .iter()
+            .any(|other| other.contains(text))
+    };
+    setup
+        .row::<adw::SwitchRow>("Return unused memory")
+        .set_active(true);
+    setup
+        .row::<adw::SpinRow>("Ask for memory use (seconds)")
+        .set_value(5.0);
+    let balloon = setup.device("memballoon");
+    assert_eq!(balloon.get("@freePageReporting"), Some("on"));
+    assert_eq!(balloon.get("stats@period"), Some("5"));
+    choose(&setup.row("Model"), "None");
+    assert!(!has("Return unused memory"));
+    let balloon = setup.device("memballoon");
+    assert_eq!(balloon.to_string(), "<memballoon model='none'/>");
+    setup.show(Page::Memory);
+    assert!(has("always has the maximum"));
 }

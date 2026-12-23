@@ -6,9 +6,9 @@
 
 use gettextrs::gettext;
 use virtual_commando_xml::{
-    AccessMode, AudioKind, CacheMode, CpuModel, DiscardMode, DiskBus, DiskFormat, FilesystemDriver,
-    Firmware, GraphicsType, IoMode, NicModel, NicSource, RngBackend, SoundCodec, SoundModel,
-    TpmModel, TpmVersion, UserBackend, VideoModel,
+    AccessMode, AudioKind, BalloonModel, CacheMode, CpuModel, DiscardMode, DiskBus, DiskFormat,
+    FilesystemDriver, Firmware, GraphicsType, IoMode, NicModel, NicSource, RngBackend, SoundCodec,
+    SoundModel, TpmModel, TpmVersion, UserBackend, VideoModel, WatchdogAction, WatchdogModel,
 };
 
 use super::other::Reach;
@@ -307,6 +307,53 @@ pub fn sound_format(format: &str) -> String {
     }
 }
 
+pub fn watchdog_model(model: &Option<WatchdogModel>) -> String {
+    match model {
+        Some(WatchdogModel::Itco) => {
+            gettext("Part of the Q35 chipset, so it is always there. Most guests have a driver.")
+        }
+        Some(WatchdogModel::I6300Esb) => gettext("An extra card that works with every chipset"),
+        Some(WatchdogModel::Ib700) => gettext("An old card, for very old guests"),
+        Some(WatchdogModel::Diag288) => gettext("The one of IBM mainframes"),
+        _ => String::new(),
+    }
+}
+
+pub fn watchdog_action(action: &Option<WatchdogAction>) -> String {
+    match action {
+        Some(WatchdogAction::Reset) => {
+            gettext("Starts it again, like the reset button. Unsaved data is lost.")
+        }
+        Some(WatchdogAction::PowerOff) => gettext("Turns it off at once. Unsaved data is lost."),
+        Some(WatchdogAction::Shutdown) => {
+            gettext("Asks the guest to shut down. A guest that hangs usually does not react.")
+        }
+        Some(WatchdogAction::Pause) => gettext("Stops it, so that you can look at it"),
+        Some(WatchdogAction::Dump) => gettext(
+            "Writes its memory to a file on the host, for finding the cause, and lets it go on",
+        ),
+        Some(WatchdogAction::InjectNmi) => {
+            gettext("Many guests then crash on purpose and save a report")
+        }
+        Some(WatchdogAction::Nothing) => gettext("The watchdog is there, but has no effect"),
+        _ => String::new(),
+    }
+}
+
+pub fn balloon(model: &Option<BalloonModel>) -> String {
+    match model {
+        Some(BalloonModel::Virtio) => gettext("The best choice for most guests"),
+        Some(BalloonModel::Transitional) => {
+            gettext("For old guests that only know the first version of VirtIO")
+        }
+        Some(BalloonModel::NonTransitional) => {
+            gettext("Only for guests that know VirtIO 1.0 or newer")
+        }
+        Some(BalloonModel::None) => gettext("The guest always has its maximum of memory"),
+        _ => String::new(),
+    }
+}
+
 pub fn tpm_version(version: &Option<TpmVersion>) -> String {
     match version {
         Some(TpmVersion::V2) => gettext("Windows 11 needs this one"),
@@ -392,6 +439,9 @@ mod tests {
         check(SoundModel::KNOWN, sound_model);
         check(SoundCodec::KNOWN, sound_codec);
         check(AudioKind::KNOWN, audio);
+        check(WatchdogModel::KNOWN, watchdog_model);
+        check(WatchdogAction::KNOWN, watchdog_action);
+        check(BalloonModel::KNOWN, balloon);
         check(FilesystemDriver::KNOWN, folder_driver);
         check(AccessMode::KNOWN, access);
     }

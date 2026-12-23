@@ -12,6 +12,7 @@ mod form;
 mod help;
 mod images;
 mod machine;
+mod monitor;
 mod network;
 mod other;
 mod sound;
@@ -35,7 +36,8 @@ use virtual_commando_libvirt::{
     PoolOption, can_hot_plug,
 };
 use virtual_commando_xml::{
-    Change, Controller, DeviceRef, DiskSource, DomainDef, VolumeDef, match_devices, undo, undo_all,
+    Change, Controller, DeviceRef, DiskSource, DomainDef, VolumeDef, Watchdog, WatchdogModel,
+    match_devices, undo, undo_all,
 };
 
 use self::changes::{Group, Undo};
@@ -706,6 +708,8 @@ impl VcHardwareEditor {
                 "sound" => sound::card(&form, self, device),
                 "audio" => sound::output(&form, self, device),
                 "video" => video::card(&form, self, device),
+                "watchdog" => monitor::watchdog(&form, self, device),
+                "memballoon" => monitor::balloon(&form, device),
                 _ => other::device(&form, self, device),
             },
         }
@@ -824,9 +828,25 @@ impl VcHardwareEditor {
             "audio" => gettext(
                 "libvirt always keeps one sound output. To turn the sound off, choose “No sound”.",
             ),
+            "memballoon" => gettext(
+                "libvirt always adds a memory balloon. To turn it off, choose the model “None”.",
+            ),
             _ => String::new(),
         };
-        let reason = Some(reason).filter(|reason| is_last && !reason.is_empty());
+        let is_built_in = |edit: &DomainEdit| {
+            let model = edit
+                .definition
+                .device(device)
+                .map(|it| Watchdog(it).model());
+            edit.definition.is_q35() && model == Some(Some(WatchdogModel::Itco))
+        };
+        let reason = if device.tag == "watchdog" && self.read(is_built_in) == Some(true) {
+            Some(gettext(
+                "This watchdog is part of the chipset. To turn it off, choose “Do nothing”.",
+            ))
+        } else {
+            Some(reason).filter(|reason| is_last && !reason.is_empty())
+        };
         form.group("", reason.as_deref().unwrap_or_default());
         let button = adw::ButtonRow::builder()
             .sensitive(reason.is_none())

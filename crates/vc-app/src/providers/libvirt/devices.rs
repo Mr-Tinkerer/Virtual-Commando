@@ -5,10 +5,11 @@
 
 use gettextrs::gettext;
 use virtual_commando_xml::{
-    AudioKind, Channel, Controller, ControllerType, CpuModel, Disk, DiskBus, DiskDevice,
-    DiskSource, DomainDef, Element, Filesystem, FilesystemDriver, Firmware, Graphics, GraphicsType,
-    HostDevice, Interface, NicSource, Rng, RngBackend, SoundModel, Tpm, TpmBackend, UsbDevice,
-    UserBackend, Video, VideoModel,
+    AudioKind, BalloonModel, Channel, Controller, ControllerType, CpuModel, Disk, DiskBus,
+    DiskDevice, DiskSource, DomainDef, Element, Filesystem, FilesystemDriver, Firmware, Graphics,
+    GraphicsType, HostDevice, Interface, MemoryBalloon, NicSource, Rng, RngBackend, SoundModel,
+    Tpm, TpmBackend, UsbDevice, UserBackend, Video, VideoModel, Watchdog, WatchdogAction,
+    WatchdogModel,
 };
 
 use crate::format;
@@ -116,16 +117,25 @@ pub fn describe(device: &Element) -> Option<Description> {
             gettext("USB Redirection"),
             vec![attribute("@type")],
         ),
-        "memballoon" => description(
-            "vc-memory-symbolic",
-            gettext("Memory Balloon"),
-            vec![attribute("@model")],
-        ),
-        "watchdog" => description(
-            "alarm-symbolic",
-            gettext("Watchdog"),
-            vec![attribute("@model"), attribute("@action")],
-        ),
+        "memballoon" => {
+            let model = MemoryBalloon(device).model();
+            description(
+                "vc-memory-symbolic",
+                gettext("Memory Balloon"),
+                vec![model.map(|model| balloon_name(&model))],
+            )
+        }
+        "watchdog" => {
+            let watchdog = Watchdog(device);
+            description(
+                "alarm-symbolic",
+                gettext("Watchdog"),
+                vec![
+                    watchdog.model().map(|model| watchdog_name(&model)),
+                    watchdog.action().map(|action| watchdog_action(&action)),
+                ],
+            )
+        }
         "panic" => description(
             "dialog-warning-symbolic",
             gettext("Crash Notifier"),
@@ -376,6 +386,39 @@ pub fn audio_name(kind: &AudioKind) -> String {
         AudioKind::File => gettext("A file"),
         AudioKind::None => gettext("No sound"),
         AudioKind::Other(other) => other.clone(),
+    }
+}
+
+pub fn watchdog_name(model: &WatchdogModel) -> String {
+    match model {
+        WatchdogModel::Itco => "iTCO".into(),
+        WatchdogModel::I6300Esb => "Intel 6300ESB".into(),
+        WatchdogModel::Ib700 => "iBASE IB700".into(),
+        WatchdogModel::Diag288 => "DIAG288".into(),
+        WatchdogModel::Other(other) => other.clone(),
+    }
+}
+
+pub fn watchdog_action(action: &WatchdogAction) -> String {
+    match action {
+        WatchdogAction::Reset => gettext("Reset"),
+        WatchdogAction::PowerOff => gettext("Force off"),
+        WatchdogAction::Shutdown => gettext("Shut down"),
+        WatchdogAction::Pause => gettext("Pause"),
+        WatchdogAction::Dump => gettext("Save its memory"),
+        WatchdogAction::InjectNmi => gettext("Interrupt it (NMI)"),
+        WatchdogAction::Nothing => gettext("Do nothing"),
+        WatchdogAction::Other(other) => other.clone(),
+    }
+}
+
+pub fn balloon_name(model: &BalloonModel) -> String {
+    match model {
+        BalloonModel::Virtio => "VirtIO".into(),
+        BalloonModel::Transitional => gettext("VirtIO (transitional)"),
+        BalloonModel::NonTransitional => gettext("VirtIO (non-transitional)"),
+        BalloonModel::None => gettext("None"),
+        BalloonModel::Other(other) => other.clone(),
     }
 }
 

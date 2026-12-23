@@ -669,6 +669,94 @@ impl<E: BorrowMut<Element>> Audio<E> {
     }
 }
 
+values! {
+    WatchdogModel {
+        /// Part of the Q35 chipset. libvirt adds it by itself.
+        Itco = "itco",
+        I6300Esb = "i6300esb",
+        Ib700 = "ib700",
+        Diag288 = "diag288",
+    }
+
+    /// What happens when the guest hangs.
+    WatchdogAction {
+        Reset = "reset",
+        PowerOff = "poweroff",
+        Shutdown = "shutdown",
+        Pause = "pause",
+        Dump = "dump",
+        InjectNmi = "inject-nmi",
+        Nothing = "none",
+    }
+
+    BalloonModel {
+        Virtio = "virtio",
+        Transitional = "virtio-transitional",
+        NonTransitional = "virtio-non-transitional",
+        /// No balloon at all. libvirt would add one by itself.
+        None = "none",
+    }
+}
+
+element! {
+    Watchdog at "domain/devices/watchdog" also "@model";
+    action / set_action: [WatchdogAction] "@action";
+}
+
+impl<E: Borrow<Element>> Watchdog<E> {
+    pub fn model(&self) -> Option<WatchdogModel> {
+        self.element().get("@model").map(WatchdogModel::from)
+    }
+}
+
+impl Watchdog<Element> {
+    pub fn new(model: &WatchdogModel) -> Self {
+        Self(Element::new("watchdog").with("@model", model.as_str()))
+    }
+}
+
+impl<E: BorrowMut<Element>> Watchdog<E> {
+    pub fn set_model(&mut self, model: &WatchdogModel) {
+        if self.model().as_ref() != Some(model) {
+            let element = self.element_mut();
+            // Most models cannot have one.
+            element.remove("address");
+            element.set("@model", Some(model.as_str()));
+        }
+    }
+}
+
+element! {
+    MemoryBalloon at "domain/devices/memballoon" also "@model";
+    auto_deflate / set_auto_deflate: on_off "@autodeflate";
+    free_page_reporting / set_free_page_reporting: on_off "@freePageReporting";
+    /// In seconds.
+    stats_period / set_stats_period: [u32] "stats@period";
+}
+
+impl<E: Borrow<Element>> MemoryBalloon<E> {
+    pub fn model(&self) -> Option<BalloonModel> {
+        self.element().get("@model").map(BalloonModel::from)
+    }
+}
+
+impl<E: BorrowMut<Element>> MemoryBalloon<E> {
+    pub fn set_model(&mut self, model: &BalloonModel) {
+        if self.model().as_ref() == Some(model) {
+            return;
+        }
+        // Each model needs another kind of slot.
+        self.element_mut().remove("address");
+        if *model == BalloonModel::None {
+            self.set_auto_deflate(None);
+            self.set_free_page_reporting(None);
+            self.set_stats_period(None);
+            self.element_mut().remove("driver");
+        }
+        self.element_mut().set("@model", Some(model.as_str()));
+    }
+}
+
 element! {
     Graphics at "domain/devices/graphics";
     kind / set_kind: [GraphicsType] "@type";
@@ -1146,6 +1234,16 @@ mod tests {
         sound.set_multichannel(Some(true));
         sound.set_model(&SoundModel::Virtio);
         assert_eq!(sound.multichannel(), None);
+    }
+
+    #[test]
+    fn a_balloon_that_is_off_has_no_settings() {
+        let xml = "<memballoon model='virtio' autodeflate='on' freePageReporting='on'>\
+                   <stats period='10'/><address type='pci'/></memballoon>";
+        let mut balloon = MemoryBalloon(Element::parse(xml).unwrap());
+        assert_eq!(balloon.stats_period(), Some(10));
+        balloon.set_model(&BalloonModel::None);
+        assert_eq!(balloon.element().to_string(), "<memballoon model='none'/>");
     }
 
     #[test]

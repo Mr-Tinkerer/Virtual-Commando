@@ -8,7 +8,7 @@ use gettextrs::{gettext, ngettext};
 use gtk::glib;
 use virtual_commando_xml::{
     Audio, Change, Controller, Disk, DomainDef, Element, Filesystem, Graphics, HostDevice,
-    Interface, Item, Rng, Sound, Tpm, Video,
+    Interface, Item, MemoryBalloon, Rng, Sound, Tpm, Video, Watchdog,
 };
 
 use super::super::devices;
@@ -699,6 +699,37 @@ fn device_rules(tag: &str) -> Vec<Rule> {
             rule(gettext("File"), &["@path"], |audio| text(audio, "@path")),
             rule(gettext("Playing"), &["output"], |_| String::new()),
             rule(gettext("Recording"), &["input"], |_| String::new()),
+        ],
+        "watchdog" => vec![
+            rule(gettext("Model"), &["@model"], |watchdog| {
+                let model = Watchdog(watchdog).model();
+                model.map_or_else(String::new, |model| devices::watchdog_name(&model))
+            }),
+            rule(gettext("When the guest hangs"), &["@action"], |watchdog| {
+                let action = Watchdog(watchdog).action();
+                action.map_or_else(String::new, |action| devices::watchdog_action(&action))
+            }),
+        ],
+        "memballoon" => vec![
+            rule(gettext("Model"), &["@model"], |balloon| {
+                let model = MemoryBalloon(balloon).model();
+                model.map_or_else(String::new, |model| devices::balloon_name(&model))
+            }),
+            rule(
+                gettext("Return unused memory"),
+                &["@freePageReporting"],
+                |balloon| on_off(balloon.get("@freePageReporting")),
+            ),
+            rule(
+                gettext("Help when memory runs out"),
+                &["@autodeflate"],
+                |balloon| on_off(balloon.get("@autodeflate")),
+            ),
+            rule(
+                gettext("Ask for memory use (seconds)"),
+                &["stats"],
+                |balloon| text(balloon, "stats@period"),
+            ),
         ],
         "tpm" => vec![
             rule(gettext("Type"), &["backend"], |tpm| {

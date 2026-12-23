@@ -9,7 +9,7 @@ use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
 use virtual_commando_libvirt::DomainEdit;
-use virtual_commando_xml::{CpuModel, Topology};
+use virtual_commando_xml::{BalloonModel, CpuModel, Topology};
 
 use super::VcHardwareEditor;
 use super::form::{Form, Key};
@@ -229,10 +229,18 @@ pub fn memory(form: &Rc<Form>, editor: &VcHardwareEditor) {
         gettext("This host has {size}").replace("{size}", &format::bytes(memory))
     });
     let limit = host.map_or(16 << 20, |memory| memory / MIB);
-    form.group(
-        "",
-        &gettext("While the virtual machine runs, its memory balloon can take memory back and return it, up to the maximum."),
-    );
+    let group = form.group("", "");
+    form.on_update(move |editor| {
+        let has_balloon = editor.read(|edit| {
+            let mut balloons = edit.definition.balloons();
+            balloons.any(|balloon| balloon.model() != Some(BalloonModel::None))
+        });
+        group.set_description(Some(&if has_balloon == Some(true) {
+            gettext("While the virtual machine runs, its memory balloon can take memory back and return it, up to the maximum.")
+        } else {
+            gettext("Without a memory balloon, the virtual machine always has the maximum.")
+        }));
+    });
     let size = |mib| format::bytes(mib * MIB);
     let row = form.number(
         &gettext("Memory (MiB)"),
