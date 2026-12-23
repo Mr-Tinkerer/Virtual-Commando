@@ -3,6 +3,8 @@
 
 //! What the host offers for the settings of a VM.
 
+use std::net::IpAddr;
+
 use virt::connect::Connect;
 use virt::error::Error;
 use virt::sys;
@@ -14,6 +16,7 @@ use virtual_commando_xml::{
 
 use crate::domain::{definition, lookup};
 use crate::error::from_virt;
+use crate::raw;
 
 /// What the forms can offer to choose from. Whatever the host does not tell
 /// is empty.
@@ -30,6 +33,15 @@ pub struct HostOptions {
     /// Only those that are running.
     pub pools: Vec<PoolOption>,
     pub usb_devices: Vec<HostUsbDevice>,
+    /// Those that other computers can reach. Only known for this computer.
+    pub addresses: Vec<HostAddress>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostAddress {
+    /// Such as `enp5s0`.
+    pub interface: String,
+    pub address: IpAddr,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,6 +112,7 @@ pub fn read(connect: &Connect, id: &VmId) -> Result<HostOptions, VcError> {
             .collect(),
         pools: or_default("the storage pools", pools(connect)),
         usb_devices: or_default("the USB devices", usb_devices(connect)),
+        addresses: addresses(connect),
     })
 }
 
@@ -109,6 +122,24 @@ fn or_default<T: Default>(what: &str, result: Result<T, Error>) -> T {
         tracing::debug!("Could not read {what} of the host: {error}");
         T::default()
     })
+}
+
+/// libvirt does not tell them.
+fn addresses(connect: &Connect) -> Vec<HostAddress> {
+    if !connect.uri().is_ok_and(|uri| uri.contains(":///")) {
+        return Vec::new();
+    }
+    let mut found: Vec<_> = raw::host_addresses()
+        .into_iter()
+        .filter(|(_, address)| match address {
+            IpAddr::V4(address) => !address.is_loopback(),
+            // The others also need the name of the interface.
+            IpAddr::V6(address) => !address.is_loopback() && !address.is_unicast_link_local(),
+        })
+        .map(|(interface, address)| HostAddress { interface, address })
+        .collect();
+    found.sort_by_key(|found| found.address.is_ipv6());
+    found
 }
 
 /// With the bridge that libvirt made for it.

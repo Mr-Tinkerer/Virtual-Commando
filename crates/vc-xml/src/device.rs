@@ -853,6 +853,13 @@ impl Channel<Element> {
     pub fn spice_agent() -> Self {
         Self::virtio("spicevmc", Self::SPICE_AGENT)
     }
+
+    /// The same without SPICE. The guest sees no difference.
+    pub(crate) fn qemu_agent() -> Self {
+        let mut agent = Self::virtio("qemu-vdagent", Self::SPICE_AGENT);
+        agent.0.set("source/clipboard@copypaste", Some("yes"));
+        agent
+    }
 }
 
 values! {

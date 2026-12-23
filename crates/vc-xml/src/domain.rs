@@ -327,8 +327,12 @@ impl DomainDef {
             return;
         }
         let mut new = Graphics(Element::new("graphics").with("@type", kind.as_str()));
-        let had_server = matches!(old.kind(), Some(GraphicsType::Spice | GraphicsType::Vnc));
-        if had_server && old.listen_kind() == "address" {
+        let has_server =
+            |kind: &GraphicsType| matches!(kind, GraphicsType::Spice | GraphicsType::Vnc);
+        let had_server = old.kind().as_ref().is_some_and(has_server);
+        if !has_server(kind) {
+            new.set_peer_to_peer(Some(true));
+        } else if had_server && old.listen_kind() == "address" {
             new.set_address(old.address());
             // VNC counts from there.
             new.set_fixed_port(old.fixed_port().filter(|port| *port >= 5900));
@@ -336,53 +340,72 @@ impl DomainDef {
             new.set_listen_type(Some("none"));
         }
         let password = old.password().filter(|password| {
-            had_server && (*kind != GraphicsType::Vnc || password.len() <= VNC_PASSWORD)
+            has_server(kind) && (*kind != GraphicsType::Vnc || password.len() <= VNC_PASSWORD)
         });
         new.set_password(password);
+        if *kind != GraphicsType::Vnc && new.listen_type() != Some("address") {
+            new.set_gl(old.gl());
+        }
         self.replace_device(place, new.0);
-        if *kind == GraphicsType::Spice {
-            self.add_spice_parts();
-        } else {
-            self.remove_spice_parts();
-        }
-    }
-
-    /// The clipboard and the sound, which `remove_spice_parts` took away.
-    fn add_spice_parts(&mut self) {
-        if !self
-            .channels()
-            .any(|channel| channel.name() == Some(Channel::SPICE_AGENT))
-        {
-            self.add_device(Channel::spice_agent().0);
-        }
-        for device in self.devices_element().elements_mut() {
-            if device.name() == "audio" && device.attribute("type") == Some("none") {
-                device.set("@type", Some("spice"));
-            }
-        }
+        self.fit_to_displays(true);
     }
 
     pub fn remove_graphics(&mut self, place: &DeviceRef) {
         self.remove_device(place);
-        self.remove_spice_parts();
+        self.fit_to_displays(false);
     }
 
-    /// Without a SPICE display, a VM with one of these does not start.
-    fn remove_spice_parts(&mut self) {
-        if self.graphics_types().contains(&"spice") {
-            return;
-        }
+    /// A VM does not start if its clipboard, sound or USB redirection needs a
+    /// kind of display that it does not have. With `is_new`, a display gets the
+    /// clipboard and the sound if nothing has them.
+    fn fit_to_displays(&mut self, is_new: bool) {
+        let has = |kind| self.graphics_types().contains(&kind);
+        let (has_spice, has_dbus) = (has("spice"), has("dbus"));
+        let (sound, agent) = match (has_spice, has_dbus) {
+            (true, _) => ("spice", Some(Channel::spice_agent().0)),
+            (_, true) => ("dbus", Some(Channel::qemu_agent().0)),
+            _ => ("none", None),
+        };
+        let is_agent = |device: &Element| {
+            device.name() == "channel" && Channel(device).name() == Some(Channel::SPICE_AGENT)
+        };
         let devices = self.devices_element();
-        devices.remove_all(|device| {
-            let kind = device.attribute("type").unwrap_or_default();
-            matches!(device.name(), "channel" | "redirdev" | "smartcard")
-                && matches!(kind, "spicevmc" | "spiceport")
-        });
         for device in devices.elements_mut() {
-            if device.name() == "audio" && device.attribute("type") == Some("spice") {
-                // Sound cards may point at it.
-                device.set("@type", Some("none"));
+            let kind = device.attribute("type").unwrap_or_default();
+            if device.name() == "audio" {
+                let fits = match kind {
+                    "spice" => has_spice,
+                    "dbus" => has_dbus,
+                    "none" => !is_new,
+                    _ => true,
+                };
+                if !fits {
+                    // Not removed, because sound cards may point at it.
+                    device.set("@type", Some(sound));
+                }
+            } else if is_agent(device)
+                && let Some(agent) = &agent
+                && agent.attribute("type") != Some(kind)
+                && match kind {
+                    "spicevmc" => !has_spice,
+                    // It also works without a SPICE display.
+                    "qemu-vdagent" => is_new,
+                    _ => false,
+                }
+            {
+                device.put(agent.clone());
             }
+        }
+        if !has_spice {
+            devices.remove_all(|device| {
+                let kind = device.attribute("type").unwrap_or_default();
+                matches!(device.name(), "channel" | "redirdev" | "smartcard")
+                    && matches!(kind, "spicevmc" | "spiceport")
+            });
+        }
+        let has_agent = devices.elements().any(is_agent);
+        if let Some(agent) = agent.filter(|_| is_new && !has_agent) {
+            self.add_device(agent);
         }
     }
 
@@ -1445,6 +1468,25 @@ mod tests {
         assert_eq!(domain.channels().count(), 2);
         let audio = domain.device(&DeviceRef::new("audio", 0)).unwrap();
         assert_eq!(audio.attribute("type"), Some("spice"));
+
+        domain.set_graphics_kind(&place, &GraphicsType::DBus);
+        let dbus = get(&domain);
+        assert_eq!((dbus.peer_to_peer(), dbus.password()), (Some(true), None));
+        assert_eq!(dbus.listen_type(), None);
+        let agent = |domain: &DomainDef| {
+            let mut channels = domain.channels();
+            let agent = channels.find(|channel| channel.name() == Some(Channel::SPICE_AGENT));
+            agent.and_then(|agent| agent.element().attribute("type").map(str::to_owned))
+        };
+        assert_eq!(agent(&domain).as_deref(), Some("qemu-vdagent"));
+        let audio = domain.device(&DeviceRef::new("audio", 0)).unwrap();
+        assert_eq!(audio.attribute("type"), Some("dbus"));
+        domain.set_graphics_kind(&place, &GraphicsType::Spice);
+        assert_eq!(agent(&domain).as_deref(), Some("spicevmc"));
+        assert_eq!(get(&domain).listen_type(), Some("none"));
+        domain.set_graphics_kind(&place, &GraphicsType::Vnc);
+        assert_eq!(agent(&domain), None);
+        domain.set_graphics_kind(&place, &GraphicsType::Spice);
         let change = |domain: &mut DomainDef, change: fn(&mut Graphics<&mut Element>)| {
             change(&mut Graphics(domain.device_mut(&place).unwrap()));
         };

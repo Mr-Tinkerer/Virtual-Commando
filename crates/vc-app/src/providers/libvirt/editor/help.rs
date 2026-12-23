@@ -11,6 +11,8 @@ use virtual_commando_xml::{
     VideoModel,
 };
 
+use super::other::Reach;
+
 /// For a list whose options need no explanation.
 pub fn none<T>(_: &T) -> String {
     String::new()
@@ -197,7 +199,7 @@ pub fn graphics(kind: &Option<GraphicsType>) -> String {
         Some(GraphicsType::Vnc) => {
             gettext("Works with many viewers, but not in this app, and only has the picture")
         }
-        Some(GraphicsType::DBus) => gettext("The fastest, but only on this computer"),
+        Some(GraphicsType::DBus) => gettext("The fastest, but only for this app on this computer"),
         _ => String::new(),
     }
 }
@@ -210,14 +212,16 @@ pub fn listen(kind: &str) -> String {
     }
 }
 
-pub fn listen_address(address: &Option<String>) -> String {
-    match address.as_deref() {
-        None => gettext("The host's configuration decides. That is usually only the host itself."),
-        Some("127.0.0.1") => gettext("Only apps on the host itself can connect"),
-        Some("0.0.0.0") => {
-            gettext("Every computer that reaches the host can connect. Set a password.")
+pub fn listen_address(address: &Reach) -> String {
+    match address {
+        Reach::Default => {
+            gettext("The host's configuration decides. That is usually only the host itself.")
         }
-        Some(_) => String::new(),
+        Reach::Localhost => gettext("Only apps on the host itself can connect"),
+        Reach::All => gettext("Every computer that reaches the host can connect. Set a password."),
+        Reach::Interface => gettext(
+            "Computers that reach the host through that interface can connect. Set a password.",
+        ),
     }
 }
 

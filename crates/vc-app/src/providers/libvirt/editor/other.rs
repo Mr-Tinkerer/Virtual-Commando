@@ -119,15 +119,21 @@ fn graphics(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
         })
     };
     let kind = || get(place, |graphics| Graphics(graphics).kind());
-    form.choice_with_warning(
+    let kinds = [GraphicsType::Spice, GraphicsType::DBus];
+    let kinds: Vec<_> = kinds.into_iter().filter(has).map(Some).collect();
+    let is_local = editor
+        .vm()
+        .connection()
+        .is_some_and(|connection| connection.uri().contains(":///"));
+    let dbus = kinds.iter().position(|kind| {
+        // Nothing sends it over a network.
+        *kind == Some(GraphicsType::DBus) && !is_local
+    });
+    let row = form.choice(
         &gettext("Console type"),
         help::graphics,
         key(&["@type"]),
-        [GraphicsType::Spice, GraphicsType::Vnc]
-            .into_iter()
-            .filter(has)
-            .map(Some)
-            .collect(),
+        kinds,
         |kind| {
             kind.as_ref()
                 .map_or_else(|| gettext("Default"), devices::graphics_name)
@@ -141,24 +147,11 @@ fn graphics(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
                 }
             }
         },
-        {
-            let place = place.clone();
-            move |edit, kind| {
-                let graphics = Graphics(edit.definition.device(&place)?);
-                let is_too_long = *kind == Some(GraphicsType::Vnc)
-                    && graphics
-                        .password()
-                        .is_some_and(|password| password.len() > VNC_PASSWORD);
-                is_too_long.then(|| {
-                    form::warning(
-                        &gettext("Remove the Password?"),
-                        &gettext("A VNC password can only have 8 characters, and this one is longer. You can set a new one afterwards."),
-                        &gettext("_Remove and Change"),
-                    )
-                })
-            }
-        },
     );
+    if let Some(dbus) = dbus {
+        let reason = gettext("only on this computer");
+        form::grey_out(&row, [(dbus as u32, reason)].into());
+    }
 
     let is_server =
         |kind: &Option<GraphicsType>| matches!(kind, Some(GraphicsType::Spice | GraphicsType::Vnc));
@@ -189,25 +182,69 @@ fn graphics(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
         let (kind, listen) = (kind(), listen());
         move |edit: &DomainEdit| is_server(&kind(edit)) && listen(edit) == "address"
     };
+    let hosts = Rc::new(editor.options().addresses.clone());
+    let mut reaches = vec![Reach::Default, Reach::Localhost, Reach::All];
+    // Without any, there is nothing to choose from.
+    if !hosts.is_empty() {
+        reaches.push(Reach::Interface);
+    }
+    let first = hosts.first().map(|host| host.address.to_string());
+    let reach = || {
+        get(place, |graphics| {
+            Reach::of(Graphics(graphics).address().unwrap_or_default())
+        })
+    };
     let address = form.choice(
         &gettext("Address"),
         help::listen_address,
         key(&["@listen", "listen@address"]),
-        vec![None, Some("127.0.0.1".to_owned()), Some("0.0.0.0".into())],
-        |address: &Option<String>| match address.as_deref() {
-            None => gettext("Hypervisor default"),
-            Some("127.0.0.1") => gettext("Localhost only"),
-            Some("0.0.0.0") => gettext("All interfaces"),
-            Some(other) => other.to_owned(),
-        },
-        get(place, |graphics| {
-            Graphics(graphics).address().map(str::to_owned)
-        }),
-        set_to(place, |graphics, address: &Option<String>| {
-            Graphics(graphics).set_address(address.as_deref());
+        reaches,
+        |reach: &Reach| reach.name(),
+        reach(),
+        set_to(place, move |graphics, reach: &Reach| {
+            let mut graphics = Graphics(graphics);
+            match reach {
+                Reach::Default => graphics.set_address(None),
+                Reach::Localhost => graphics.set_address(Some("127.0.0.1")),
+                Reach::All => graphics.set_address(Some("0.0.0.0")),
+                Reach::Interface => {
+                    let old = Reach::of(graphics.address().unwrap_or_default());
+                    if old != Reach::Interface {
+                        graphics.set_address(first.as_deref());
+                    }
+                }
+            }
         }),
     );
     form.show_if(&address, has_address());
+    let interface = form.choice(
+        &gettext("Interface"),
+        |_| {
+            gettext("libvirt only remembers the address. When the interface gets another one, choose it again, or the virtual machine cannot start.")
+        },
+        key(&["@listen", "listen@address"]),
+        hosts.iter().map(|host| host.address.to_string()).collect(),
+        {
+            let hosts = Rc::clone(&hosts);
+            move |address: &String| {
+                let known = hosts.iter().find(|host| host.address.to_string() == *address);
+                known.map_or_else(
+                    || address.clone(),
+                    |host| format!("{}: {address}", host.interface),
+                )
+            }
+        },
+        get(place, |graphics| {
+            Graphics(graphics).address().unwrap_or_default().to_owned()
+        }),
+        set_to(place, |graphics, address: &String| {
+            Graphics(graphics).set_address(Some(address));
+        }),
+    );
+    let (is_address, reach) = (has_address(), reach());
+    form.show_if(&interface, move |edit| {
+        is_address(edit) && reach(edit) == Reach::Interface
+    });
     let auto = form.switch(
         &gettext("Automatic port"),
         &gettext("The first free one from 5900 on"),
@@ -263,7 +300,7 @@ fn graphics(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
 
     let gl = form.switch(
         "OpenGL",
-        &gettext("Draws with the host's graphics card. Needs the listen type “None”."),
+        "",
         key(&["gl"]),
         get(place, |graphics| Graphics(graphics).gl() == Some(true)),
         set(place, |graphics, on| {
@@ -274,16 +311,52 @@ fn graphics(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
             }
         }),
     );
-    let current = kind();
-    form.show_if(&gl, move |edit| current(edit) == Some(GraphicsType::Spice));
-    let (weak, listen) = (gl.downgrade(), listen());
+    let (weak, current, listen) = (gl.downgrade(), kind(), listen());
     form.on_update(move |editor| {
-        if let Some(gl) = weak.upgrade() {
-            // Turning it off always works.
-            let is_local = editor.read(&listen).as_deref() == Some("none");
-            gl.set_sensitive(is_local || gl.is_active());
-        }
+        let (Some(gl), Some(kind)) = (weak.upgrade(), editor.read(&current).flatten()) else {
+            return;
+        };
+        let is_spice = kind == GraphicsType::Spice;
+        gl.set_visible(is_spice || kind == GraphicsType::DBus);
+        gl.set_subtitle(&if is_spice {
+            gettext("Draws with the host's graphics card. Needs the listen type “None”.")
+        } else {
+            gettext("Draws with the host's graphics card")
+        });
+        // Turning it off always works.
+        let is_private = !is_spice || editor.read(&listen).as_deref() == Some("none");
+        gl.set_sensitive(is_private || gl.is_active());
     });
+}
+
+/// Who can connect to a display.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Reach {
+    #[default]
+    Default,
+    Localhost,
+    All,
+    Interface,
+}
+
+impl Reach {
+    fn of(address: &str) -> Self {
+        match address {
+            "" => Self::Default,
+            "127.0.0.1" => Self::Localhost,
+            "0.0.0.0" => Self::All,
+            _ => Self::Interface,
+        }
+    }
+
+    fn name(self) -> String {
+        match self {
+            Self::Default => gettext("Hypervisor default"),
+            Self::Localhost => gettext("Localhost only"),
+            Self::All => gettext("All interfaces"),
+            Self::Interface => gettext("Specific interface"),
+        }
+    }
 }
 
 fn video(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {

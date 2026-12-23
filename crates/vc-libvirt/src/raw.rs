@@ -71,6 +71,44 @@ pub fn addresses(
     Ok(found)
 }
 
+/// The addresses of this computer, each with its network interface.
+pub fn host_addresses() -> Vec<(String, IpAddr)> {
+    let mut list: *mut libc::ifaddrs = ptr::null_mut();
+    // SAFETY: `list` lives longer than the call.
+    if unsafe { libc::getifaddrs(&raw mut list) } != 0 {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    let mut next = list;
+    while !next.is_null() {
+        // SAFETY: the list has valid entries until we free it, and the family
+        // of an address says which struct it is.
+        unsafe {
+            let entry = &*next;
+            next = entry.ifa_next;
+            if entry.ifa_addr.is_null() {
+                continue;
+            }
+            let address = match c_int::from((*entry.ifa_addr).sa_family) {
+                libc::AF_INET => {
+                    let address = entry.ifa_addr.cast::<libc::sockaddr_in>().read_unaligned();
+                    IpAddr::from(address.sin_addr.s_addr.to_ne_bytes())
+                }
+                libc::AF_INET6 => {
+                    let address = entry.ifa_addr.cast::<libc::sockaddr_in6>().read_unaligned();
+                    IpAddr::from(address.sin6_addr.s6_addr)
+                }
+                _ => continue,
+            };
+            let name = CStr::from_ptr(entry.ifa_name).to_string_lossy();
+            found.push((name.into_owned(), address));
+        }
+    }
+    // SAFETY: the list came from `getifaddrs`, and is not used afterwards.
+    unsafe { libc::freeifaddrs(list) };
+    found
+}
+
 /// Whether this process may write to a file or folder.
 pub fn is_writable(path: &std::path::Path) -> bool {
     use std::os::unix::ffi::OsStrExt;

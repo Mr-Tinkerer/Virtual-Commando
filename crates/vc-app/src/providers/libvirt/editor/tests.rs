@@ -630,21 +630,30 @@ fn a_display_has_its_server_settings() {
     assert_eq!(graphics.get("gl@enable"), Some("yes"));
     assert_eq!(graphics.attribute("port"), None);
 
-    // A password that VNC cannot have needs a yes.
-    let password = setup.row::<adw::EntryRow>("Password (empty for none)");
-    password.set_text("longer than eight");
+    // libmks (Beta) has no server.
     choose("Console type", 1);
-    let kind = || {
-        setup
-            .device("graphics")
-            .attribute("type")
-            .map(str::to_owned)
-    };
-    assert_eq!(kind().as_deref(), Some("spice"));
-    answer(&open_dialog().unwrap(), "change");
-    settle();
-    assert_eq!(kind().as_deref(), Some("vnc"));
-    assert_eq!(setup.device("graphics").attribute("passwd"), None);
+    let graphics = setup.device("graphics");
+    assert_eq!(graphics.attribute("type"), Some("dbus"));
+    assert_eq!(graphics.get("gl@enable"), Some("yes"));
+    assert!(!is_visible("Listen type") && !is_visible("Password (empty for none)"));
+    assert!(is_visible("OpenGL"));
+
+    choose("Console type", 0);
+    choose("Listen type", 0);
+    let hosts = setup.editor.options().addresses.clone();
+    assert!(!is_visible("Interface"));
+    if let Some(last) = hosts.last() {
+        choose("Address", 3);
+        let interface = setup.row::<adw::ComboRow>("Interface");
+        interface.set_selected(hosts.len() as u32 - 1);
+        settle();
+        let address = last.address.to_string();
+        let graphics = setup.device("graphics");
+        assert_eq!(graphics.get("listen@address"), Some(address.as_str()));
+        choose("Address", 0);
+        assert!(!is_visible("Interface"));
+        assert_eq!(setup.device("graphics").get("listen@address"), None);
+    }
 }
 
 #[gtk::test]

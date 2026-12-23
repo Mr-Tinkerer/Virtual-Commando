@@ -330,7 +330,7 @@ pub fn network_name(source: &NicSource) -> String {
 
 pub fn graphics_name(kind: &GraphicsType) -> String {
     match kind {
-        GraphicsType::DBus => "D-Bus".into(),
+        GraphicsType::DBus => "libmks (Beta)".into(),
         GraphicsType::EglHeadless => "EGL".into(),
         other => other.as_str().to_uppercase(),
     }

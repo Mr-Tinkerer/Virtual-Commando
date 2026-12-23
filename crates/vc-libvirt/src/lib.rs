@@ -31,5 +31,5 @@ pub use apply::{ApplyReport, DomainEdit, NewVolume, Outcome, can_hot_plug};
 pub use connection::LibvirtConnection;
 pub use domain::DomainState;
 pub use error::{FIX_JOIN_GROUP, FIX_START_SERVICE};
-pub use options::{DiskSize, HostOptions, NetworkOption, PoolOption};
+pub use options::{DiskSize, HostAddress, HostOptions, NetworkOption, PoolOption};
 pub use provider::{LibvirtProvider, PROVIDER_ID};
