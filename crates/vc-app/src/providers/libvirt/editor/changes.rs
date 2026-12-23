@@ -450,7 +450,8 @@ fn setting_rules(name: &str) -> Vec<Rule> {
                 if cpu.find("topology").is_none() {
                     return String::new();
                 }
-                gettext("{sockets} sockets, {cores} cores, {threads} threads")
+                // Translators: the counts of each, such as "sockets: 1, cores: 4, threads: 2"
+                gettext("sockets: {sockets}, cores: {cores}, threads: {threads}")
                     .replace("{sockets}", &count("sockets"))
                     .replace("{cores}", &count("cores"))
                     .replace("{threads}", &count("threads"))

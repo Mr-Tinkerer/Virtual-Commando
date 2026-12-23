@@ -24,7 +24,9 @@ pub use diff::{
     Change, Conflict, Item, ValueChange, diff, match_devices, merge, pending_changes, undo,
     undo_all,
 };
-pub use domain::{BootClass, CpuModel, DeviceRef, DomainDef, Firmware, SectionError, can_boot};
+pub use domain::{
+    BootClass, CpuModel, DeviceRef, DomainDef, Firmware, SectionError, Topology, can_boot,
+};
 pub use fields::Coverage;
 pub use host::{DomainCapabilities, HostUsbDevice};
 pub use network::{AddressFamily, DhcpHost, ForwardMode, NetworkAddress, NetworkDef};

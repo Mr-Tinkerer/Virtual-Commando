@@ -481,18 +481,65 @@ impl DomainDef {
         }
     }
 
+    /// How the guest sees its vCPUs, if that is set.
+    pub fn topology(&self) -> Option<Topology> {
+        let topology = self.element().find("cpu/topology")?;
+        Some(Topology {
+            sockets: count(topology, "sockets"),
+            cores: count(topology, "cores"),
+            threads: count(topology, "threads"),
+        })
+    }
+
+    /// Changes the maximum of the vCPUs to what the topology adds up to. If the
+    /// VM had all its vCPUs from the start, it still does. Without a topology,
+    /// the counts stay.
+    pub fn set_topology(&mut self, new: Option<Topology>) {
+        if self.topology() == new {
+            return;
+        }
+        let Some(new) = new else {
+            let cpu = self.top_level("cpu");
+            cpu.remove("topology");
+            if cpu.is_empty() {
+                self.element_mut().remove("cpu");
+            }
+            return;
+        };
+        let cpu = self.top_level("cpu");
+        if cpu.find("topology").is_none() {
+            cpu.insert_in_order(Element::new("topology"), &["model", "vendor", "topology"]);
+        }
+        let Some(topology) = cpu.find_mut("topology") else {
+            return;
+        };
+        for (name, value) in [
+            ("sockets", new.sockets),
+            ("cores", new.cores),
+            ("threads", new.threads),
+        ] {
+            topology.set_attribute(name, &value.max(1).to_string());
+        }
+        let max = ["sockets", "dies", "clusters", "cores", "threads"]
+            .into_iter()
+            .map(|name| count(topology, name))
+            .fold(1, u32::saturating_mul);
+        let current = if self.vcpus() == self.max_vcpus() {
+            max
+        } else {
+            self.vcpus().min(max)
+        };
+        self.set_vcpus(current, max);
+    }
+
     /// libvirt refuses a topology that does not add up to the vCPU count.
     fn fit_topology(&mut self, vcpus: u32) {
         let Some(topology) = self.element_mut().find_mut("cpu/topology") else {
             return;
         };
-        let count = |name| -> u32 {
-            let value = topology.attribute(name);
-            value.and_then(|value| value.parse().ok()).unwrap_or(1)
-        };
         let per_socket = ["dies", "clusters", "cores", "threads"]
             .into_iter()
-            .map(count)
+            .map(|name| count(topology, name))
             .fold(1, u32::saturating_mul);
         if per_socket > 0 && vcpus.is_multiple_of(per_socket) {
             topology.set_attribute("sockets", &(vcpus / per_socket).to_string());
@@ -834,6 +881,14 @@ fn namespace_in<'a>(element: &'a Element, parents: &[&'a Element]) -> Option<&'a
         .find_map(|element| element.namespace(prefix))
 }
 
+/// How the vCPUs look to the guest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Topology {
+    pub sockets: u32,
+    pub cores: u32,
+    pub threads: u32,
+}
+
 /// Why a section of the definition cannot be replaced.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SectionError {
@@ -856,6 +911,12 @@ fn parse_section(names: &[&str], text: &str) -> Result<Element, SectionError> {
 /// Whether a VM can start from this kind of device.
 pub fn can_boot(device: &Element) -> bool {
     matches!(device.name(), "disk" | "interface" | "hostdev")
+}
+
+/// Of a `topology` element.
+fn count(topology: &Element, name: &str) -> u32 {
+    let value = topology.attribute(name);
+    value.and_then(|value| value.parse().ok()).unwrap_or(1)
 }
 
 fn boot_class(device: &Element) -> Option<BootClass> {
@@ -1259,6 +1320,41 @@ mod tests {
         ));
         domain.set_vcpus(6, 2);
         assert_eq!((domain.vcpus(), domain.max_vcpus()), (6, 6));
+    }
+
+    #[test]
+    fn the_topology_sets_the_maximum() {
+        let topology = |sockets, cores, threads| {
+            Some(Topology {
+                sockets,
+                cores,
+                threads,
+            })
+        };
+        let mut domain = domain("<vcpu>1</vcpu>");
+        let before = domain.xml();
+        assert_eq!(domain.topology(), None);
+        domain.set_topology(topology(1, 4, 2));
+        assert_eq!(domain.topology(), topology(1, 4, 2));
+        assert_eq!((domain.vcpus(), domain.max_vcpus()), (8, 8));
+        domain.set_vcpus(2, 8);
+        domain.set_topology(topology(2, 4, 2));
+        assert_eq!((domain.vcpus(), domain.max_vcpus()), (2, 16));
+        domain.set_topology(topology(1, 1, 1));
+        assert_eq!((domain.vcpus(), domain.max_vcpus()), (1, 1));
+        domain.set_topology(None);
+        assert_eq!(domain.xml(), before);
+
+        // What the app does not know still counts.
+        let mut domain = self::domain(
+            "<vcpu>4</vcpu><cpu mode='host-model'>\
+             <topology sockets='1' dies='2' cores='2' threads='1'/><feature name='x'/></cpu>",
+        );
+        domain.set_topology(topology(1, 2, 2));
+        assert_eq!(domain.max_vcpus(), 8);
+        assert!(domain.xml().contains("dies='2'"));
+        domain.set_topology(None);
+        assert_eq!(domain.cpu(), CpuModel::HostModel);
     }
 
     #[test]

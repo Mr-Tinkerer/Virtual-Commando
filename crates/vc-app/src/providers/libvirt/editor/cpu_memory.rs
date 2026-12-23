@@ -7,7 +7,8 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gettextrs::gettext;
-use virtual_commando_xml::CpuModel;
+use virtual_commando_libvirt::DomainEdit;
+use virtual_commando_xml::{CpuModel, Topology};
 
 use super::VcHardwareEditor;
 use super::form::{Form, Key};
@@ -39,16 +40,17 @@ pub fn cpu(form: &Rc<Form>, editor: &VcHardwareEditor) {
         |edit, count| {
             let domain = &mut edit.definition;
             let count = count as u32;
-            // Without room to grow, the maximum follows.
-            let max = if domain.max_vcpus() == domain.vcpus() {
-                count
+            let max = domain.max_vcpus();
+            if domain.topology().is_some() {
+                domain.set_vcpus(count.min(max), max);
             } else {
-                domain.max_vcpus()
-            };
-            domain.set_vcpus(count, max);
+                // Without room to grow, the maximum follows.
+                let has_room = max != domain.vcpus();
+                domain.set_vcpus(count, if has_room { max } else { count });
+            }
         },
     );
-    form.number(
+    let max = form.number(
         &gettext("Maximum"),
         &gettext("What it can get without shutting down"),
         Key::Setting("vcpu", &["="]),
@@ -61,8 +63,14 @@ pub fn cpu(form: &Rc<Form>, editor: &VcHardwareEditor) {
         },
     );
 
+    form.on_update(move |editor| {
+        let is_fixed = editor.read(|edit| edit.definition.topology().is_some());
+        max.set_sensitive(!is_fixed.unwrap_or(false));
+    });
+
     form.group(&gettext("Model"), "");
     model(form, editor);
+    topology(form, limit);
 }
 
 /// Which kind of processor, without its name.
@@ -138,24 +146,62 @@ fn model(form: &Rc<Form>, editor: &VcHardwareEditor) {
     form.show_if(&row, |edit| {
         matches!(edit.definition.cpu(), CpuModel::Custom(_))
     });
-    let topology = form.info(
+}
+
+fn topology(form: &Rc<Form>, limit: u64) {
+    form.group(
         &gettext("Topology"),
-        Key::Setting("cpu", &["topology"]),
-        |editor| {
-            let count = |name: &str| {
-                let path = format!("cpu/topology@{name}");
-                let count =
-                    editor.read(|edit| edit.definition.element().get(&path).map(str::to_owned));
-                count.flatten().unwrap_or_else(|| "1".into())
+        &gettext("How the vCPUs look to the guest. Some systems, such as Windows, only use one or two sockets."),
+    );
+    let has_one = |edit: &DomainEdit| edit.definition.topology().is_some();
+    let key = || Key::Setting("cpu", &["topology"]);
+    form.switch(
+        &gettext("Set the topology"),
+        &gettext("The maximum of the vCPUs is then sockets × cores × threads"),
+        key(),
+        has_one,
+        |edit, is_on| {
+            let domain = &mut edit.definition;
+            let new = Topology {
+                sockets: 1,
+                cores: domain.max_vcpus(),
+                threads: 1,
             };
-            gettext("{sockets} sockets, {cores} cores, {threads} threads")
-                .replace("{sockets}", &count("sockets"))
-                .replace("{cores}", &count("cores"))
-                .replace("{threads}", &count("threads"))
+            domain.set_topology(is_on.then_some(new));
         },
     );
-    form.show_if(&topology, |edit| {
-        edit.definition.element().find("cpu/topology").is_some()
+    let row = |title: &str, path, part: fn(&mut Topology) -> &mut u32| {
+        let row = form.number(
+            title,
+            "",
+            Key::Setting("cpu", path),
+            (1, limit, 1),
+            move |edit| {
+                let topology = edit.definition.topology();
+                topology.map_or(1, |mut topology| u64::from(*part(&mut topology)))
+            },
+            move |edit, value| {
+                let domain = &mut edit.definition;
+                let Some(mut topology) = domain.topology() else {
+                    return;
+                };
+                // The host has a limit for all of them together.
+                let others = domain.max_vcpus() / (*part(&mut topology)).max(1);
+                let most = limit / u64::from(others.max(1));
+                *part(&mut topology) = value.min(most.max(1)) as u32;
+                domain.set_topology(Some(topology));
+            },
+        );
+        form.show_if(&row, has_one);
+    };
+    row(&gettext("Sockets"), &["topology@sockets"], |it| {
+        &mut it.sockets
+    });
+    row(&gettext("Cores per socket"), &["topology@cores"], |it| {
+        &mut it.cores
+    });
+    row(&gettext("Threads per core"), &["topology@threads"], |it| {
+        &mut it.threads
     });
 }
 

@@ -254,7 +254,7 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 - Forms for every P1 row in doc 02 §6:
   - Overview: name, title, description, UUID, OS info; firmware, Secure Boot, NVRAM template, Reset NVRAM.
   - Boot: order across disks, CD and NICs, boot menu toggle.
-  - CPU: count, max, hot-plug; mode host-passthrough / host-model / custom.
+  - CPU: count, max, hot-plug; mode host-passthrough / host-model / custom; topology (sockets, cores, threads), which sets the maximum.
   - Memory: current and max, live balloon resize.
   - Storage: add/remove disks and CD-ROMs with hot-plug, bus (virtio-blk, virtio-scsi, SATA, IDE, USB, NVMe), insert/eject media live, **live disk resize** (`virDomainBlockResize` plus the "grow the guest partition" hint, doc 02 §8).
   - Network: add/remove NICs with hot-plug, link up/down, connection (virtual network, bridge, user-mode passt/slirp) with the NAT / Bridged / Host-only / Custom presets, model, MAC generate/set.
@@ -415,6 +415,7 @@ Every P1 row in doc 02 and the milestone that delivers it.
 | §6.1 | Boot order and boot menu | M7 |
 | §6.2 | vCPU count, max, hot-plug | M7 |
 | §6.2 | CPU mode | M7 |
+| §6.2 | Topology | M7 |
 | §6.3 | Current and max memory, live balloon | M7 |
 | §6.4 | Add / remove disks and CD-ROMs, hot-plug | M7 |
 | §6.4 | Disk bus choice | M7 |

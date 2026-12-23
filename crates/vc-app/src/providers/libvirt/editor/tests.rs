@@ -430,6 +430,37 @@ fn the_xml_view_shows_a_section_or_everything() {
 }
 
 #[gtk::test]
+fn the_topology_sets_the_maximum() {
+    let setup = Setup::new(Some("cpu"));
+    let number = |title| setup.row::<adw::SpinRow>(title);
+    let switch: adw::SwitchRow = setup.row("Set the topology");
+    let (count, max) = (number("vCPUs"), number("Maximum"));
+    assert!(max.is_sensitive());
+    setup.editor.change(|edit| edit.definition.set_vcpus(2, 2));
+    switch.set_active(true);
+    let (cores, threads) = (number("Cores per socket"), number("Threads per core"));
+    assert!(cores.is_visible() && !max.is_sensitive());
+    assert_eq!((cores.value(), max.value()), (2.0, 2.0));
+    cores.set_value(4.0);
+    threads.set_value(2.0);
+    assert_eq!((count.value(), max.value()), (8.0, 8.0));
+
+    // The topology only decides about the maximum.
+    count.set_value(9.0);
+    assert_eq!((count.value(), max.value()), (8.0, 8.0));
+    count.set_value(3.0);
+    assert_eq!((count.value(), max.value()), (3.0, 8.0));
+    // More than the host allows.
+    cores.set_value(cores.adjustment().upper());
+    assert!(max.value() <= max.adjustment().upper());
+
+    switch.set_active(false);
+    settle();
+    assert!(!cores.is_visible() && max.is_sensitive());
+    assert_eq!(setup.definition().topology(), None);
+}
+
+#[gtk::test]
 fn the_boot_order_has_its_own_xml() {
     let setup = Setup::new(None);
     setup.show(Page::Boot);

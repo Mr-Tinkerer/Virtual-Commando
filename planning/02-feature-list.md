@@ -147,7 +147,8 @@ The settings dialog looks like Workstation's: a device list on the left, a form 
 |---|---|---|
 | vCPU count, max vCPUs, hot-plug vCPUs | P1 | VIRT/WS |
 | CPU mode: host-passthrough, host-model, custom model | P1 | VIRT |
-| Topology: sockets, dies, clusters, cores, threads | P2 | VIRT/WS |
+| Topology: sockets, cores, threads | P1 | VIRT/WS |
+| Topology: dies, clusters | P2 | VIRT/WS |
 | CPU feature flags on/off | P3 | VIRT |
 | vCPU pinning, emulator pinning, I/O thread pinning | P3 | LV |
 | CPU tuning: shares, period, quota, real-time scheduler | P3 | LV |
