@@ -323,6 +323,7 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 - **Full clone** job: copy every disk (`virStorageVolCreateXMLFrom` or `qemu-img convert` for local files), new UUID and name, new MACs, copy NVRAM and TPM state, rewrite paths in the cloned definition, keep `<vc:app>` but not folder-specific state. Linked clones are P2 and the option is hidden.
 - **Native bundle** (`.tar` / `.tar.zst`): libvirt XML, disks (sparse-aware), NVRAM, TPM state, snapshot metadata (`VIR_DOMAIN_SNAPSHOT_CREATE_REDEFINE` on import), app metadata, and a manifest of SHA-256 checksums written now so the P2 integrity check can verify old bundles.
 - **Bare disk images**: import qcow2, raw, vmdk, vdi, vhdx, vhd through `qemu-img convert` into the chosen pool; export a disk to any of them.
+- **Convert Image…** on the page of a disk in the hardware editor, for a VM that is shut down: the same `qemu-img convert` job writes a new image next to the old one (qcow2, raw, vmdk, vdi or vhdx), then the VM uses the new one and its format. The old image stays until the user deletes it. If the job fails or is cancelled, the VM keeps the old one. A disk with snapshots cannot be converted, because the new image would not have them.
 - **libvirt XML only**: import (define from file, with the name rule check) and export.
 - **Flatten linked chains on export**: any backing chain is collapsed into a standalone disk (doc 02 §9.2).
 - Import wizard: pick a file or drop it on the window (Ctrl+O), show detected OS, CPUs, RAM, disks, NICs, choose name, pool and network, warn about anything not carried over. The P2 formats (OVA, OVF, VMX, Hyper-V) and virt-v2v are recognised and shown as "coming later" rather than failing silently. The new VM appears greyed out with a progress ring until the job ends.
@@ -420,6 +421,7 @@ Every P1 row in doc 02 and the milestone that delivers it.
 | §6.4 | Add / remove disks and CD-ROMs, hot-plug | M7 |
 | §6.4 | Disk bus choice | M7 |
 | §6.4 | Insert / eject media live | M7 |
+| §6.4 | Convert an image that a VM uses | M11 |
 | §6.5 | Add / remove NICs, hot-plug, link toggle | M7 |
 | §6.5 | Connection: virtual network, bridge, user-mode | M7 |
 | §6.5 | NAT / Bridged / Host-only / Custom presets | M7, M9 |

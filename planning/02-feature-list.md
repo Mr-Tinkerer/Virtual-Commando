@@ -176,6 +176,7 @@ The settings dialog looks like Workstation's: a device list on the left, a form 
 | Insert / eject ISO media live | P1 | VIRT/WS |
 | Disk sources: file, block device, pool volume, network (iSCSI, NBD, RBD/Ceph, Gluster, HTTP/S) | P2 | VIRT/LV |
 | Cache mode, I/O mode (native, threads, io_uring), discard, detect-zeroes | P2 | VIRT |
+| Convert an image that a VM uses to another format | P1 | WS |
 | Read-only, shareable, serial number, WWN, boot index | P2 | LV |
 | I/O throttling (IOPS and bandwidth limits, groups) | P3 | LV |
 | I/O threads and virtio queue counts | P3 | LV |
