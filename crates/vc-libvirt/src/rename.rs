@@ -459,6 +459,12 @@ fn installed_script() -> Option<PathBuf> {
     is_same.then_some(path)
 }
 
+/// Whether `pkexec` did not run anything because the user closed the password
+/// dialog, which some desktops report as a wrong password.
+fn was_refused(code: i32, message: &str) -> bool {
+    code == 126 || (code == 127 && message.contains("Not authorized"))
+}
+
 /// Has moved the files, and moves them back when it is dropped.
 struct Mover {
     process: Child,
@@ -489,10 +495,18 @@ impl Mover {
                 if !is_allowed {
                     command.arg("/bin/sh");
                 }
-                command.args(["-c", SCRIPT, "rename-files"]);
+                // Without the installed file, the password dialog shows the
+                // start and the end of the command, so both say what it does.
+                let script = format!("# Rename the files of a VM\n{SCRIPT}");
+                command.args(["-c", &script, "rename-files"]);
             }
         }
         command.args(moves.iter().flat_map(Move::arguments));
+        let renamed = moves.iter().find(|file| file.from != file.to);
+        if let Some(name) = renamed.and_then(|file| Path::new(&file.to).file_name()) {
+            let name = name.to_string_lossy();
+            command.arg(format!("(to {name})"));
+        }
         let mut process = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -512,10 +526,9 @@ impl Mover {
             let _ = errors.read_to_string(&mut message);
         }
         match process.wait().ok().and_then(|status| status.code()) {
-            // The user closed the password dialog.
-            Some(126) if program == "pkexec" => Err(VcError::new(
+            Some(code) if program == "pkexec" && was_refused(code, &message) => Err(VcError::new(
                 ErrorKind::Failed,
-                gettext("Moving them needs the administrator's password."),
+                gettext("Moving them needs the administrator's password, which was not entered."),
             )),
             _ => Err(failed(message.trim().into())),
         }
@@ -672,6 +685,19 @@ mod tests {
             format: String::new(),
             backing: None,
         }
+    }
+
+    #[test]
+    fn a_closed_password_dialog_is_not_a_failure_of_the_script() {
+        let kde = "Error executing command as another user: Not authorized\n\n\
+                   This incident has been reported.";
+        assert!(was_refused(127, kde));
+        assert!(was_refused(126, ""));
+        assert!(!was_refused(
+            127,
+            "Error executing /bin/sh: No such file or directory"
+        ));
+        assert!(!was_refused(1, "b.qcow2 already exists"));
     }
 
     #[test]

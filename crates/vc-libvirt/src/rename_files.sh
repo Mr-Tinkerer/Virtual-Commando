@@ -13,6 +13,8 @@
 # 1 old path, 2 new path (or the same), 3 "optional" if it may be missing,
 # 4 its format, 5 its backing file from now on, or nothing if that stays,
 # 6 its backing file until now, 7 the format of the backing file
+#
+# What is left after that is only for the password dialog.
 
 export LC_ALL=C
 trap '' HUP INT TERM PIPE
@@ -20,7 +22,7 @@ trap '' HUP INT TERM PIPE
 each() {
     action=$1
     shift
-    while [ $# -gt 0 ]; do
+    while [ $# -ge 7 ]; do
         "$action" "$@" || return 1
         shift 7
     done

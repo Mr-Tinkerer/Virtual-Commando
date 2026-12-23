@@ -45,7 +45,7 @@ meson compile -C build
 meson devenv -C build ./virtual-commando
 ```
 
-Run like this, the app cannot tell the password dialog what it wants to do. `sudo meson install -C build` installs the app together with the file that does.
+Run like this, the password dialog for renaming the files of a VM shows a command instead of a sentence. `sudo meson install -C build` installs the app together with the file that has the sentence. Run it again after an update.
 
 `packaging/build.sh` builds a Debian, Ubuntu, Fedora or Arch package from a release tarball, using Docker:
 
