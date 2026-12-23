@@ -74,8 +74,13 @@ pub fn set_app_metadata(connect: &Connect, id: &VmId, new: AppMetadata) -> Resul
     })
 }
 
-/// Asks the sources that know most first.
-pub fn guest_addresses(connect: &Connect, id: &VmId) -> Result<Option<GuestAddresses>, VcError> {
+/// Asks the sources that know most first. With `mac`, only for the network card
+/// that has it.
+pub fn guest_addresses(
+    connect: &Connect,
+    id: &VmId,
+    mac: Option<&str>,
+) -> Result<Option<GuestAddresses>, VcError> {
     let virt = |error: Error| from_virt(&error);
     let domain = lookup(connect, id).map_err(virt)?;
     if !domain.is_active().map_err(virt)? {
@@ -97,7 +102,12 @@ pub fn guest_addresses(connect: &Connect, id: &VmId) -> Result<Option<GuestAddre
     ] {
         match raw::addresses(&domain, flag) {
             Ok(found) => {
-                let addresses = useful(found);
+                let found = found.into_iter().filter(|(card, _)| match (mac, card) {
+                    (Some(mac), Some(card)) => card.eq_ignore_ascii_case(mac),
+                    (Some(_), None) => false,
+                    (None, _) => true,
+                });
+                let addresses = useful(found.map(|(_, address)| address).collect());
                 if !addresses.is_empty() {
                     return Ok(Some(GuestAddresses { addresses, source }));
                 }

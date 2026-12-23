@@ -3,11 +3,13 @@
 
 //! The page of a network card.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use adw::prelude::*;
 use gettextrs::gettext;
+use gtk::glib;
+use virtual_commando_core::GuestAddresses;
 use virtual_commando_libvirt::HostOptions;
 use virtual_commando_xml::{
     DeviceRef, Element, ForwardMode, Interface, NicModel, NicSource, UserBackend, is_valid_mac,
@@ -16,8 +18,9 @@ use virtual_commando_xml::{
 
 use super::super::devices;
 use super::VcHardwareEditor;
-use super::form::{Form, Key, get, or_default, set, set_to};
+use super::form::{self, Form, Key, get, or_default, set, set_to};
 use super::help;
+use crate::widgets::{ADDRESS_INTERVAL, address_title, while_mapped};
 
 /// The connections that most people want, as in other apps for VMs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,7 +48,7 @@ impl Preset {
             Self::Nat => gettext("Reaches other computers through the host's address"),
             Self::Bridged => gettext("Is a computer of its own in the host's network"),
             Self::HostOnly => gettext("Only reaches the host and other virtual machines"),
-            Self::User => gettext("Like NAT, but needs no network on the host"),
+            Self::User => gettext("Isolated NAT network that runs in userspace"),
             Self::Custom => gettext("Any network or bridge of the host"),
         }
     }
@@ -90,6 +93,109 @@ impl Preset {
     }
 }
 
+/// Such as "NAT: default".
+fn network_label(source: &NicSource, host: &HostOptions) -> String {
+    let (kind, name) = match source {
+        NicSource::Network(name) => {
+            let network = host.networks.iter().find(|network| network.name == *name);
+            let Some(network) = network else {
+                return name.clone();
+            };
+            let kind = match &network.mode {
+                None => gettext("Host-only"),
+                Some(ForwardMode::Nat) => gettext("NAT"),
+                Some(ForwardMode::Bridge) => gettext("Bridged"),
+                Some(ForwardMode::Route) => gettext("Routed"),
+                Some(ForwardMode::Open) => gettext("Open"),
+                Some(other) => other.to_string(),
+            };
+            (kind, name)
+        }
+        NicSource::Bridge(name) => (gettext("Bridge"), name),
+        source => return devices::network_name(source),
+    };
+    // Translators: a kind of network and its name, such as "NAT: default"
+    gettext("{type}: {name}")
+        .replace("{type}", &kind)
+        .replace("{name}", name)
+}
+
+/// Its text is grey, because only the guest can change it.
+fn address(form: &Rc<Form>, place: &DeviceRef) {
+    let known: Rc<RefCell<Option<GuestAddresses>>> = Rc::default();
+    let row = form.info(&gettext("IP address"), Key::None, {
+        let known = Rc::clone(&known);
+        move |editor| match &*known.borrow() {
+            Some(known) => {
+                let all: Vec<_> = known.addresses.iter().map(ToString::to_string).collect();
+                all.join(", ")
+            }
+            None if editor.is_running() => {
+                gettext("Not known. The guest agent or a virtual network can tell it.")
+            }
+            None => gettext("Only known while the virtual machine runs"),
+        }
+    });
+    let copy = gtk::Button::builder()
+        .icon_name("edit-copy-symbolic")
+        .tooltip_text(gettext("Copy IP Address"))
+        .valign(gtk::Align::Center)
+        .css_classes(["flat"])
+        .visible(false)
+        .build();
+    copy.connect_clicked({
+        let known = Rc::clone(&known);
+        move |button| {
+            if let Some(known) = &*known.borrow() {
+                button.clipboard().set_text(&known.addresses[0].to_string());
+            }
+        }
+    });
+    row.add_suffix(&copy);
+    let mac = get(place, |nic| Interface(nic).mac().map(str::to_owned));
+    let mac = Rc::new(mac);
+    let is_reading = Rc::new(Cell::new(false));
+    let form = Rc::downgrade(form);
+    while_mapped(&row, ADDRESS_INTERVAL, move |row| {
+        let Some(editor) = form.upgrade().and_then(|form| form.editor().upgrade()) else {
+            return;
+        };
+        // A guest agent that hangs takes a while to give up on.
+        if is_reading.replace(true) {
+            return;
+        }
+        let mac = editor.read(&*mac).flatten();
+        glib::spawn_future_local(glib::clone!(
+            #[weak]
+            row,
+            #[weak]
+            copy,
+            #[strong]
+            form,
+            #[strong]
+            known,
+            #[strong]
+            is_reading,
+            async move {
+                let found = match mac {
+                    Some(mac) if editor.is_running() => editor.card_addresses(&mac).await,
+                    _ => None,
+                };
+                is_reading.set(false);
+                row.set_title(&found.as_ref().map_or_else(
+                    || gettext("IP address"),
+                    |found| address_title(found.source),
+                ));
+                copy.set_visible(found.is_some());
+                known.replace(found);
+                if let Some(form) = form.upgrade() {
+                    form.sync(&editor);
+                }
+            }
+        ));
+    });
+}
+
 /// What a new network card is connected to.
 fn default_source(editor: &VcHardwareEditor) -> NicSource {
     let host = editor.options();
@@ -121,17 +227,16 @@ pub fn interface(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) 
             _ => Preset::Custom,
         }
     };
-    let presets: Vec<_> = [
+    let presets = [
         Preset::Nat,
         Preset::Bridged,
         Preset::HostOnly,
         Preset::User,
         Preset::Custom,
-    ]
-    .into_iter()
-    .filter(|&preset| preset == Preset::Custom || !preset.sources(&host).is_empty())
-    .collect();
-    let no_bridge = !presets.contains(&Preset::Bridged);
+    ];
+    // Custom can also name a bridge that is not there yet.
+    let is_missing = |preset: Preset| preset != Preset::Custom && preset.sources(&host).is_empty();
+    let no_bridge = is_missing(Preset::Bridged);
     form.group(
         "",
         &if no_bridge {
@@ -140,11 +245,11 @@ pub fn interface(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) 
             String::new()
         },
     );
-    form.choice(
+    let connection = form.choice(
         &gettext("Connection"),
         |preset| preset.help(),
         key(&["@type"]),
-        presets.clone(),
+        presets.to_vec(),
         |preset| preset.name(),
         preset.clone(),
         {
@@ -166,12 +271,22 @@ pub fn interface(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) 
             }
         },
     );
+    let missing = (0..).zip(presets).filter(|(_, preset)| is_missing(*preset));
+    let reason = gettext("none on this host");
+    form::grey_out(
+        &connection,
+        missing
+            .map(|(position, _)| (position, reason.clone()))
+            .collect(),
+    );
+
     for which in presets {
         let sources = which.sources(&host);
-        if which != Preset::Custom && sources.len() < 2 {
+        let least = if which == Preset::User { 2 } else { 1 };
+        if which != Preset::Custom && sources.len() < least {
             continue;
         }
-        let networks = host.networks.clone();
+        let labels = Rc::clone(&host);
         let row = form.choice(
             &match which {
                 Preset::User => gettext("Program"),
@@ -185,12 +300,12 @@ pub fn interface(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) 
                     return String::new();
                 };
                 let is_off = matches!(source, NicSource::Network(name)
-                    if networks.iter().any(|network| network.name == *name && !network.active));
+                    if labels.networks.iter().any(|network| network.name == *name && !network.active));
                 devices::join(vec![
                     Some(match source {
                         NicSource::User(UserBackend::Slirp) => "slirp".into(),
                         NicSource::User(backend) => backend.to_string(),
-                        source => devices::network_name(source),
+                        source => network_label(source, &labels),
                     }),
                     is_off.then(|| gettext("not running")),
                 ])
@@ -236,6 +351,8 @@ pub fn interface(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) 
         get(place, |nic| Interface(nic).link_up()),
         set(place, |nic, up| Interface(nic).set_link_up(up)),
     );
+
+    address(form, place);
 
     form.group("", "");
     form.choice(
@@ -311,6 +428,12 @@ mod tests {
         assert_eq!(of(NicSource::Bridge("br0".into())), Preset::Bridged);
         assert_eq!(of(NicSource::User(UserBackend::Passt)), Preset::User);
         assert_eq!(Preset::Custom.sources(&host).len(), 4);
+        let label = |source| network_label(&source, &host);
+        assert_eq!(label(NicSource::Network("default".into())), "NAT: default");
+        assert_eq!(label(NicSource::Network("lab".into())), "Host-only: lab");
+        assert_eq!(label(NicSource::Network("routed".into())), "Routed: routed");
+        assert_eq!(label(NicSource::Network("gone".into())), "gone");
+        assert_eq!(label(NicSource::Bridge("br0".into())), "Bridge: br0");
         assert_eq!(
             Preset::User.sources(&host),
             [NicSource::User(UserBackend::Slirp)]

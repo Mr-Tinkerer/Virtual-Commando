@@ -576,6 +576,19 @@ fn the_usb_controller_has_a_model_and_ports() {
 }
 
 #[gtk::test]
+fn a_network_card_offers_every_connection() {
+    let setup = Setup::new(Some("interface 0"));
+    let row: adw::ComboRow = setup.row("Connection");
+    assert_eq!(row.model().unwrap().n_items(), 5);
+    let network: adw::ComboRow = setup.row("Network");
+    let selected = network.selected_item().and_downcast::<gtk::StringObject>();
+    assert_eq!(selected.unwrap().string(), "NAT: default");
+    let address: adw::ActionRow = setup.row("IP address · from the guest agent");
+    assert!(address.has_css_class("read-only"));
+    assert!(address.subtitle().unwrap().starts_with("192.168."));
+}
+
+#[gtk::test]
 fn the_help_is_about_the_chosen_option() {
     let setup = Setup::new(None);
     setup.show(Page::Device(DeviceRef::new("disk", 0)));

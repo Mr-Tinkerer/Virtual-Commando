@@ -7,7 +7,7 @@
 //! rows that depend on each other, the XML view and Undo all stay in sync.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -652,6 +652,16 @@ fn show_all_text(row: &adw::ComboRow) {
     });
     row.set_factory(Some(&factory));
 
+    row.set_list_factory(Some(&list_factory(HashMap::new())));
+}
+
+/// Makes some options of a list grey. They cannot be chosen, and have a short
+/// reason behind them.
+pub fn grey_out(row: &adw::ComboRow, reasons: HashMap<u32, String>) {
+    row.set_list_factory(Some(&list_factory(reasons)));
+}
+
+fn list_factory(reasons: HashMap<u32, String>) -> gtk::SignalListItemFactory {
     let factory = text_factory(|item, label| {
         let check = gtk::Image::builder()
             .icon_name("object-select-symbolic")
@@ -666,12 +676,22 @@ fn show_all_text(row: &adw::ComboRow) {
         content.append(&check);
         item.set_child(Some(&content));
     });
-    factory.connect_bind(|_, item| {
+    factory.connect_bind(move |_, item| {
         if let Some((text, label)) = text_and_label(item) {
-            label.set_label(&text);
+            let position = item.downcast_ref().map(gtk::ListItem::position);
+            let reason = position.and_then(|position| reasons.get(&position));
+            label.set_label(&match reason {
+                Some(reason) => format!("{text} · {reason}"),
+                None => text.into(),
+            });
+            label.set_sensitive(reason.is_none());
+            if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
+                item.set_activatable(reason.is_none());
+                item.set_selectable(reason.is_none());
+            }
         }
     });
-    row.set_list_factory(Some(&factory));
+    factory
 }
 
 fn text_factory(

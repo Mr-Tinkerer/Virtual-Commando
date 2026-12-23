@@ -138,6 +138,16 @@ impl LibvirtConnection {
         self.call(move |connect| options::read(connect, &id))
     }
 
+    /// The IP addresses of one network card of a running VM.
+    pub fn card_addresses(
+        &self,
+        vm: &VmId,
+        mac: &str,
+    ) -> BoxFuture<'static, Result<Option<GuestAddresses>, VcError>> {
+        let (id, mac) = (vm.clone(), mac.to_owned());
+        self.call(move |connect| manage::guest_addresses(connect, &id, Some(&mac)))
+    }
+
     /// The storage pools that are running.
     pub fn pools(&self) -> BoxFuture<'static, Result<Vec<PoolOption>, VcError>> {
         self.call(|connect| options::pools(connect).map_err(|error| from_virt(&error)))
@@ -345,7 +355,7 @@ impl Connection for LibvirtConnection {
         vm: &VmId,
     ) -> BoxFuture<'static, Result<Option<GuestAddresses>, VcError>> {
         let id = vm.clone();
-        self.call(move |connect| manage::guest_addresses(connect, &id))
+        self.call(move |connect| manage::guest_addresses(connect, &id, None))
     }
 
     fn console_source(

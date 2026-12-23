@@ -320,7 +320,7 @@ pub fn bus_name(bus: &DiskBus) -> String {
 
 pub fn network_name(source: &NicSource) -> String {
     match source {
-        NicSource::Network(name) => gettext("Virtual network “{name}”").replace("{name}", name),
+        NicSource::Network(name) => name.clone(),
         NicSource::Bridge(name) => gettext("Bridge {name}").replace("{name}", name),
         NicSource::User(UserBackend::Passt) => gettext("User mode (passt)"),
         NicSource::User(_) => gettext("User mode"),

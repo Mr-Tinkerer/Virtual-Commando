@@ -138,7 +138,7 @@ mod tests {
                 ("Memory", "8 GiB · up to 12 GiB"),
                 ("Hard Disk", "web.qcow2 · VirtIO · qcow2"),
                 ("CD/DVD", "Empty · SATA"),
-                ("Network", "Virtual network “default” · virtio · unplugged"),
+                ("Network", "default · virtio · unplugged"),
                 ("Display", "SPICE · VirtIO"),
                 ("TPM", "2.0 · emulated · tpm-crb"),
                 ("Shared Folder", "/srv/share · virtiofs"),

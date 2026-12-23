@@ -14,7 +14,17 @@ use super::while_mapped;
 use crate::library::{VcVm, watch};
 
 /// Addresses change without an event.
-const INTERVAL: Duration = Duration::from_secs(5);
+pub const INTERVAL: Duration = Duration::from_secs(5);
+
+/// Says where the address comes from.
+pub fn address_title(source: AddressSource) -> String {
+    let source = match source {
+        AddressSource::GuestAgent => gettext("from the guest agent"),
+        AddressSource::DhcpLease => gettext("from the host's network"),
+        AddressSource::HostArp => gettext("last seen by the host"),
+    };
+    format!("{} · {source}", gettext("IP address"))
+}
 
 mod imp {
     use super::*;
@@ -88,12 +98,7 @@ impl VcAddressRow {
         let addresses = vm.addresses();
         self.set_visible(addresses.is_some());
         let Some(known) = addresses else { return };
-        let source = match known.source {
-            AddressSource::GuestAgent => gettext("from the guest agent"),
-            AddressSource::DhcpLease => gettext("from the host's network"),
-            AddressSource::HostArp => gettext("last seen by the host"),
-        };
-        let mut title = format!("{} · {source}", gettext("IP address"));
+        let mut title = address_title(known.source);
         let others = known.addresses.len() - 1;
         if others > 0 {
             title = format!("{title} · +{others}");

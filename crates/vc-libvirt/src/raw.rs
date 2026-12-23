@@ -30,12 +30,13 @@ pub fn set_autostart_once(domain: &Domain, once: bool) -> Result<(), Error> {
     Ok(())
 }
 
-/// The addresses of all network cards. `virt` 0.5.0 has this too, but never
+/// The addresses of all network cards, each with the MAC address of its card,
+/// if the source knows it. `virt` 0.5.0 has this too, but never
 /// frees what libvirt returns.
 pub fn addresses(
     domain: &Domain,
     source: sys::virDomainInterfaceAddressesSource,
-) -> Result<Vec<IpAddr>, Error> {
+) -> Result<Vec<(Option<String>, IpAddr)>, Error> {
     let mut interfaces: *mut sys::virDomainInterfacePtr = ptr::null_mut();
     // SAFETY: the domain is valid, and `interfaces` lives longer than the call.
     let count = unsafe {
@@ -47,17 +48,19 @@ pub fn addresses(
     let mut found = Vec::new();
     for index in 0..count as usize {
         // SAFETY: libvirt returned an array with `count` valid pointers, each
-        // to a struct with `naddrs` addresses. We free every struct once, after
+        // to a struct with `naddrs` addresses and maybe a MAC address. We free every struct once, after
         // reading it.
         unsafe {
             let interface = *interfaces.add(index);
+            let mac = (*interface).hwaddr;
+            let mac = (!mac.is_null()).then(|| CStr::from_ptr(mac).to_string_lossy().into_owned());
             for index in 0..(*interface).naddrs as usize {
                 let address = (*(*interface).addrs.add(index)).addr;
                 if !address.is_null()
                     && let Ok(text) = CStr::from_ptr(address).to_str()
                     && let Ok(address) = text.parse()
                 {
-                    found.push(address);
+                    found.push((mac.clone(), address));
                 }
             }
             sys::virDomainInterfaceFree(interface);

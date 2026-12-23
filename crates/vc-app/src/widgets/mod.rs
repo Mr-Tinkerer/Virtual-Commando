@@ -22,7 +22,7 @@ use std::time::Duration;
 use gtk::{gdk, glib, prelude::*};
 
 pub use action_tile::VcActionTile;
-pub use address_row::VcAddressRow;
+pub use address_row::{INTERVAL as ADDRESS_INTERVAL, VcAddressRow, address_title};
 pub use autostart_group::VcAutostartGroup;
 pub use host_card::VcHostCard;
 pub use job_row::VcJobRow;

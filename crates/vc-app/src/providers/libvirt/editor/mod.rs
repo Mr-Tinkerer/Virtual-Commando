@@ -27,7 +27,7 @@ use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gettextrs::{gettext, ngettext};
 use gtk::{CompositeTemplate, glib};
-use virtual_commando_core::{PowerAction, VcError};
+use virtual_commando_core::{GuestAddresses, PowerAction, VcError};
 use virtual_commando_libvirt::{
     ApplyReport, DiskSize, DomainEdit, DomainState, HostOptions, LibvirtConnection, Outcome,
     PoolOption, can_hot_plug,
@@ -463,6 +463,13 @@ impl VcHardwareEditor {
         let mut known = self.imp().volumes.borrow_mut();
         known.insert(pool.into(), volumes.clone());
         Ok(volumes)
+    }
+
+    /// The IP addresses of a network card, or `None` if nobody knows them.
+    pub async fn card_addresses(&self, mac: &str) -> Option<GuestAddresses> {
+        let id = self.vm().id();
+        let call = self.libvirt(|libvirt| libvirt.card_addresses(&id, mac));
+        call.ok()?.await.ok()?
     }
 
     /// The storage pools that are running now.
