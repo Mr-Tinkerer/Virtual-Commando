@@ -10,7 +10,7 @@ use gtk::glib;
 use virtual_commando_xml::{
     Channel, DeviceRef, DiscardMode, DiskDevice, DiskSource, DomainDef, Element, Filesystem,
     FilesystemDriver, Graphics, HostDevice, Rng, RngBackend, Tpm, TpmBackend, TpmModel, TpmVersion,
-    UsbDevice, Video, VideoModel,
+    UsbDevice, Video, VideoModel, random_serial,
 };
 
 use super::{VcHardwareEditor, network, storage};
@@ -236,6 +236,10 @@ pub async fn add(editor: &VcHardwareEditor, kind: Kind) {
         place = Some(match (kind, device) {
             (Kind::HardDisk | Kind::CdDrive, device) => {
                 let mut disk = virtual_commando_xml::Disk(device);
+                if kind == Kind::HardDisk {
+                    // The guest can tell its disks apart by it.
+                    disk.set_serial(Some(&random_serial()));
+                }
                 if let Some(volume) = &volume {
                     disk.set_source(Some(&DiskSource::File(volume.path.clone())));
                     if is_on_ssd {

@@ -12,7 +12,7 @@ use virtual_commando_core::VcError;
 use virtual_commando_libvirt::{DiskSize, DomainEdit, NewVolume};
 use virtual_commando_xml::{
     CacheMode, DeviceRef, DiscardMode, Disk, DiskBus, DiskDevice, DiskFormat, DiskSource, Element,
-    IoMode, VolumeDef,
+    IoMode, VolumeDef, random_serial,
 };
 
 use super::super::devices;
@@ -605,6 +605,30 @@ fn advanced(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef, remov
                 Disk(disk).set_serial(form::non_empty(text));
             }),
         );
+        let weak = serial.downgrade();
+        let generate = form.button(&serial, &gettext("_Generate"), move |_| {
+            if let Some(serial) = weak.upgrade() {
+                serial.set_text(&random_serial());
+            }
+        });
+        generate.add_css_class("flat");
+        let has_none = {
+            let place = place.clone();
+            move |edit: &DomainEdit| Some(Disk(edit.definition.device(&place)?).serial().is_none())
+        };
+        form.on_update(glib::clone!(
+            #[weak]
+            serial,
+            move |editor| {
+                let has_none = editor.read(&has_none).flatten().unwrap_or(false);
+                // Most disks have none, which is fine.
+                serial.set_title(&if has_none {
+                    gettext("Serial number (not set)")
+                } else {
+                    gettext("Serial number")
+                });
+            }
+        ));
         // There, the controller has it.
         form.show_if(
             &serial,

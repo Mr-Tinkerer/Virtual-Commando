@@ -340,6 +340,8 @@ fn every_kind_of_device_can_be_added() {
         .read(|edit| edit.new_volumes().map(|new| new.path.clone()).collect())
         .unwrap();
     assert_eq!(volumes, ["/images/web.qcow2", "/images/web-2.qcow2"]);
+    let serial: adw::EntryRow = setup.row("Serial number");
+    assert_eq!(serial.text().len(), 16);
     setup
         .row::<adw::EntryRow>("New image")
         .set_text("data.qcow2");

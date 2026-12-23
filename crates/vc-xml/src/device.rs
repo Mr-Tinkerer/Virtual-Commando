@@ -371,7 +371,8 @@ fn random() -> u64 {
     RandomState::new().hash_one(0)
 }
 
-pub(crate) fn random_serial() -> String {
+/// A new serial number for a disk, short enough for every bus.
+pub fn random_serial() -> String {
     format!("{:016X}", random())
 }
 
