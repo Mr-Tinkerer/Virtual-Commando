@@ -43,6 +43,11 @@
   border: 2px solid alpha(currentColor, 0.5);
 }
 
+/* The slider below belongs to the same setting. */
+.boxed-list > row.has-slider {
+  border-bottom: none;
+}
+
 .pill-label {
   border-radius: 99px;
   padding: 3px 10px;

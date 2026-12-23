@@ -369,6 +369,83 @@ impl Form {
         row
     }
 
+    /// A slider below `row` for the same number, up to what `max` returns.
+    /// `label` names the numbers along it.
+    pub fn slider(
+        self: &Rc<Self>,
+        row: &adw::SpinRow,
+        max: impl Fn(&DomainEdit) -> u64 + 'static,
+        label: impl Fn(u64) -> String + 'static,
+    ) -> gtk::Scale {
+        let numbers = row.adjustment();
+        let (min, step) = (numbers.lower(), numbers.step_increment());
+        let scale = gtk::Scale::builder()
+            .adjustment(&gtk::Adjustment::new(min, min, min, step, step * 4.0, 0.0))
+            .hexpand(true)
+            .margin_start(6)
+            .margin_end(6)
+            .margin_bottom(6)
+            .build();
+        scale.update_property(&[gtk::accessible::Property::Label(&row.title())]);
+        // Otherwise, scrolling through the page changes the number.
+        let controllers = scale.observe_controllers();
+        let controllers: Vec<_> = controllers.into_iter().flatten().collect();
+        for controller in controllers {
+            if let Ok(controller) = controller.downcast::<gtk::EventControllerScroll>() {
+                scale.remove_controller(&controller);
+            }
+        }
+        let slider = adw::PreferencesRow::builder()
+            .activatable(false)
+            .focusable(false)
+            .child(&scale)
+            .build();
+        row.add_css_class("has-slider");
+        self.add(&slider);
+
+        self.on_update(glib::clone!(
+            #[weak]
+            row,
+            #[weak]
+            scale,
+            move |editor| {
+                let range = scale.adjustment();
+                let max = editor.read(&max).unwrap_or_default() as f64;
+                let max = max.max(row.value());
+                if range.upper() != max {
+                    range.set_upper(max);
+                    scale.clear_marks();
+                    for number in marks(max as u64) {
+                        let text = label(number);
+                        scale.add_mark(number as f64, gtk::PositionType::Bottom, Some(&text));
+                    }
+                }
+                range.set_value(row.value());
+                scale.set_sensitive(row.is_sensitive() && max > min);
+            }
+        ));
+        let form = Rc::downgrade(self);
+        scale.connect_value_changed(glib::clone!(
+            #[weak]
+            row,
+            move |scale| {
+                if form.upgrade().is_some_and(|form| !form.is_syncing.get()) {
+                    row.set_value(on_step(
+                        scale.value(),
+                        min,
+                        scale.adjustment().upper(),
+                        step,
+                    ));
+                    // It may have been at this step already.
+                    if scale.value() != row.value() {
+                        scale.set_value(row.value());
+                    }
+                }
+            }
+        ));
+        scale
+    }
+
     /// `check` returns what is wrong with a text. Such a text is not used.
     pub fn text(
         self: &Rc<Self>,
@@ -481,6 +558,21 @@ impl Form {
         }
         button
     }
+}
+
+/// Where a slider up to `max` has a label: the last few powers of two, so that
+/// they do not touch each other.
+fn marks(max: u64) -> impl Iterator<Item = u64> {
+    let powers = (0..u64::BITS).map(|power| 1 << power);
+    powers.filter(move |power| *power <= max && *power > max / 9)
+}
+
+/// The next full step. The ends always work.
+fn on_step(value: f64, min: f64, max: f64, step: f64) -> f64 {
+    if value >= max {
+        return max;
+    }
+    ((value / step).round() * step).clamp(min, max)
 }
 
 /// So much of a chosen value always fits into its row.
@@ -636,6 +728,23 @@ pub fn offers<T: PartialEq>(host: Option<&Vec<T>>, wanted: &T) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sliders_have_a_few_labels() {
+        let of = |max| marks(max).collect::<Vec<_>>();
+        assert_eq!(of(1), [1]);
+        assert_eq!(of(16), [2, 4, 8, 16]);
+        assert_eq!(of(62_000), [8192, 16384, 32768]);
+    }
+
+    #[test]
+    fn sliders_move_in_steps() {
+        let memory = |value| on_step(value, 64.0, 1000.0, 256.0);
+        assert_eq!(memory(64.0), 64.0);
+        assert_eq!(memory(300.0), 256.0);
+        assert_eq!(memory(999.0), 1000.0);
+        assert_eq!(memory(1000.0), 1000.0);
+    }
 
     #[test]
     fn long_values_lose_their_explanation() {

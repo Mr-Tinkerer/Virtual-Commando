@@ -461,6 +461,26 @@ fn the_topology_sets_the_maximum() {
 }
 
 #[gtk::test]
+fn sliders_and_numbers_show_the_same() {
+    let setup = Setup::new(Some("memory"));
+    let row: adw::SpinRow = setup.row("Memory (MiB)");
+    let help = row.subtitle();
+    let slider = row.next_sibling().and_downcast::<adw::PreferencesRow>();
+    let slider = slider.and_then(|slider| slider.child());
+    let slider = slider.and_downcast::<gtk::Scale>().expect("a slider");
+    assert_eq!(slider.value(), row.value());
+    slider.set_value(1000.0);
+    settle();
+    assert_eq!((slider.value(), row.value()), (1024.0, 1024.0));
+    assert_eq!(setup.definition().memory(), Some(1 << 30));
+    row.set_value(700.0);
+    settle();
+    assert_eq!(slider.value(), 700.0);
+    // The dot says that it changed, and the help stays.
+    assert_eq!(row.subtitle(), help);
+}
+
+#[gtk::test]
 fn the_boot_order_has_its_own_xml() {
     let setup = Setup::new(None);
     setup.show(Page::Boot);

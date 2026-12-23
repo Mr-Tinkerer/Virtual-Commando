@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gettextrs::gettext;
+use gtk::glib;
 use virtual_commando_libvirt::DomainEdit;
 use virtual_commando_xml::{CpuModel, Topology};
 
@@ -31,7 +32,10 @@ pub fn cpu(form: &Rc<Form>, editor: &VcHardwareEditor) {
         &gettext("While the virtual machine runs, it can only get vCPUs up to the maximum."),
     );
     let limit = u64::from(limit);
-    form.number(
+    // More vCPUs than the host has only make a VM slower, so the sliders stop
+    // there.
+    let most = threads.map_or(16, |threads| u64::from(threads).min(limit));
+    let count = form.number(
         &gettext("vCPUs"),
         &help,
         Key::Vcpus,
@@ -50,6 +54,14 @@ pub fn cpu(form: &Rc<Form>, editor: &VcHardwareEditor) {
             }
         },
     );
+    form.slider(
+        &count,
+        move |edit| match edit.definition.topology() {
+            Some(_) => edit.definition.max_vcpus().into(),
+            None => most,
+        },
+        |count| count.to_string(),
+    );
     let max = form.number(
         &gettext("Maximum"),
         &gettext("What it can get without shutting down"),
@@ -63,10 +75,15 @@ pub fn cpu(form: &Rc<Form>, editor: &VcHardwareEditor) {
         },
     );
 
-    form.on_update(move |editor| {
-        let is_fixed = editor.read(|edit| edit.definition.topology().is_some());
-        max.set_sensitive(!is_fixed.unwrap_or(false));
-    });
+    form.on_update(glib::clone!(
+        #[weak]
+        max,
+        move |editor| {
+            let is_fixed = editor.read(|edit| edit.definition.topology().is_some());
+            max.set_sensitive(!is_fixed.unwrap_or(false));
+        }
+    ));
+    form.slider(&max, move |_| most, |count| count.to_string());
 
     form.group(&gettext("Model"), "");
     model(form, editor);
@@ -215,7 +232,8 @@ pub fn memory(form: &Rc<Form>, editor: &VcHardwareEditor) {
         "",
         &gettext("While the virtual machine runs, its memory balloon can take memory back and return it, up to the maximum."),
     );
-    form.number(
+    let size = |mib| format::bytes(mib * MIB);
+    let row = form.number(
         &gettext("Memory (MiB)"),
         &help,
         Key::Setting("currentMemory", &[""]),
@@ -234,7 +252,8 @@ pub fn memory(form: &Rc<Form>, editor: &VcHardwareEditor) {
             domain.set_memory(size, max);
         },
     );
-    form.number(
+    form.slider(&row, move |_| limit, size);
+    let row = form.number(
         &gettext("Maximum (MiB)"),
         &gettext("What it can get without shutting down"),
         Key::Setting("memory", &[""]),
@@ -246,6 +265,7 @@ pub fn memory(form: &Rc<Form>, editor: &VcHardwareEditor) {
             edit.definition.set_memory(current, max);
         },
     );
+    form.slider(&row, move |_| limit, size);
     form.advanced();
     let shared = form.switch(
         &gettext("Shared with the host"),
