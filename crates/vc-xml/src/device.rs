@@ -74,7 +74,6 @@ values! {
         Vmdk = "vmdk",
         Vdi = "vdi",
         Vpc = "vpc",
-        Vhdx = "vhdx",
         Qed = "qed",
     }
 

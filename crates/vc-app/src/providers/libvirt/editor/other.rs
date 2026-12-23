@@ -195,6 +195,7 @@ fn graphics(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
         reaches.push(Reach::Interface);
     }
     let first = hosts.first().map(|host| host.address.to_string());
+    let shown = first.clone().unwrap_or_default();
     let reach = || {
         get(place, |graphics| {
             Reach::of(Graphics(graphics).address().unwrap_or_default())
@@ -240,8 +241,14 @@ fn graphics(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
                 )
             }
         },
-        get(place, |graphics| {
-            Graphics(graphics).address().unwrap_or_default().to_owned()
+        // Another address would become one of the options.
+        get(place, move |graphics| {
+            let graphics = Graphics(graphics);
+            let address = graphics.address().unwrap_or_default();
+            match Reach::of(address) {
+                Reach::Interface => address.to_owned(),
+                _ => shown.clone(),
+            }
         }),
         set_to(place, |graphics, address: &String| {
             Graphics(graphics).set_address(Some(address));

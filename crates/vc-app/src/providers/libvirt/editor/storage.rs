@@ -4,6 +4,7 @@
 //! The page of a disk or drive.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -505,6 +506,10 @@ fn options<T: Clone>(known: &[T]) -> Vec<Option<T>> {
         .collect()
 }
 
+fn works_with_native(cache: Option<&CacheMode>) -> bool {
+    matches!(cache, Some(CacheMode::None | CacheMode::DirectSync))
+}
+
 fn advanced(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef, removable: bool) {
     let key = |paths| Key::Device(place.clone(), paths);
     form.info(&gettext("Name in the definition"), Key::None, {
@@ -520,7 +525,7 @@ fn advanced(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef, remov
             Some(DiskFormat::Raw),
             Some(DiskFormat::Vmdk),
             Some(DiskFormat::Vdi),
-            Some(DiskFormat::Vhdx),
+            Some(DiskFormat::Vpc),
         ],
         or_default,
         get(place, |disk| Disk(disk).format()),
@@ -539,28 +544,51 @@ fn advanced(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef, remov
     };
     form.show_if(&format, move |edit| !is_new(edit));
     if !removable {
-        form.choice(
+        let caches = options(&CacheMode::KNOWN[1..]);
+        let modes = options(IoMode::KNOWN);
+        let cache = form.choice(
             &gettext("Cache"),
             help::cache,
             key(&["driver@cache"]),
-            options(&CacheMode::KNOWN[1..]),
+            caches.clone(),
             or_default,
             get(place, |disk| Disk(disk).cache()),
             set_to(place, |disk, cache: &Option<CacheMode>| {
                 Disk(disk).set_cache(cache.clone());
             }),
         );
-        form.choice(
+        let mode = form.choice(
             &gettext("I/O mode"),
             help::io_mode,
             key(&["driver@io"]),
-            options(IoMode::KNOWN),
+            modes.clone(),
             or_default,
             get(place, |disk| Disk(disk).io_mode()),
             set_to(place, |disk, mode: &Option<IoMode>| {
                 Disk(disk).set_io_mode(mode.clone());
             }),
         );
+        // libvirt refuses the other caches together with native I/O.
+        let native = modes.iter().position(|mode| *mode == Some(IoMode::Native));
+        let native = native.unwrap_or_default() as u32;
+        let current = get(place, |disk| Disk(disk).cache());
+        form::grey_out_when(form, &mode, move |edit| {
+            if works_with_native(current(edit).as_ref()) {
+                return HashMap::new();
+            }
+            [(native, gettext("needs the cache “none” or “directsync”"))].into()
+        });
+        let current = get(place, |disk| Disk(disk).io_mode());
+        form::grey_out_when(form, &cache, move |edit| {
+            if current(edit) != Some(IoMode::Native) {
+                return HashMap::new();
+            }
+            let others = caches.iter().enumerate();
+            others
+                .filter(|(_, cache)| !works_with_native(cache.as_ref()))
+                .map(|(place, _)| (place as u32, gettext("not with native I/O")))
+                .collect()
+        });
         let is_on_ssd = Rc::new(Cell::new(false));
         form.choice(
             &gettext("Discard"),
@@ -643,13 +671,33 @@ fn advanced(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef, remov
             get(place, |disk| Disk(disk).read_only()),
             set(place, |disk, on| Disk(disk).set_read_only(on)),
         );
-        form.switch(
+        let help = gettext(
+            "Lets several virtual machines use it at once. The guests need a file system for that.",
+        );
+        let shareable = form.switch(
             &gettext("Shareable"),
-            &gettext("Lets several virtual machines use it at once. The guests need a file system for that."),
+            &help,
             key(&["shareable"]),
             get(place, |disk| Disk(disk).shareable()),
             set(place, |disk, on| Disk(disk).set_shareable(on)),
         );
+        let can_share = get(place, |disk| {
+            let disk = Disk(disk);
+            disk.read_only() || matches!(disk.format(), None | Some(DiskFormat::Raw))
+        });
+        let weak = shareable.downgrade();
+        form.on_update(move |editor| {
+            let (Some(row), Some(can_share)) = (weak.upgrade(), editor.read(&can_share)) else {
+                return;
+            };
+            row.set_subtitle(&if can_share {
+                help.clone()
+            } else {
+                gettext("Only works with the image format “raw”, or when the disk is read-only")
+            });
+            // Turning it off always works.
+            row.set_sensitive(can_share || row.is_active());
+        });
     }
 }
 

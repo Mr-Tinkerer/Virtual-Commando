@@ -658,6 +658,7 @@ fn a_display_has_its_server_settings() {
     if let Some(last) = hosts.last() {
         choose("Address", 3);
         let interface = setup.row::<adw::ComboRow>("Interface");
+        assert_eq!(interface.model().unwrap().n_items(), hosts.len() as u32);
         interface.set_selected(hosts.len() as u32 - 1);
         settle();
         let address = last.address.to_string();
@@ -994,6 +995,55 @@ fn a_controller_with_disks_stays() {
     setup.show(place);
     assert!(!can_remove());
     assert!(texts(&setup.editor).iter().any(|text| text.contains("sdz")));
+}
+
+#[gtk::test]
+fn a_disk_only_offers_what_libvirt_takes() {
+    let setup = Setup::new(Some("disk 0"));
+    let row = |title: &str| setup.find_row::<adw::ActionRow>(title).unwrap();
+    let shareable: adw::SwitchRow = row("Shareable").downcast().unwrap();
+    assert!(!shareable.is_sensitive());
+    assert!(shareable.subtitle().unwrap().contains("raw"));
+    let change = |change: &dyn Fn(&mut Disk<&mut Element>)| {
+        setup.editor.change(|edit| {
+            let place = DeviceRef::new("disk", 0);
+            change(&mut Disk(edit.definition.device_mut(&place).unwrap()));
+        });
+        settle();
+    };
+    change(&|disk| disk.set_read_only(true));
+    assert!(shareable.is_sensitive());
+    change(&|disk| {
+        disk.set_read_only(false);
+        disk.set_format(Some(virtual_commando_xml::DiskFormat::Raw));
+    });
+    assert!(shareable.is_sensitive());
+    shareable.set_active(true);
+    change(&|disk| disk.set_format(Some(virtual_commando_xml::DiskFormat::Qcow2)));
+    // It can still be turned off.
+    assert!(shareable.is_sensitive());
+    assert!(shareable.subtitle().unwrap().contains("raw"));
+}
+
+#[gtk::test]
+fn a_controller_has_ports_for_every_agent() {
+    let setup = Setup::new(None);
+    let place = setup.definition().controllers().count();
+    setup.editor.change(|edit| {
+        for xml in [
+            "<controller type='virtio-serial' index='0'/>",
+            "<channel type='unix'><target type='virtio' name='a'/>\
+             <address type='virtio-serial' controller='0' bus='0' port='4'/></channel>",
+            "<channel type='unix'><target type='virtio' name='b'/>\
+             <address type='virtio-serial' controller='1' bus='0' port='9'/></channel>",
+        ] {
+            edit.definition.add_device(Element::parse(xml).unwrap());
+        }
+    });
+    setup.show(Page::Device(DeviceRef::new("controller", place)));
+    let ports: adw::SpinRow = setup.row("Ports");
+    assert_eq!(ports.value(), 31.0);
+    assert_eq!(ports.adjustment().lower(), 5.0);
 }
 
 #[gtk::test]

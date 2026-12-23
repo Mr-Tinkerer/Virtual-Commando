@@ -686,6 +686,25 @@ pub fn grey_out(row: &adw::ComboRow, reasons: HashMap<u32, String>) {
     row.set_list_factory(Some(&list_factory(row, reasons)));
 }
 
+/// Like `grey_out`, for reasons that depend on other settings.
+pub fn grey_out_when(
+    form: &Form,
+    row: &adw::ComboRow,
+    reasons: impl Fn(&DomainEdit) -> HashMap<u32, String> + 'static,
+) {
+    let row = row.downgrade();
+    let old = RefCell::new(HashMap::new());
+    form.on_update(move |editor| {
+        let (Some(row), Some(new)) = (row.upgrade(), editor.read(&reasons)) else {
+            return;
+        };
+        if *old.borrow() != new {
+            old.replace(new.clone());
+            grey_out(&row, new);
+        }
+    });
+}
+
 fn list_factory(row: &adw::ComboRow, reasons: HashMap<u32, String>) -> gtk::SignalListItemFactory {
     let row = row.downgrade();
     let factory = text_factory(move |item, label| {

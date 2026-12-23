@@ -91,7 +91,7 @@ To track this we'll keep a coverage checklist generated from libvirt's RelaxNG s
 | Install from local ISO | P1 | VIRT/WS | |
 | Install from URL / network tree (kernel + initrd) | P2 | VIRT | |
 | PXE / network boot | P2 | VIRT | |
-| Import existing disk image | P1 | VIRT/WS | qcow2, raw, vmdk, vdi, vhdx. |
+| Import existing disk image | P1 | VIRT/WS | qcow2, raw, vmdk, vdi, vhd. A vhdx has to be converted first, because libvirt cannot run a VM from it. |
 | Cloud image + cloud-init (user, password, SSH key, hostname) | P2 | LV/WS | Like Workstation's "Easy Install". Generate seed ISO. |
 | Unattended install for Windows and common Linux distros, including automatic virtio driver install | P3 | WS | Autounattend / kickstart / preseed templates. For Windows: attach the virtio-win ISO (downloaded and cached by the app if missing), load the virtio storage and network drivers during Setup so the virtio disk is visible, then install the full virtio-win guest tools (balloon, vioserial, viorng, viofs, qemu-ga, SPICE vdagent) on first logon. Linux guests already include the virtio drivers, so only qemu-guest-agent and spice-vdagent are installed. |
 | OS detection with libosinfo | P1 | VIRT | Sets recommended RAM, disk, devices, and drivers. |

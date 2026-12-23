@@ -5,9 +5,10 @@
 
 use std::rc::Rc;
 
+use adw::prelude::*;
 use gettextrs::gettext;
 use virtual_commando_libvirt::DomainEdit;
-use virtual_commando_xml::{Controller, ControllerType, DeviceRef};
+use virtual_commando_xml::{Controller, ControllerType, DeviceRef, DomainDef, Element};
 
 use super::super::devices;
 use super::form::{self, Form, Key, get, non_empty, set, set_to};
@@ -55,6 +56,27 @@ pub fn why_it_stays(edit: &DomainEdit, place: &DeviceRef) -> Option<String> {
             })
         }
     }
+}
+
+/// How many ports the agents and the consoles on a VirtIO serial controller need.
+fn ports_in_use(domain: &DomainDef, index: u32) -> u32 {
+    let devices = domain
+        .channels()
+        .map(|it| it.0)
+        .chain(domain.consoles().map(|it| it.0));
+    let number = |device: &Element, name| -> Option<u32> { device.get(name)?.parse().ok() };
+    devices
+        .filter(|device| device.get("target@type") == Some("virtio"))
+        .filter(|device| number(device, "address@controller").unwrap_or(0) == index)
+        // The ports have numbers from 0 on. New devices have none yet.
+        .enumerate()
+        .map(|(before, device)| {
+            // The first port is only for a console.
+            let default = before as u32 + 1;
+            number(device, "address@port").map_or(default, |port: u32| port.max(default)) + 1
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 pub fn page(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
@@ -125,7 +147,7 @@ pub fn page(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
             form.text(
                 &gettext("Serial number"),
                 key(&["serial"]),
-                form::anything,
+                form::not_empty,
                 get(place, |controller| {
                     Controller(controller)
                         .serial()
@@ -138,7 +160,7 @@ pub fn page(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
             );
         }
         Some(ControllerType::VirtioSerial) => {
-            form.number(
+            let ports = form.number(
                 &gettext("Ports"),
                 &gettext("How many agents and text consoles it has room for"),
                 key(&["@ports"]),
@@ -151,6 +173,18 @@ pub fn page(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
                     Controller(controller).set_ports(Some(ports as u32));
                 }),
             );
+            let place = place.clone();
+            let weak = ports.downgrade();
+            form.on_update(move |editor| {
+                let needed = editor.read(|edit| {
+                    let index = Controller(edit.definition.device(&place)?).index();
+                    Some(ports_in_use(&edit.definition, index.unwrap_or(0)))
+                });
+                if let (Some(row), Some(needed)) = (weak.upgrade(), needed.flatten()) {
+                    let lowest = f64::from(needed.max(1)).min(row.value());
+                    row.adjustment().set_lower(lowest);
+                }
+            });
         }
         Some(ControllerType::Scsi) => {
             let advanced = form.advanced();

@@ -80,8 +80,9 @@ fn format_text(format: &DiskFormat) -> String {
         DiskFormat::Raw => gettext("A plain copy of the disk. Fast, but without snapshots."),
         DiskFormat::Vmdk => gettext("The format of VMware."),
         DiskFormat::Vdi => gettext("The format of VirtualBox."),
-        DiskFormat::Vhdx => gettext("The format of Hyper-V."),
-        DiskFormat::Vpc => gettext("The old format of Hyper-V."),
+        DiskFormat::Vpc => {
+            gettext("The VHD format of Virtual PC and of older versions of Hyper-V.")
+        }
         _ => String::new(),
     }
 }

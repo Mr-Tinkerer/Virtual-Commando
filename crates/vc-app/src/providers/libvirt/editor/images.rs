@@ -452,7 +452,7 @@ async fn browse_files(editor: &VcHardwareEditor, media: bool) -> Option<Image> {
         &["iso", "img"]
     } else {
         filter.set_name(Some(&gettext("Disk images")));
-        &["qcow2", "raw", "img", "vmdk", "vdi", "vhdx"]
+        &["qcow2", "raw", "img", "vmdk", "vdi", "vhd"]
     };
     for ending in endings {
         filter.add_suffix(ending);
