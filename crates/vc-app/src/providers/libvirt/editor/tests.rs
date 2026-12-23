@@ -149,6 +149,14 @@ impl Setup {
 
     /// The row with this title on the current page.
     fn row<T: IsA<gtk::Widget> + IsA<adw::PreferencesRow>>(&self, title: &str) -> T {
+        self.find_row(title).unwrap_or_else(|| {
+            let form = self.editor.imp().form.child().expect("a form");
+            panic!("no row {title}: {:#?}", texts(&form))
+        })
+    }
+
+    /// It can be inside of a closed Advanced row.
+    fn find_row<T: IsA<gtk::Widget> + IsA<adw::PreferencesRow>>(&self, title: &str) -> Option<T> {
         fn find<T: IsA<gtk::Widget> + IsA<adw::PreferencesRow>>(
             widget: &gtk::Widget,
             title: &str,
@@ -169,7 +177,7 @@ impl Setup {
             None
         }
         let form = self.editor.imp().form.child().expect("a form");
-        find(&form, title).unwrap_or_else(|| panic!("no row {title}: {:#?}", texts(&form)))
+        find(&form, title)
     }
 
     fn device(&self, tag: &str) -> Element {
@@ -1030,4 +1038,42 @@ fn the_add_menu_has_categories_and_no_plus_for_grey_devices() {
         assert_eq!(has_plus, !is_grey(row), "{}", row.title());
     }
     dialog.force_close();
+}
+
+#[gtk::test]
+fn an_emulated_tpm_has_more_settings() {
+    let setup = Setup::new(Some("tpm 0"));
+    let has = |title: &str| setup.find_row::<adw::PreferencesRow>(title).is_some();
+    assert!(!has("Advanced"));
+    choose(&setup.row("Type"), "Emulated");
+    assert!(has("Advanced") && has("Profile") && !has("Path on the host"));
+    let help = choose(&setup.row("Store the data in"), "Another folder");
+    assert!(help.contains("deletes"), "{help}");
+    let path: adw::EntryRow = setup.row("Path on the host");
+    assert!(path.text().ends_with("-tpm"));
+    let stored = || {
+        let tpm = setup.device("tpm");
+        tpm.get("backend/source@path").map(str::to_owned)
+    };
+    let before = stored();
+    // libvirt would delete it.
+    path.set_text("/srv/documents");
+    settle();
+    assert_eq!(stored(), before);
+    path.set_text("/srv/my-TPM/");
+    settle();
+    assert_eq!(stored().as_deref(), Some("/srv/my-TPM/"));
+    setup
+        .row::<adw::SwitchRow>("PCR bank SHA-256")
+        .set_active(true);
+    assert!(!has("Algorithms that the host has turned off"));
+    choose(&setup.row("Profile"), "Custom");
+    assert!(has("Algorithms that the host has turned off"));
+    let tpm = setup.device("tpm");
+    assert!(tpm.find("backend/active_pcr_banks/sha256").is_some());
+    choose(&setup.row("Version"), "1.2");
+    assert!(!has("Profile") && !has("PCR bank SHA-256"));
+    let tpm = setup.device("tpm");
+    assert!(tpm.find("backend/active_pcr_banks").is_none());
+    assert!(tpm.find("backend/profile").is_none());
 }

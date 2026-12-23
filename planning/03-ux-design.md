@@ -244,6 +244,7 @@ An `AdwDialog` with an `AdwNavigationView` inside, four pages: **Install source 
 - A mouse, keyboard or tablet has its type and connection. The type can also be a device of the host, with the keys that switch between host and guest. The PS/2 mouse and keyboard of a PC can be neither changed nor removed.
 - A controller shows its disks. SCSI has its model and queues, VirtIO serial its ports, and NVMe its serial number. A controller that something still needs cannot be removed.
 - A serial port, parallel port or text console says what it is connected to on the host: a terminal, a file, a socket, the network, a port of the host, or nothing. It can also write everything to a log file. The first console that libvirt adds is only another name for the first serial port, so it follows it.
+- An emulated TPM can keep its data when the VM is removed, store it in another place, and has its PCR banks, profile and log level. libvirt deletes a folder of its own choice with everything in it, so the name of such a folder must contain “tpm”. Its encryption needs a page for secrets, which comes with P3.
 - USB redirection brings one device per entry, through SPICE or the network. Its filter is only in the XML.
 - libvirt always adds a sound output and a memory balloon, and a graphics card if there is a display. The last ones cannot be removed, and the page says how to turn them off instead.
 - A new disk gets a random serial number, so that the guest can tell its disks apart. For other disks, the row says when none is set, and has a Generate button.

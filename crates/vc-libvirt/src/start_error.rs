@@ -228,6 +228,12 @@ fn from_qemu(message: &str) -> Option<VcError> {
             gettext("Choose the model “PCI” for the others."),
             &DeviceRef::new("serial", 4),
         ));
+    } else if has("swtpm") {
+        return Some(settings(
+            gettext("The program for the emulated TPM (swtpm) reported a problem."),
+            gettext("Check where the TPM stores its data and its profile under Advanced."),
+            &DeviceRef::new("tpm", 0),
+        ));
     } else if has("audio driver") {
         return Some(settings(
             gettext("QEMU on this computer cannot play the sound this way."),
@@ -353,6 +359,10 @@ mod tests {
         let denied = "Could not open '/home/me/a.qcow2': Permission denied";
         assert!(from_qemu(denied).is_some());
         for (message, wanted) in [
+            (
+                "Could not run '/usr/bin/swtpm_setup'. exitstatus: 1",
+                "tpm 0",
+            ),
             ("Unknown audio driver `pipewire'. Perhaps", "audio 0"),
             ("need rutabaga or udmabuf for blob resources", "video 0"),
             ("cannot open directory '/dev/dri'", "graphics 0"),

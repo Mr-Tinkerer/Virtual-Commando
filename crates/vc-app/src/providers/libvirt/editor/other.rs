@@ -11,8 +11,8 @@ use gtk::glib;
 use virtual_commando_libvirt::DomainEdit;
 use virtual_commando_xml::{
     AccessMode, Channel, Controller, DeviceRef, Filesystem, FilesystemDriver, Graphics,
-    GraphicsType, HostDevice, HostUsbDevice, Rng, RngBackend, Tpm, TpmBackend, TpmModel,
-    TpmVersion, USB3_PORTS, UsbDevice, VNC_PASSWORD,
+    GraphicsType, HostDevice, HostUsbDevice, PCR_BANKS, Rng, RngBackend, Tpm, TpmBackend, TpmModel,
+    TpmStorage, TpmVersion, USB3_PORTS, UsbDevice, VNC_PASSWORD,
 };
 
 use super::super::devices;
@@ -528,6 +528,162 @@ fn tpm(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
             Tpm(tpm).set_model(model.clone());
         }),
     );
+    let advanced = form.advanced();
+    form.show_if(&advanced, is(TpmKind::Emulated));
+    emulated_tpm(form, editor, place);
+}
+
+/// What only swtpm can do.
+fn emulated_tpm(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
+    let key = |paths| Key::Device(place.clone(), paths);
+    form.switch(
+        &gettext("Keep the data"),
+        &gettext("Also when the virtual machine is removed from libvirt, for example with “virsh undefine”"),
+        key(&["backend@persistent_state"]),
+        get(place, |tpm| Tpm(tpm).persistent() == Some(true)),
+        set(place, |tpm, on: bool| {
+            Tpm(tpm).set_persistent(on.then_some(true));
+        }),
+    );
+    let name = editor
+        .read(|edit| edit.definition.name().unwrap_or_default().to_owned())
+        .unwrap_or_default();
+    form.choice(
+        &gettext("Store the data in"),
+        |kind: &String| help::tpm_storage(kind),
+        key(&["backend/source@type"]),
+        ["", "dir", "file"].map(str::to_owned).to_vec(),
+        |kind| match kind.as_str() {
+            "dir" => gettext("Another folder"),
+            "file" => gettext("A file"),
+            _ => gettext("libvirt's folder"),
+        },
+        get(place, |tpm| {
+            let kind = match Tpm(tpm).storage() {
+                Some(TpmStorage::Folder(_)) => "dir",
+                Some(TpmStorage::File(_)) => "file",
+                None => "",
+            };
+            kind.to_owned()
+        }),
+        set_to(place, move |tpm, kind: &String| {
+            let storage = match kind.as_str() {
+                "dir" => TpmStorage::Folder(format!("/var/lib/libvirt/{name}-tpm")),
+                "file" => TpmStorage::File(format!("/var/lib/libvirt/{name}.tpm")),
+                _ => return Tpm(tpm).set_storage(None),
+            };
+            Tpm(tpm).set_storage(Some(&storage));
+        }),
+    );
+    let is_folder = get(place, |tpm| {
+        matches!(Tpm(tpm).storage(), Some(TpmStorage::Folder(_)))
+    });
+    let path = form.text(
+        &gettext("Path on the host"),
+        key(&["backend/source@path"]),
+        move |edit, text| {
+            let is_own = text.rsplit('/').find(|part| !part.is_empty());
+            let is_own = is_own.is_some_and(|name| name.to_lowercase().contains("tpm"));
+            form::absolute_path(edit, text).or_else(|| {
+                (is_folder(edit) && !is_own).then(|| {
+                    gettext("The folder needs “tpm” in its name, because libvirt deletes it and everything in it together with the virtual machine")
+                })
+            })
+        },
+        get(place, |tpm| match Tpm(tpm).storage() {
+            Some(TpmStorage::File(path) | TpmStorage::Folder(path)) => path,
+            None => String::new(),
+        }),
+        set_to(place, |tpm, path: &str| {
+            let mut tpm = Tpm(tpm);
+            let storage = match tpm.storage() {
+                Some(TpmStorage::File(_)) => TpmStorage::File(path.into()),
+                Some(TpmStorage::Folder(_)) => TpmStorage::Folder(path.into()),
+                None => return,
+            };
+            tpm.set_storage(Some(&storage));
+        }),
+    );
+    form.show_if(&path, get(place, |tpm| Tpm(tpm).storage().is_some()));
+
+    // The rest came with version 2.0, which is also the default.
+    let is_new = Rc::new(get(place, |tpm| {
+        let old = TpmBackend::Emulator(Some(TpmVersion::V1));
+        Tpm(tpm).backend() != old
+    }));
+    for bank in PCR_BANKS {
+        let row = form.switch(
+            &gettext("PCR bank {name}").replace("{name}", &bank.replace("sha", "SHA-")),
+            &help::pcr_bank(bank),
+            key(match bank {
+                "sha1" => &["backend/active_pcr_banks/sha1"],
+                "sha256" => &["backend/active_pcr_banks/sha256"],
+                "sha384" => &["backend/active_pcr_banks/sha384"],
+                _ => &["backend/active_pcr_banks/sha512"],
+            }),
+            get(place, move |tpm| Tpm(tpm).has_pcr_bank(bank)),
+            set(place, move |tpm, on: bool| Tpm(tpm).set_pcr_bank(bank, on)),
+        );
+        let is_new = Rc::clone(&is_new);
+        form.show_if(&row, move |edit| is_new(edit));
+    }
+    let profile = form.choice(
+        &gettext("Profile"),
+        help::tpm_profile,
+        key(&["backend/profile@source"]),
+        vec![
+            None,
+            Some("default-v1".to_owned()),
+            Some("null".to_owned()),
+            Some("custom".to_owned()),
+        ],
+        |profile| match profile.as_deref() {
+            None => gettext("Default"),
+            Some("default-v1") => gettext("Everything"),
+            Some("null") => gettext("Compatible with old hosts"),
+            Some("custom") => gettext("Custom"),
+            Some(other) => other.to_owned(),
+        },
+        get(place, |tpm| Tpm(tpm).profile().map(str::to_owned)),
+        set_to(place, |tpm, profile: &Option<String>| {
+            Tpm(tpm).set_profile(profile.as_deref());
+        }),
+    );
+    form.show_if(&profile, move |edit| is_new(edit));
+    let disabled = form.choice(
+        &gettext("Algorithms that the host has turned off"),
+        help::tpm_disabled,
+        key(&["backend/profile@removeDisabled"]),
+        vec![None, Some("check".to_owned()), Some("fips-host".to_owned())],
+        |value| match value.as_deref() {
+            None => gettext("Keep them"),
+            Some("check") => gettext("Leave them out"),
+            Some("fips-host") => gettext("Leave out all that could be"),
+            Some(other) => other.to_owned(),
+        },
+        get(place, |tpm| Tpm(tpm).remove_disabled().map(str::to_owned)),
+        set_to(place, |tpm, value: &Option<String>| {
+            Tpm(tpm).set_remove_disabled(value.as_deref());
+        }),
+    );
+    form.show_if(
+        &disabled,
+        get(place, |tpm| {
+            let tpm = Tpm(tpm);
+            let profile = tpm.profile();
+            profile.is_some_and(|profile| profile.starts_with("custom"))
+        }),
+    );
+    form.number(
+        &gettext("Details in the log"),
+        &gettext("For finding problems. 0 turns them off, and 20 is a lot."),
+        key(&["backend@debug"]),
+        (0, 20, 1),
+        get(place, |tpm| Tpm(tpm).debug().unwrap_or(0).into()),
+        set(place, |tpm, level: u64| {
+            Tpm(tpm).set_debug((level > 0).then_some(level as u32));
+        }),
+    );
 }
 
 fn rng(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
@@ -655,6 +811,26 @@ fn rng(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
     );
     let has_limit = get(place, |rng| Rng(rng).rate_bytes().is_some());
     form.show_if(&period, has_limit);
+    let models = ["virtio", "virtio-transitional", "virtio-non-transitional"];
+    form.choice(
+        &gettext("Model"),
+        help::virtio_model,
+        key(&["@model"]),
+        models.map(|model| Some(model.to_owned())).to_vec(),
+        |model| {
+            model
+                .as_deref()
+                .map_or_else(String::new, devices::controller_model)
+        },
+        get(place, |rng| Rng(rng).model().map(str::to_owned)),
+        set_to(place, |rng, model: &Option<String>| {
+            let mut rng = Rng(rng);
+            if rng.model() != model.as_deref() {
+                rng.set_model(model.as_deref());
+                rng.element_mut().remove("address");
+            }
+        }),
+    );
 }
 
 fn channel(form: &Rc<Form>, place: &DeviceRef) {

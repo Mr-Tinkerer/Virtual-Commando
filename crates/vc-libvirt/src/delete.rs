@@ -17,7 +17,9 @@ use virt::storage_vol::StorageVol;
 use virt::sys;
 use virtual_commando_core::job::{JobContext, JobStep};
 use virtual_commando_core::{DeletePlan, ErrorKind, KeepReason, VcError, VmFile, VmFileKind, VmId};
-use virtual_commando_xml::{Disk, DiskSource, DomainDef, Element, PoolDef, TpmBackend, VolumeDef};
+use virtual_commando_xml::{
+    Disk, DiskSource, DomainDef, Element, PoolDef, TpmBackend, TpmStorage, VolumeDef,
+};
 
 use crate::apply::read_for_edit;
 use crate::domain::{definition, lookup};
@@ -58,13 +60,17 @@ pub fn plan(connect: &Connect, id: &VmId) -> Result<DeletePlan, VcError> {
             keep: None,
         });
     }
-    let has_tpm_state = definition
+    let emulated = definition
         .tpms()
-        .any(|tpm| matches!(tpm.backend(), TpmBackend::Emulator(_)));
-    if has_tpm_state {
+        .find(|tpm| matches!(tpm.backend(), TpmBackend::Emulator(_)));
+    if let Some(tpm) = emulated {
         files.push(VmFile {
             kind: VmFileKind::TpmState,
-            path: String::new(),
+            // Else it is in a folder of libvirt.
+            path: match tpm.storage() {
+                Some(TpmStorage::File(path) | TpmStorage::Folder(path)) => path,
+                None => String::new(),
+            },
             size: None,
             keep: None,
         });

@@ -1068,12 +1068,33 @@ pub enum TpmBackend {
     Other(String),
 }
 
+/// Where an emulated TPM keeps its data. Without one, libvirt has its own folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TpmStorage {
+    File(String),
+    /// libvirt deletes it together with the VM, and everything else in it too.
+    Folder(String),
+}
+
 element! {
     Tpm at "domain/devices/tpm"
         also "backend@type" "backend@version" "backend/device@path"
-             "backend/source@path" "backend/source@type" "backend/source@mode";
+             "backend/source@path" "backend/source@type" "backend/source@mode"
+             "backend/active_pcr_banks/sha1" "backend/active_pcr_banks/sha256"
+             "backend/active_pcr_banks/sha384" "backend/active_pcr_banks/sha512"
+             "backend/profile@source" "backend/profile@name";
     model / set_model: [TpmModel] "@model";
+    /// The next ones are only for the emulated TPM. This one is about keeping
+    /// the data when the VM is removed from libvirt.
+    persistent / set_persistent: yes_no "backend@persistent_state";
+    /// How much swtpm writes into its log.
+    debug / set_debug: [u32] "backend@debug";
+    /// Only for the profile `custom`.
+    remove_disabled / set_remove_disabled: str "backend/profile@removeDisabled";
 }
+
+/// The kinds of hashes that a TPM 2.0 can have.
+pub const PCR_BANKS: [&str; 4] = ["sha1", "sha256", "sha384", "sha512"];
 
 impl<E: Borrow<Element>> Tpm<E> {
     pub fn backend(&self) -> TpmBackend {
@@ -1087,6 +1108,31 @@ impl<E: Borrow<Element>> Tpm<E> {
             "external" => TpmBackend::External(text("backend/source@path")),
             other => TpmBackend::Other(other.into()),
         }
+    }
+
+    pub fn storage(&self) -> Option<TpmStorage> {
+        let element = self.element();
+        if element.get("backend@type") != Some("emulator") {
+            return None;
+        }
+        let path = element.get("backend/source@path")?.to_owned();
+        match element.get("backend/source@type")? {
+            "file" => Some(TpmStorage::File(path)),
+            "dir" => Some(TpmStorage::Folder(path)),
+            _ => None,
+        }
+    }
+
+    /// Whether every start turns on `bank`. Without any, a TPM keeps those that
+    /// it has.
+    pub fn has_pcr_bank(&self, bank: &str) -> bool {
+        let banks = self.element().find("backend/active_pcr_banks");
+        banks.is_some_and(|banks| banks.find(bank).is_some())
+    }
+
+    /// What the TPM can do. libvirt adds the name of the one that it chose.
+    pub fn profile(&self) -> Option<&str> {
+        self.element().get("backend/profile@source")
     }
 }
 
@@ -1136,6 +1182,50 @@ impl<E: BorrowMut<Element>> Tpm<E> {
             TpmBackend::Other(_) => return,
         };
         element.replace("backend", new, &[]);
+    }
+
+    /// Only for the emulated TPM.
+    pub fn set_storage(&mut self, storage: Option<&TpmStorage>) {
+        let Some(backend) = self.element_mut().find_mut("backend") else {
+            return;
+        };
+        backend.remove("source");
+        let (kind, path) = match storage {
+            None => return,
+            Some(TpmStorage::File(path)) => ("file", path),
+            Some(TpmStorage::Folder(path)) => ("dir", path),
+        };
+        backend.set("source@type", Some(kind));
+        backend.set("source@path", Some(path));
+    }
+
+    pub fn set_pcr_bank(&mut self, bank: &str, on: bool) {
+        if self.has_pcr_bank(bank) == on {
+            return;
+        }
+        let Some(backend) = self.element_mut().find_mut("backend") else {
+            return;
+        };
+        let banks = backend.find_or_add("active_pcr_banks");
+        if on {
+            banks.push(Element::new(bank));
+        } else {
+            banks.remove(bank);
+        }
+        if banks.elements().next().is_none() {
+            backend.remove("active_pcr_banks");
+        }
+    }
+
+    pub fn set_profile(&mut self, profile: Option<&str>) {
+        if self.profile() == profile {
+            return;
+        }
+        if let Some(backend) = self.element_mut().find_mut("backend") {
+            // The name belongs to the old one.
+            backend.remove("profile");
+            backend.set("profile@source", profile);
+        }
     }
 }
 
@@ -1542,6 +1632,37 @@ mod tests {
         assert_eq!(
             tpm.element().to_string(),
             xml.replace("1.2", "2.0").replace("<profile name='y'/>", "")
+        );
+    }
+
+    #[test]
+    fn an_emulated_tpm_has_storage_banks_and_a_profile() {
+        let xml = "<tpm model='tpm-crb'><backend type='emulator' version='2.0'>\
+                   <profile name='default-v1'/></backend></tpm>";
+        let mut tpm = Tpm(Element::parse(xml).unwrap());
+        assert_eq!((tpm.profile(), tpm.storage()), (None, None));
+        let folder = TpmStorage::Folder("/a/web-tpm".into());
+        tpm.set_storage(Some(&folder));
+        assert_eq!(tpm.storage(), Some(folder));
+        tpm.set_pcr_bank("sha256", true);
+        tpm.set_pcr_bank("sha384", true);
+        tpm.set_pcr_bank("sha256", false);
+        assert!(tpm.has_pcr_bank("sha384") && !tpm.has_pcr_bank("sha256"));
+        tpm.set_profile(Some("custom"));
+        tpm.set_remove_disabled(Some("check"));
+        let profile = tpm.element().find("backend/profile").unwrap();
+        assert_eq!(
+            profile.to_string(),
+            "<profile source='custom' removeDisabled='check'/>"
+        );
+
+        tpm.set_storage(None);
+        tpm.set_pcr_bank("sha384", false);
+        tpm.set_profile(None);
+        let backend = tpm.element().find("backend").unwrap();
+        assert_eq!(
+            backend.to_string(),
+            "<backend type='emulator' version='2.0'/>"
         );
     }
 

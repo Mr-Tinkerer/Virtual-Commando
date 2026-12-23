@@ -459,6 +459,48 @@ pub fn tpm_version(version: &Option<TpmVersion>) -> String {
     }
 }
 
+pub fn tpm_storage(kind: &str) -> String {
+    match kind {
+        "dir" => gettext(
+            "Use it only for this TPM. libvirt deletes the folder and everything in it together with the virtual machine.",
+        ),
+        "file" => gettext(
+            "The program “swtpm” has to be able to write it, so create the file first and give that user access",
+        ),
+        _ => gettext("Under /var/lib/libvirt/swtpm for the system's virtual machines"),
+    }
+}
+
+pub fn pcr_bank(bank: &str) -> String {
+    match bank {
+        "sha1" => gettext("Only for old software"),
+        "sha256" => gettext("What most systems need"),
+        "sha384" => gettext("For systems with stricter rules"),
+        _ => gettext("Few systems use it. If all four are off, the TPM keeps what it has."),
+    }
+}
+
+pub fn tpm_profile(profile: &Option<String>) -> String {
+    match profile.as_deref() {
+        None => gettext("The host decides. A profile only counts for a new TPM."),
+        Some("default-v1") => gettext("All that the TPM can do. Needs libtpms 0.10."),
+        Some("null") => gettext("Only what libtpms 0.9 can do, so the TPM also works there"),
+        Some("custom") => gettext("Like “Everything”, but can leave out algorithms"),
+        Some(_) => gettext("A profile from this computer or its distribution"),
+    }
+}
+
+pub fn tpm_disabled(value: &Option<String>) -> String {
+    match value.as_deref() {
+        None => gettext("The TPM may not start on hosts with strict rules (FIPS)"),
+        Some("check") => gettext("Without those that this host has turned off"),
+        Some("fips-host") => {
+            gettext("Without all that a host with strict rules (FIPS) can turn off")
+        }
+        Some(_) => String::new(),
+    }
+}
+
 pub fn tpm_model(model: &Option<TpmModel>) -> String {
     match model {
         Some(TpmModel::Crb) => gettext("The newer interface. Only for version 2.0."),

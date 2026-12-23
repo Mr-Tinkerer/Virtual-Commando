@@ -8,7 +8,7 @@ use gettextrs::{gettext, ngettext};
 use gtk::glib;
 use virtual_commando_xml::{
     Audio, Change, CharDevice, Controller, Disk, DomainDef, Element, Filesystem, Graphics,
-    HostDevice, Input, Interface, Item, MemoryBalloon, Rng, Sound, Tpm, Video, Watchdog,
+    HostDevice, Input, Interface, Item, MemoryBalloon, PCR_BANKS, Rng, Sound, Tpm, Video, Watchdog,
 };
 
 use super::super::devices;
@@ -785,16 +785,39 @@ fn device_rules(tag: &str) -> Vec<Rule> {
             ),
         ],
         "tpm" => vec![
+            rule(
+                gettext("Keep the data"),
+                &["backend@persistent_state"],
+                |tpm| on_off(tpm.get("backend@persistent_state")),
+            ),
+            rule(gettext("Profile"), &["backend/profile"], |tpm| {
+                text(tpm, "backend/profile@source")
+            }),
+            rule(gettext("PCR banks"), &["backend/active_pcr_banks"], |tpm| {
+                let banks = PCR_BANKS.iter().filter(|bank| Tpm(tpm).has_pcr_bank(bank));
+                let banks: Vec<_> = banks.map(|bank| bank.replace("sha", "SHA-")).collect();
+                banks.join(", ")
+            }),
+            rule(gettext("Details in the log"), &["backend@debug"], |tpm| {
+                text(tpm, "backend@debug")
+            }),
             rule(gettext("Type"), &["backend"], |tpm| {
                 devices::describe(Tpm(tpm).element())
                     .map_or_else(String::new, |description| description.summary)
             }),
             rule(gettext("Model"), &["@model"], |tpm| text(tpm, "@model")),
         ],
-        "rng" => vec![rule(gettext("Source"), &["backend"], |rng| {
-            devices::describe(Rng(rng).element())
-                .map_or_else(String::new, |description| description.summary)
-        })],
+        "rng" => vec![
+            rule(gettext("Source"), &["backend"], |rng| {
+                devices::describe(Rng(rng).element())
+                    .map_or_else(String::new, |description| description.summary)
+            }),
+            rule(gettext("Model"), &["@model"], |rng| {
+                Rng(rng)
+                    .model()
+                    .map_or_else(String::new, devices::controller_model)
+            }),
+        ],
         "filesystem" => vec![
             rule(gettext("Folder"), &["source"], |folder| {
                 text(folder, "source@dir")

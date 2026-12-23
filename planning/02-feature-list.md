@@ -218,7 +218,8 @@ The settings dialog looks like Workstation's: a device list on the left, a form 
 | The same over UDP, and other channel devices | P2 | VIRT |
 | QEMU guest agent channel (added by default) | P1 | VIRT |
 | SPICE vdagent channel | P1 | VIRT |
-| TPM: emulated (1.2 / 2.0), passthrough, external swtpm; CRB vs TIS | P1 | VIRT/WS |
+| TPM: emulated (1.2 / 2.0), passthrough, external swtpm; CRB vs TIS; storage, PCR banks, profile, log | P1 | VIRT/WS |
+| Encrypting the TPM state (needs the secrets of §14) | P3 | LV |
 | RNG: virtio-rng with /dev/urandom, EGD, builtin | P1 | VIRT |
 | Watchdog: i6300esb, itco, diag288; action | P1 | VIRT |
 | Filesystem sharing: virtiofs (with UI to pick host folder) and 9p | P1 | VIRT/WS |
