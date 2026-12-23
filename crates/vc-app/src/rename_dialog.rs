@@ -3,7 +3,9 @@
 
 //! Renames a VM (doc 03, section 3.4).
 
+use std::cell::Cell;
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
@@ -202,6 +204,13 @@ fn new_names(
     Some(names)
 }
 
+fn rename_label(count: usize) -> String {
+    match count {
+        1 => gettext("_Rename It"),
+        _ => gettext("_Rename Them"),
+    }
+}
+
 /// Which of them to rename. `None` if the user does not want to rename anything
 /// any more.
 async fn ask_about_others(view: &VcMainView, others: &[Other]) -> Option<Vec<bool>> {
@@ -209,6 +218,18 @@ async fn ask_about_others(view: &VcMainView, others: &[Other]) -> Option<Vec<boo
         .selection_mode(gtk::SelectionMode::None)
         .css_classes(["boxed-list"])
         .build();
+    // Only useful if there is more than one.
+    let all = gtk::CheckButton::builder()
+        .valign(gtk::Align::Center)
+        .build();
+    let all_row = adw::ActionRow::builder()
+        .title(gettext("_Select All"))
+        .use_underline(true)
+        .activatable_widget(&all)
+        .visible(others.len() > 1)
+        .build();
+    all_row.add_prefix(&all);
+    list.append(&all_row);
     let mut checks = Vec::new();
     for other in others {
         let check = gtk::CheckButton::builder()
@@ -231,7 +252,7 @@ async fn ask_about_others(view: &VcMainView, others: &[Other]) -> Option<Vec<boo
     let scrolled = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .propagate_natural_height(true)
-        .max_content_height(260)
+        .max_content_height(360)
         .child(&list)
         .build();
     let dont_ask = gtk::CheckButton::builder()
@@ -248,45 +269,73 @@ async fn ask_about_others(view: &VcMainView, others: &[Other]) -> Option<Vec<boo
             "These names don't match the display name of the virtual machine.",
         ))
         .extra_child(&content)
+        .prefer_wide_layout(true)
         .close_response("cancel")
-        .default_response("all")
+        .default_response("rename")
         .build();
     dialog.add_response("cancel", &gettext("_Cancel"));
-    dialog.add_response("chosen", &gettext("_Keep Them"));
-    dialog.add_response("all", &gettext("_Rename All"));
-    dialog.set_response_appearance("all", adw::ResponseAppearance::Suggested);
+    let keep = match others.len() {
+        1 => gettext("_Keep It"),
+        _ => gettext("_Keep Them"),
+    };
+    dialog.add_response("keep", &keep);
+    dialog.add_response("rename", &rename_label(others.len()));
+    dialog.set_response_appearance("rename", adw::ResponseAppearance::Suggested);
+    dialog.set_response_enabled("rename", false);
     let chosen = {
         let checks = checks.clone();
         move || -> Vec<bool> { checks.iter().map(CheckButtonExt::is_active).collect() }
     };
+    // It also changes when one of the others does.
+    let is_updating = Rc::new(Cell::new(false));
     for check in &checks {
-        let chosen = chosen.clone();
+        let (chosen, is_updating) = (chosen.clone(), Rc::clone(&is_updating));
         check.connect_toggled(glib::clone!(
             #[weak]
             dialog,
             #[weak]
             dont_ask,
+            #[weak]
+            all,
             move |_| {
                 let chosen = chosen();
-                let has_some = chosen.contains(&true);
-                let label = if has_some {
-                    gettext("Rename _Selected")
-                } else {
-                    gettext("_Keep Them")
+                let count = chosen.iter().filter(|&&is_chosen| is_chosen).count();
+                let is_mixed = count > 0 && count < chosen.len();
+                dialog.set_response_enabled("rename", count > 0);
+                let label = match count {
+                    0 => chosen.len(),
+                    count => count,
                 };
-                dialog.set_response_label("chosen", &label);
+                dialog.set_response_label("rename", &rename_label(label));
                 // There is no such answer for the next time.
-                let is_mixed = has_some && chosen.contains(&false);
                 dont_ask.set_sensitive(!is_mixed);
                 if is_mixed {
                     dont_ask.set_active(false);
                 }
+                if !is_updating.replace(true) {
+                    all.set_inconsistent(is_mixed);
+                    all.set_active(count == chosen.len());
+                    is_updating.set(false);
+                }
             }
         ));
     }
+    all.connect_toggled({
+        let checks = checks.clone();
+        move |all| {
+            if is_updating.replace(true) {
+                return;
+            }
+            all.set_inconsistent(false);
+            for check in &checks {
+                check.set_active(all.is_active());
+            }
+            is_updating.set(false);
+        }
+    });
     let chosen = match dialog.choose_future(Some(view)).await.as_str() {
-        "all" => vec![true; others.len()],
-        "chosen" => chosen(),
+        "rename" => chosen(),
+        "keep" => vec![false; others.len()],
         _ => return None,
     };
     let answer = if chosen.contains(&true) {

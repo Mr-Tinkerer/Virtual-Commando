@@ -506,7 +506,18 @@ fn other_names_only_change_after_a_question() {
     assert_eq!(vm.display_name(), "mail 1");
     rename("mail 2");
     wait_until(|| app.dialog().is_some());
-    answer(&app, "all");
+    let dialog = || {
+        let dialog = app.dialog().and_downcast::<adw::AlertDialog>().unwrap();
+        let checks = check_buttons(dialog.upcast_ref());
+        (dialog, checks)
+    };
+    // "Select All" is hidden for a single one.
+    let (question, checks) = dialog();
+    assert!(!checks[0].is_mapped() && !question.is_response_enabled("rename"));
+    checks[1].set_active(true);
+    assert!(question.is_response_enabled("rename"));
+    assert_eq!(question.response_label("rename"), "_Rename It");
+    answer(&app, "rename");
     wait_until(|| is_done("mail 2"));
     assert_eq!(last(), new("mail_2", &[web]));
 
@@ -519,7 +530,7 @@ fn other_names_only_change_after_a_question() {
         answer(&app, response);
     };
     rename("Next");
-    choose("chosen");
+    choose("keep");
     wait_until(|| is_done("Next"));
     assert_eq!(last(), None);
     assert_eq!(vm.with(|vm| vm.name.clone()), "mail_2");
@@ -527,18 +538,21 @@ fn other_names_only_change_after_a_question() {
     // Only the file, and not the internal name.
     rename("Again");
     wait_until(|| app.dialog().is_some());
-    let dialog = app
-        .dialog()
-        .unwrap()
-        .downcast::<adw::AlertDialog>()
-        .unwrap();
-    assert_eq!(dialog.response_label("chosen"), "_Keep Them");
-    let checks = check_buttons(dialog.upcast_ref());
-    assert_eq!(checks.len(), 3);
-    checks[1].set_active(true);
-    assert_eq!(dialog.response_label("chosen"), "Rename _Selected");
-    assert!(!checks[2].is_sensitive());
-    answer(&app, "chosen");
+    let (question, checks) = dialog();
+    let [all, internal, file, dont_ask] = &checks[..] else {
+        panic!("{} check buttons", checks.len());
+    };
+    all.set_active(true);
+    assert!(internal.is_active() && file.is_active() && dont_ask.is_sensitive());
+    assert_eq!(question.response_label("rename"), "_Rename Them");
+    internal.set_active(false);
+    assert!(all.is_inconsistent() && !all.is_active() && file.is_active());
+    assert!(!dont_ask.is_sensitive());
+    assert_eq!(question.response_label("rename"), "_Rename It");
+    file.set_active(false);
+    assert!(!all.is_inconsistent() && !question.is_response_enabled("rename"));
+    file.set_active(true);
+    answer(&app, "rename");
     wait_until(|| is_done("Again"));
     let only_file = NewName {
         name: "mail_2".into(),
