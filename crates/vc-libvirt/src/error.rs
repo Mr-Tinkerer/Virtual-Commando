@@ -58,7 +58,7 @@ pub fn from_virt(error: &Error) -> VcError {
         Some(E::AuthCancelled | E::OperationAborted) => VcError::cancelled(),
         _ => VcError::new(
             ErrorKind::Failed,
-            gettext("libvirt could not do this. “Copy Details” copies its reason."),
+            gettext("libvirt could not do this. Its reason is under “Details”."),
         ),
     };
     vc_error.with_detail(detail(error))

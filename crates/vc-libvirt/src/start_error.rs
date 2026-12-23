@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Virtual Commando contributors
 
 //! Finds out in plain words why a VM did not start. What libvirt and QEMU say
-//! about it is only for Copy Details (doc 03, section 5).
+//! about it is only for the closed Details section (doc 03, section 5).
 
 use std::io::ErrorKind as IoErrorKind;
 use std::net::{IpAddr, Ipv4Addr, TcpListener};

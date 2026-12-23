@@ -437,7 +437,7 @@ fn store(
                 ) => VcError::new(
                     ErrorKind::Failed,
                     gettext(
-                        "libvirt does not accept these settings. “Copy Details” copies its reason.",
+                        "libvirt does not accept these settings. Its reason is under “Details”.",
                     ),
                 )
                 .with_detail(detail(&error)),

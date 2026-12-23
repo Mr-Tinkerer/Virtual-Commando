@@ -266,10 +266,13 @@ fn errors_only_show_plain_words() {
         wait_until(|| !texts(&dialog).is_empty());
         settle();
         let found = texts(&dialog);
-        assert!(
-            found.iter().all(|text| !text.contains("monitor")),
-            "{found:?}"
-        );
+        let is_raw = |text: &String| text.contains("monitor");
+        assert!(!found.iter().any(is_raw), "{found:?}");
+        if error.detail().is_some() {
+            let details = dialog.extra_child().and_downcast::<gtk::Expander>();
+            details.unwrap().set_expanded(true);
+            wait_until(|| texts(&dialog).iter().any(is_raw));
+        }
         let responses = ["copy", "fix"].map(|response| dialog.has_response(response));
         dialog.force_close();
         wait_until(|| app.dialog().is_none());

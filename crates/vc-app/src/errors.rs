@@ -26,6 +26,33 @@ pub fn show_for_vm(parent: &impl IsA<gtk::Widget>, vm: &VcVm, heading: &str, err
     show_dialog(parent.as_ref(), heading, error, Some(vm));
 }
 
+/// The provider's own text. It is closed at first, because the summary has to
+/// be enough for most people.
+fn details(message: &str) -> gtk::Expander {
+    let text = gtk::Label::builder()
+        .label(message)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .xalign(0.0)
+        .selectable(true)
+        // Selecting it at once would look like a mistake.
+        .can_focus(false)
+        .css_classes(["card", "notes", "monospace", "caption"])
+        .build();
+    let scrolled = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(240)
+        .margin_top(6)
+        .child(&text)
+        .build();
+    gtk::Expander::builder()
+        .label(gettext("_Details"))
+        .use_underline(true)
+        .child(&scrolled)
+        .build()
+}
+
 fn show_dialog(parent: &gtk::Widget, heading: &str, error: &VcError, vm: Option<&VcVm>) {
     if error.kind() == ErrorKind::Cancelled {
         return;
@@ -39,8 +66,8 @@ fn show_dialog(parent: &gtk::Widget, heading: &str, error: &VcError, vm: Option<
         .heading(heading)
         .body(body)
         .build();
-    // The provider's own text is only for people who look for help with it.
-    if error.detail().is_some() {
+    if let Some(detail) = error.detail() {
+        dialog.set_extra_child(Some(&details(&detail.message)));
         dialog.add_response("copy", &gettext("_Copy Details"));
         let details = error.full_text();
         let clipboard = parent.clipboard();

@@ -31,8 +31,8 @@ pub enum ErrorKind {
     Failed,
 }
 
-/// The provider's own description of an error. The user only gets it with Copy
-/// Details, so the summary has to make sense without it.
+/// The provider's own description of an error. The dialog
+/// hides it at first, so the summary has to make sense without it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ErrorDetail {
     pub message: String,
