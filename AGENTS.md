@@ -68,6 +68,8 @@ When you fix a bug, add a test that fails without the fix if it can be tested. G
 
 ### Bug squash marathons
 
+These are for agents, so CONTRIBUTING.md doesn't mention them.
+
 A marathon is a session that only fixes bugs, with no new features. The owner decides when to hold one. Suggest one when a milestone is finishing or the open bugs are piling up. Work from the highest severity down, and close any issue that no longer happens with a comment saying how you checked.
 
 ## Keeping the README current

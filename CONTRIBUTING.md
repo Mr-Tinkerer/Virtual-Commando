@@ -35,10 +35,8 @@ Each bug gets a severity, which decides when it's fixed. If you can't set labels
 |---|---|---|
 | `severity: critical` | Can lose or damage a VM, disk or snapshot, is a security hole, or stops the app from building or starting | Immediately |
 | `severity: high` | A crash, a frozen UI, or a main feature that doesn't work, with no reasonable workaround. Also anything that blocks the current milestone. | Next, once the change in progress is committed |
-| `severity: medium` | A feature misbehaves, but there's a workaround | In a bug squash marathon |
-| `severity: low` | Cosmetic, or a rare edge case | In a bug squash marathon |
-
-A bug squash marathon is a stretch of work that only fixes bugs. The owner decides when to hold one.
+| `severity: medium` | A feature misbehaves, but there's a workaround | Later |
+| `severity: low` | Cosmetic, or a rare edge case | Later |
 
 Give each fix its own commit, with a test that fails without it where that's practical.
 
