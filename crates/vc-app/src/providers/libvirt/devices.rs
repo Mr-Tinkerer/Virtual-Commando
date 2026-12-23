@@ -5,11 +5,11 @@
 
 use gettextrs::gettext;
 use virtual_commando_xml::{
-    AudioKind, BalloonModel, Channel, Controller, ControllerType, CpuModel, Disk, DiskBus,
-    DiskDevice, DiskSource, DomainDef, Element, Filesystem, FilesystemDriver, Firmware, Graphics,
-    GraphicsType, HostDevice, Interface, MemoryBalloon, NicSource, Rng, RngBackend, SoundModel,
-    Tpm, TpmBackend, UsbDevice, UserBackend, Video, VideoModel, Watchdog, WatchdogAction,
-    WatchdogModel,
+    AudioKind, BalloonModel, Channel, CharDevice, CharKind, Controller, ControllerType, CpuModel,
+    Disk, DiskBus, DiskDevice, DiskSource, DomainDef, Element, Filesystem, FilesystemDriver,
+    Firmware, Graphics, GraphicsType, HostDevice, Input, InputBus, InputKind, Interface,
+    MemoryBalloon, NicSource, Rng, RngBackend, SerialModel, SoundModel, Tpm, TpmBackend, UsbDevice,
+    UserBackend, Video, VideoModel, Watchdog, WatchdogAction, WatchdogModel,
 };
 
 use crate::format;
@@ -92,13 +92,20 @@ pub fn describe(device: &Element) -> Option<Description> {
             vec![attribute("@type").map(|kind| audio_name(&kind.as_str().into()))],
         ),
         "input" => {
-            let (icon, title) = match device.attribute("type") {
-                Some("keyboard") => ("input-keyboard-symbolic", gettext("Keyboard")),
-                Some("tablet") => ("input-tablet-symbolic", gettext("Tablet")),
-                Some("mouse") => ("input-mouse-symbolic", gettext("Mouse")),
-                _ => ("input-mouse-symbolic", gettext("Input")),
+            let input = Input(device);
+            let kind = input.kind()?;
+            let icon = match kind {
+                InputKind::Keyboard => "input-keyboard-symbolic",
+                InputKind::Tablet => "input-tablet-symbolic",
+                _ => "input-mouse-symbolic",
             };
-            description(icon, title, vec![attribute("@bus").map(upper)])
+            let title = match kind {
+                InputKind::Evdev | InputKind::Passthrough => gettext("Input"),
+                ref kind => input_name(kind),
+            };
+            let detail = input.device().map(str::to_owned);
+            let bus = input.bus().map(|bus| input_bus(&bus));
+            description(icon, title, vec![detail.or(bus)])
         }
         "serial" | "parallel" | "console" => {
             let title = match device.name() {
@@ -106,17 +113,25 @@ pub fn describe(device: &Element) -> Option<Description> {
                 "parallel" => gettext("Parallel Port"),
                 _ => gettext("Text Console"),
             };
+            let port = CharDevice(device);
+            let model = port.serial_model().filter(|_| device.name() == "serial");
             description(
                 "utilities-terminal-symbolic",
                 title,
-                vec![attribute("target@port"), attribute("@type")],
+                vec![
+                    port.kind().map(|kind| char_name(&kind)),
+                    model.map(|model| serial_name(&model)),
+                ],
             )
         }
-        "redirdev" => description(
-            "media-removable-symbolic",
-            gettext("USB Redirection"),
-            vec![attribute("@type")],
-        ),
+        "redirdev" => {
+            let kind = CharDevice(device).kind();
+            description(
+                "media-removable-symbolic",
+                gettext("USB Redirection"),
+                vec![kind.map(|kind| char_name(&kind))],
+            )
+        }
         "memballoon" => {
             let model = MemoryBalloon(device).model();
             description(
@@ -197,7 +212,7 @@ fn controller(controller: &Controller<&Element>) -> Option<Description> {
     let model = if controller.is_usb() {
         Some(usb_model_name(controller.model()))
     } else {
-        controller.model().map(str::to_owned)
+        controller.model().map(controller_model)
     };
     let name = match &kind {
         ControllerType::Pci => return None,
@@ -419,6 +434,69 @@ pub fn balloon_name(model: &BalloonModel) -> String {
         BalloonModel::NonTransitional => gettext("VirtIO (non-transitional)"),
         BalloonModel::None => gettext("None"),
         BalloonModel::Other(other) => other.clone(),
+    }
+}
+
+pub fn controller_model(model: &str) -> String {
+    match model {
+        "virtio-scsi" | "virtio" => "VirtIO".into(),
+        "virtio-transitional" => gettext("VirtIO (transitional)"),
+        "virtio-non-transitional" => gettext("VirtIO (non-transitional)"),
+        "lsilogic" => "LSI Logic".into(),
+        "lsisas1068" => "LSI SAS 1068".into(),
+        "lsisas1078" => "LSI SAS 1078".into(),
+        "vmpvscsi" => "VMware PVSCSI".into(),
+        "am53c974" => "AMD AM53C974".into(),
+        "dc390" => "Tekram DC-390".into(),
+        other => other.into(),
+    }
+}
+
+pub fn input_name(kind: &InputKind) -> String {
+    match kind {
+        InputKind::Tablet => gettext("Tablet"),
+        InputKind::Mouse => gettext("Mouse"),
+        InputKind::Keyboard => gettext("Keyboard"),
+        InputKind::Evdev => gettext("Device of the host"),
+        InputKind::Passthrough => gettext("Device of the host (VirtIO)"),
+        InputKind::Other(other) => other.clone(),
+    }
+}
+
+pub fn input_bus(bus: &InputBus) -> String {
+    match bus {
+        InputBus::Usb => "USB".into(),
+        InputBus::Virtio => "VirtIO".into(),
+        InputBus::Ps2 => "PS/2".into(),
+        InputBus::Xen => "Xen".into(),
+        InputBus::Other(other) => other.clone(),
+    }
+}
+
+/// What is at the other end of a serial port.
+pub fn char_name(kind: &CharKind) -> String {
+    match kind {
+        CharKind::Pty => gettext("A terminal"),
+        CharKind::File => gettext("A file"),
+        CharKind::Unix => gettext("A socket"),
+        CharKind::Tcp => gettext("The network (TCP)"),
+        CharKind::Udp => gettext("The network (UDP)"),
+        CharKind::Dev => gettext("A port of the host"),
+        CharKind::Pipe => gettext("A pipe"),
+        CharKind::Stdio => gettext("The log"),
+        CharKind::Null => gettext("Nothing"),
+        CharKind::Spice | CharKind::SpicePort => "SPICE".into(),
+        CharKind::Other(other) => other.clone(),
+    }
+}
+
+pub fn serial_name(model: &SerialModel) -> String {
+    match model {
+        SerialModel::Isa => "ISA".into(),
+        SerialModel::Pci => "PCI".into(),
+        SerialModel::Usb => "USB".into(),
+        SerialModel::Debug => gettext("Firmware messages"),
+        SerialModel::Other(other) => other.clone(),
     }
 }
 

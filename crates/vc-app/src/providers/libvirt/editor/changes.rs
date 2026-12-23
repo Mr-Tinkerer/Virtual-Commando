@@ -7,8 +7,8 @@ use adw::prelude::*;
 use gettextrs::{gettext, ngettext};
 use gtk::glib;
 use virtual_commando_xml::{
-    Audio, Change, Controller, Disk, DomainDef, Element, Filesystem, Graphics, HostDevice,
-    Interface, Item, MemoryBalloon, Rng, Sound, Tpm, Video, Watchdog,
+    Audio, Change, CharDevice, Controller, Disk, DomainDef, Element, Filesystem, Graphics,
+    HostDevice, Input, Interface, Item, MemoryBalloon, Rng, Sound, Tpm, Video, Watchdog,
 };
 
 use super::super::devices;
@@ -568,23 +568,29 @@ fn device_rules(tag: &str) -> Vec<Rule> {
                 on_off(Interface(nic).link_up().then_some("on"))
             }),
         ],
-        "controller" => vec![rule(
-            gettext("Model"),
-            &["@model", "@ports"],
-            |controller| {
+        "controller" => vec![
+            rule(gettext("Model"), &["@model", "@ports"], |controller| {
                 let controller = Controller(controller);
                 let model = if controller.is_usb() {
                     devices::usb_model_name(controller.model())
                 } else {
-                    controller.model().unwrap_or_default().to_owned()
+                    controller
+                        .model()
+                        .map_or_else(String::new, devices::controller_model)
                 };
                 let ports = controller.ports().map(|ports| {
                     let text = ngettext("{n} port", "{n} ports", ports);
                     text.replace("{n}", &ports.to_string())
                 });
                 devices::join(vec![Some(model), ports])
-            },
-        )],
+            }),
+            rule(gettext("Queues"), &["driver@queues"], |controller| {
+                text(controller, "driver@queues")
+            }),
+            rule(gettext("Serial number"), &["serial"], |controller| {
+                text(controller, "serial")
+            }),
+        ],
         "graphics" => vec![
             rule(gettext("Console type"), &["@type"], |graphics| {
                 let kind = Graphics(graphics).kind();
@@ -699,6 +705,53 @@ fn device_rules(tag: &str) -> Vec<Rule> {
             rule(gettext("File"), &["@path"], |audio| text(audio, "@path")),
             rule(gettext("Playing"), &["output"], |_| String::new()),
             rule(gettext("Recording"), &["input"], |_| String::new()),
+        ],
+        "input" => vec![
+            rule(gettext("Type"), &["@type"], |input| {
+                let kind = Input(input).kind();
+                kind.map_or_else(String::new, |kind| devices::input_name(&kind))
+            }),
+            rule(gettext("Connection"), &["@bus"], |input| {
+                let bus = Input(input).bus();
+                bus.map_or_else(String::new, |bus| devices::input_bus(&bus))
+            }),
+            rule(
+                gettext("Device of the host"),
+                &["source@dev", "source@evdev"],
+                |input| Input(input).device().unwrap_or_default().to_owned(),
+            ),
+            rule(gettext("Keys to switch"), &["source@grabToggle"], |input| {
+                text(input, "source@grabToggle")
+            }),
+            rule(gettext("Switch all together"), &["source@grab"], |input| {
+                on_off(Input(input).grab().map(|_| "on"))
+            }),
+            rule(gettext("Repeat keys"), &["source@repeat"], |input| {
+                on_off(input.get("source@repeat"))
+            }),
+        ],
+        "serial" | "parallel" | "console" | "redirdev" => vec![
+            rule(
+                gettext("Connected to"),
+                &["@type", "source", "protocol"],
+                |device| {
+                    let port = CharDevice(device);
+                    let to = port.host().zip(port.service());
+                    let to = to.map(|(host, service)| format!("{host}:{service}"));
+                    devices::join(vec![
+                        port.kind().map(|kind| devices::char_name(&kind)),
+                        port.path().map(str::to_owned),
+                        to,
+                    ])
+                },
+            ),
+            rule(gettext("Model"), &["target@type"], |device| {
+                let model = CharDevice(device).serial_model();
+                model.map_or_else(String::new, |model| devices::serial_name(&model))
+            }),
+            rule(gettext("Log file"), &["log"], |device| {
+                text(device, "log@file")
+            }),
         ],
         "watchdog" => vec![
             rule(gettext("Model"), &["@model"], |watchdog| {

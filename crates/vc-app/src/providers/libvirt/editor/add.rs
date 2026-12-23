@@ -8,10 +8,11 @@ use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
 use virtual_commando_xml::{
-    Audio, AudioKind, Channel, DeviceRef, DiscardMode, DiskDevice, DiskSource, DomainDef, Element,
-    Filesystem, FilesystemDriver, Graphics, HostDevice, Rng, RngBackend, Sound, SoundModel, Tpm,
-    TpmBackend, TpmModel, TpmVersion, UsbDevice, Video, VideoModel, Watchdog, WatchdogAction,
-    WatchdogModel, random_serial,
+    Audio, AudioKind, Channel, CharDevice, CharKind, DeviceRef, DiscardMode, DiskDevice,
+    DiskSource, DomainDef, Element, Filesystem, FilesystemDriver, Graphics, HostDevice, Input,
+    InputBus, InputKind, Rng, RngBackend, SerialModel, Sound, SoundModel, Tpm, TpmBackend,
+    TpmModel, TpmVersion, UsbDevice, Video, VideoModel, Watchdog, WatchdogAction, WatchdogModel,
+    random_serial,
 };
 
 use super::{VcHardwareEditor, network, storage};
@@ -30,6 +31,10 @@ pub enum Kind {
     SharedFolder,
     Tpm,
     RandomNumbers,
+    InputDevice,
+    SerialPort,
+    TextConsole,
+    UsbRedirection,
     Watchdog,
     GuestAgent,
     SpiceAgent,
@@ -67,6 +72,20 @@ fn groups(editor: &VcHardwareEditor, domain: &DomainDef) -> Vec<(String, Vec<Ent
     );
     if options.usb_devices.is_empty() {
         usb.problem = Some(gettext("No USB devices are plugged into the host"));
+    }
+    let mut redirection = entry(
+        Kind::UsbRedirection,
+        "media-removable-symbolic",
+        gettext("USB Redirection"),
+        gettext("Brings a USB device from another computer to the guest"),
+    );
+    if !domain.graphics_types().contains(&"spice") {
+        redirection.problem = Some(gettext("It needs a SPICE display"));
+    }
+    if !domain.has_usb() {
+        for entry in [&mut usb, &mut redirection] {
+            entry.problem = Some(gettext("It needs a USB controller"));
+        }
     }
     let mut tpm = entry(
         Kind::Tpm,
@@ -162,7 +181,26 @@ fn groups(editor: &VcHardwareEditor, domain: &DomainDef) -> Vec<(String, Vec<Ent
         (
             gettext("Other"),
             vec![
+                entry(
+                    Kind::InputDevice,
+                    "input-tablet-symbolic",
+                    gettext("Input Device"),
+                    gettext("A tablet, a mouse, a keyboard, or one of the host"),
+                ),
                 usb,
+                redirection,
+                entry(
+                    Kind::SerialPort,
+                    "utilities-terminal-symbolic",
+                    gettext("Serial Port"),
+                    gettext("For text in both directions, already while the guest starts"),
+                ),
+                entry(
+                    Kind::TextConsole,
+                    "utilities-terminal-symbolic",
+                    gettext("Text Console"),
+                    gettext("Like a serial port, but faster. Needs a VirtIO driver."),
+                ),
                 once(tpm, has("tpm")),
                 entry(
                     Kind::RandomNumbers,
@@ -367,6 +405,32 @@ fn new_device(editor: &VcHardwareEditor, kind: Kind) -> Element {
             Tpm::new(model, &TpmBackend::Emulator(Some(TpmVersion::V2))).0
         }
         Kind::RandomNumbers => Rng::new(&RngBackend::Random("/dev/urandom".into())).0,
+        Kind::InputDevice => {
+            let has_usb = editor.read(|edit| edit.definition.has_usb()) != Some(false);
+            let bus = if has_usb {
+                InputBus::Usb
+            } else {
+                InputBus::Virtio
+            };
+            Input::new(&InputKind::Tablet, &bus).0
+        }
+        Kind::SerialPort => {
+            let mut port = CharDevice::new("serial", &CharKind::Pty);
+            // A PC has room for four normal ones.
+            let count = editor.read(|edit| edit.definition.serials().count());
+            if count.is_some_and(|count| count >= 4) {
+                port.set_serial_model(&SerialModel::Pci);
+            }
+            port.0
+        }
+        Kind::TextConsole => {
+            let console = CharDevice::new("console", &CharKind::Pty).0;
+            console.with("target@type", "virtio")
+        }
+        Kind::UsbRedirection => {
+            let device = Element::new("redirdev").with("@bus", "usb");
+            device.with("@type", CharKind::Spice.as_str())
+        }
         Kind::Watchdog => {
             let mut watchdog = Watchdog::new(&WatchdogModel::I6300Esb);
             // All have to do the same.

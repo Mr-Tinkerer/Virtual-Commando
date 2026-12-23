@@ -7,9 +7,7 @@ use std::rc::Rc;
 
 use gettextrs::gettext;
 use virtual_commando_libvirt::DomainEdit;
-use virtual_commando_xml::{
-    Audio, AudioKind, Controller, DeviceRef, Sound, SoundCodec, SoundModel,
-};
+use virtual_commando_xml::{Audio, AudioKind, DeviceRef, Sound, SoundCodec, SoundModel};
 
 use super::super::devices;
 use super::form::{self, Form, Key, get, non_empty, set, set_to};
@@ -35,11 +33,8 @@ pub fn card(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
             }
         }),
     );
-    let has_no_usb = editor.read(|edit| {
-        let mut all = edit.definition.controllers();
-        all.any(|controller| is_no_usb(&controller))
-    });
-    if let Some(usb) = usb.filter(|_| has_no_usb == Some(true)) {
+    let has_usb = editor.read(|edit| edit.definition.has_usb());
+    if let Some(usb) = usb.filter(|_| has_usb == Some(false)) {
         let reason = gettext("needs a USB controller");
         form::grey_out(&row, [(usb as u32, reason)].into());
     }
@@ -119,11 +114,6 @@ pub fn card(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
             }),
         );
     }
-}
-
-/// `<controller type='usb' model='none'/>`
-fn is_no_usb(controller: &Controller<&virtual_commando_xml::Element>) -> bool {
-    controller.is_usb() && controller.model() == Some("none")
 }
 
 /// The settings that playing and recording both have.
@@ -259,17 +249,12 @@ pub fn output(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
         });
     form::grey_out(&row, reasons.collect());
 
-    let empty_or_path = |edit: &DomainEdit, text: &str| {
-        (!text.is_empty())
-            .then(|| form::absolute_path(edit, text))
-            .flatten()
-    };
     let folder = text(
         form,
         place,
         &gettext("Folder of PipeWire's socket (empty for the default)"),
         &["@runtimeDir"],
-        empty_or_path,
+        form::empty_or_path,
     );
     form.show_if(&folder, is(&[AudioKind::PipeWire]));
     let server = text(

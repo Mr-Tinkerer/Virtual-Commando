@@ -775,6 +775,15 @@ pub fn absolute_path(_: &DomainEdit, text: &str) -> Option<String> {
     (!text.starts_with('/')).then(|| gettext("The path has to start with “/”"))
 }
 
+pub fn empty_or_path(edit: &DomainEdit, text: &str) -> Option<String> {
+    absolute_path(edit, text).filter(|_| !text.is_empty())
+}
+
+pub fn port(_: &DomainEdit, text: &str) -> Option<String> {
+    let is_port = text.parse::<u16>().is_ok_and(|port| port > 0);
+    (!is_port).then(|| gettext("A port is a number from 1 to 65535"))
+}
+
 /// Reads something of the device at `place`. The device can be gone for a
 /// moment, until the page changes.
 pub fn get<T: Default, R: Fn(&Element) -> T + Clone + 'static>(

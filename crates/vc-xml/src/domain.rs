@@ -4,6 +4,7 @@
 use std::fmt;
 
 use crate::app_data::AppData;
+use crate::character::{CharDevice, console_of};
 use crate::device::{
     Audio, Channel, Controller, ControllerType, DEVICE_ORDER, Disk, DiskBus, DiskDevice,
     Filesystem, Graphics, GraphicsType, HostDevice, Interface, MemoryBalloon, Rng, Tpm,
@@ -174,6 +175,8 @@ impl DomainDef {
         videos / videos_mut: Video "video";
         audios / audios_mut: Audio "audio";
         watchdogs / watchdogs_mut: Watchdog "watchdog";
+        serials / serials_mut: CharDevice "serial";
+        consoles / consoles_mut: CharDevice "console";
         balloons / balloons_mut: MemoryBalloon "memballoon";
         graphics / graphics_mut: Graphics "graphics";
         host_devices / host_devices_mut: HostDevice "hostdev";
@@ -445,6 +448,56 @@ impl DomainDef {
         for (position, mut video) in self.videos_mut().enumerate() {
             video.set_primary((position == index).then_some(true));
         }
+    }
+
+    // Serial ports and controllers
+
+    /// The first console is another name for the first serial port. Without
+    /// this, libvirt would undo a change of only one of them.
+    pub fn fit_serial_console(&mut self) {
+        let console = self.consoles().position(|it| it.is_serial_console());
+        let Some(place) = console.map(|index| DeviceRef::new("console", index)) else {
+            return;
+        };
+        let serial = self.device(&DeviceRef::new("serial", 0));
+        let new = serial
+            .zip(self.device(&place))
+            .map(|(serial, console)| console_of(serial, console));
+        match new {
+            Some(new) => self.replace_device(&place, new),
+            None => {
+                self.remove_device(&place);
+            }
+        }
+    }
+
+    /// The names of the disks on a controller, such as `sda`.
+    pub fn disks_on(&self, controller: &Controller<&Element>) -> Vec<String> {
+        let Some(kind) = controller.kind() else {
+            return Vec::new();
+        };
+        let index = controller.index().unwrap_or(0);
+        let is_here = |disk: &Disk<&Element>| {
+            let on = disk.element().get("address@controller");
+            disk.bus().is_some_and(|bus| bus.as_str() == kind.as_str())
+                && on.unwrap_or("0").parse() == Ok(index)
+        };
+        let disks = self.disks().filter(is_here);
+        disks
+            .filter_map(|disk| disk.target().map(str::to_owned))
+            .collect()
+    }
+
+    /// Whether USB is not turned off. libvirt adds a controller if none is there.
+    pub fn has_usb(&self) -> bool {
+        let is_off = |it: Controller<&Element>| it.is_usb() && it.model() == Some("none");
+        !self.controllers().any(is_off)
+    }
+
+    /// Whether the VM is a PC, where libvirt adds a mouse and a keyboard.
+    pub fn is_x86(&self) -> bool {
+        let arch = self.element().get("os/type@arch");
+        matches!(arch, None | Some("x86_64" | "i686"))
     }
 
     // Watchdogs
@@ -1556,6 +1609,44 @@ mod tests {
         domain.set_main_video(1);
         assert_eq!(domain.main_video(), 1);
         assert_eq!(domain.xml().matches("primary=").count(), 1);
+    }
+
+    #[test]
+    fn the_console_follows_the_first_serial_port() {
+        let mut domain = domain(
+            "<devices><serial type='pty'><target type='isa-serial' port='0'/></serial>\
+             <console type='pty' tty='/dev/pts/1'><source path='/dev/pts/1'/><target type='serial' port='0'/></console>\
+             <console type='pty'><target type='virtio' port='1'/></console></devices>",
+        );
+        let serial = DeviceRef::new("serial", 0);
+        let mut port = CharDevice(domain.device_mut(&serial).unwrap());
+        port.set_kind(&crate::CharKind::File);
+        port.set_path(Some("/a.log"));
+        domain.fit_serial_console();
+        let console = domain.consoles().next().unwrap();
+        assert_eq!(console.path(), Some("/a.log"));
+        assert!(console.is_serial_console() && console.element().attribute("tty").is_none());
+
+        domain.remove_device(&serial);
+        domain.fit_serial_console();
+        assert_eq!(domain.consoles().count(), 1);
+        assert!(!domain.consoles().next().unwrap().is_serial_console());
+    }
+
+    #[test]
+    fn controllers_know_their_disks() {
+        let domain = domain(
+            "<devices><disk><target dev='sda' bus='sata'/><address type='drive' controller='0'/></disk>\
+             <disk><target dev='sdb' bus='sata'/><address type='drive' controller='1'/></disk>\
+             <disk><target dev='sdc' bus='scsi'/></disk>\
+             <controller type='sata' index='0'/><controller type='sata' index='1'/>\
+             <controller type='scsi' index='0'/></devices>",
+        );
+        let on: Vec<_> = domain
+            .controllers()
+            .map(|it| domain.disks_on(&it))
+            .collect();
+        assert_eq!(on, [["sda"], ["sdb"], ["sdc"]]);
     }
 
     #[test]

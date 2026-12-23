@@ -201,9 +201,11 @@ fn is_runtime_value(live: &Element, value: &ValueChange) -> bool {
             ],
             _ => &["target@dev", "mtu"],
         },
-        "serial" | "parallel" | "console" | "channel" => {
-            &["@tty", "source@path", "source@mode", "target@state"]
+        // Everywhere else, the user has chosen the path.
+        "serial" | "parallel" | "console" if live.attribute("type") == Some("pty") => {
+            &["@tty", "source@path"]
         }
+        "channel" => &["source@path", "source@mode", "target@state"],
         "graphics" => &["@listen", "listen@address", "listen@socket"],
         "tpm" => &["backend/profile"],
         "hostdev" if live.attribute("type") == Some("usb") => &["source/address"],

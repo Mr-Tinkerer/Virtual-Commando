@@ -7,6 +7,7 @@
 //! it, so XML that the app does not understand survives every edit.
 
 mod app_data;
+mod character;
 mod device;
 mod diff;
 mod domain;
@@ -19,6 +20,7 @@ mod tree;
 mod value;
 
 pub use app_data::AppData;
+pub use character::{CharDevice, CharKind, SerialModel};
 pub use device::*;
 pub use diff::{
     Change, Conflict, Item, ValueChange, diff, match_devices, merge, pending_changes, undo,
@@ -45,6 +47,8 @@ pub const COVERAGE: &[Coverage] = &[
     Video::COVERAGE,
     Sound::COVERAGE,
     Audio::COVERAGE,
+    CharDevice::COVERAGE,
+    Input::COVERAGE,
     Watchdog::COVERAGE,
     MemoryBalloon::COVERAGE,
     Graphics::COVERAGE,

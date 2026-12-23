@@ -15,8 +15,8 @@ use virt::error::{Error, ErrorNumber};
 use virt::sys;
 use virtual_commando_core::{ErrorKind, FixIt, VcError};
 use virtual_commando_xml::{
-    DeviceRef, Disk, DiskSource, DomainDef, Element, Graphics, HostDevice, Interface, NicSource,
-    UsbDevice,
+    CharDevice, CharKind, DeviceRef, Disk, DiskSource, DomainDef, Element, Graphics, HostDevice,
+    Input, Interface, NicSource, UsbDevice,
 };
 
 use crate::domain::definition;
@@ -34,6 +34,13 @@ pub fn explain(connect: &Connect, domain: &Domain, error: &Error) -> Option<VcEr
             "graphics" if is_local => display(&Graphics(device), &place),
             "interface" => network(connect, &Interface(device), &place),
             "disk" if is_local => disk(&Disk(device), &place),
+            "input" if is_local => {
+                let input = Input(device);
+                input.device().and_then(|path| missing(path, &place))
+            }
+            "serial" | "parallel" | "console" | "redirdev" if is_local => {
+                other_end(&CharDevice(device), &place)
+            }
             "hostdev" => usb(connect, &HostDevice(device), &place),
             _ => None,
         })
@@ -130,6 +137,51 @@ fn disk(disk: &Disk<&Element>, place: &DeviceRef) -> Option<VcError> {
     ))
 }
 
+/// For a file that the VM needs.
+fn missing(path: &str, place: &DeviceRef) -> Option<VcError> {
+    // Without the right to look, nobody knows.
+    if Path::new(path).try_exists().unwrap_or(true) {
+        return None;
+    }
+    let text = gettext("“{path}” does not exist, but the virtual machine needs it.");
+    Some(settings(
+        text.replace("{path}", path),
+        gettext("Choose another path, or remove the device."),
+        place,
+    ))
+}
+
+/// What a serial port or something similar is connected to.
+fn other_end(device: &CharDevice<&Element>, place: &DeviceRef) -> Option<VcError> {
+    let folder_of = |path: &str| {
+        let folder = Path::new(path).parent()?.to_str()?.to_owned();
+        missing(&folder, place)
+    };
+    if let Some(error) = device.log().and_then(folder_of) {
+        return Some(error);
+    }
+    let waits = device.mode() == Some("bind");
+    match device.kind()? {
+        CharKind::File => folder_of(device.path()?),
+        CharKind::Unix if waits => folder_of(device.path()?),
+        CharKind::Unix | CharKind::Dev | CharKind::Pipe => missing(device.path()?, place),
+        CharKind::Tcp if waits => {
+            let address: IpAddr = device.host()?.parse().ok()?;
+            let port: u16 = device.service()?.parse().ok()?;
+            let error = TcpListener::bind((address, port)).err()?;
+            (error.kind() == IoErrorKind::AddrInUse).then(|| {
+                let text = gettext("Something else already uses port {port}.");
+                settings(
+                    text.replace("{port}", &port.to_string()),
+                    gettext("Choose another port."),
+                    place,
+                )
+            })
+        }
+        _ => None,
+    }
+}
+
 fn usb(connect: &Connect, device: &HostDevice<&Element>, place: &DeviceRef) -> Option<VcError> {
     let wanted = device.usb()?;
     let present = usb_devices(connect).ok()?;
@@ -166,6 +218,16 @@ fn from_qemu(message: &str) -> Option<VcError> {
         gettext(
             "QEMU may not open one of the disk images. Images in your home folder often have this problem. Move it to a storage pool, such as /var/lib/libvirt/images.",
         )
+    } else if has("-chardev") && has("Failed to connect to") {
+        gettext(
+            "The virtual machine connects to another program, but nothing answers there. Start that program first.",
+        )
+    } else if has("number of ISA serial ports") {
+        return Some(settings(
+            gettext("A virtual machine can only have four ISA serial ports."),
+            gettext("Choose the model “PCI” for the others."),
+            &DeviceRef::new("serial", 4),
+        ));
     } else if has("audio driver") {
         return Some(settings(
             gettext("QEMU on this computer cannot play the sound this way."),
@@ -249,9 +311,45 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_other_end_is_explained() {
+        let check = |device: &str| {
+            let xml = format!("<serial {device}</serial>");
+            let element = Element::parse(&xml).unwrap();
+            other_end(&CharDevice(&element), &place("serial"))
+        };
+        for device in [
+            "type='file'><source path='/does/not/exist/a.log'/>",
+            "type='dev'><source path='/does/not/exist'/>",
+            "type='unix'><source path='/does/not/exist' mode='connect'/>",
+            "type='pty'><log file='/does/not/exist/a.log'/>",
+        ] {
+            let error = check(device).unwrap();
+            assert!(error.summary().contains("/does/not/exist"), "{device}");
+            assert_eq!(page(&error), Some("serial 1"));
+        }
+        for device in [
+            "type='pty'>",
+            "type='file'><source path='/tmp/a.log'/>",
+            "type='unix'><source path='/tmp/no.sock' mode='bind'/>",
+            "type='dev'><source path='/dev/null'/>",
+        ] {
+            assert_eq!(check(device), None, "{device}");
+        }
+
+        let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let port = format!("type='tcp'><source mode='bind' host='127.0.0.1' service='{port}'/>");
+        assert!(check(&port).unwrap().summary().contains("port"));
+        drop(taken);
+        assert_eq!(check(&port), None);
+    }
+
+    #[test]
     fn messages_of_qemu_are_explained() {
         let lock = "Failed to get \"write\" lock\nIs another process using the image [a.qcow2]?";
         assert!(from_qemu(lock).is_some());
+        let refused = "-chardev socket,id=charredir0: Failed to connect to '127.0.0.1:4557'";
+        assert!(from_qemu(refused).is_some());
         let denied = "Could not open '/home/me/a.qcow2': Permission denied";
         assert!(from_qemu(denied).is_some());
         for (message, wanted) in [

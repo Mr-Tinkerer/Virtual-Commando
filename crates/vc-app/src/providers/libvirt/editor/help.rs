@@ -6,9 +6,10 @@
 
 use gettextrs::gettext;
 use virtual_commando_xml::{
-    AccessMode, AudioKind, BalloonModel, CacheMode, CpuModel, DiscardMode, DiskBus, DiskFormat,
-    FilesystemDriver, Firmware, GraphicsType, IoMode, NicModel, NicSource, RngBackend, SoundCodec,
-    SoundModel, TpmModel, TpmVersion, UserBackend, VideoModel, WatchdogAction, WatchdogModel,
+    AccessMode, AudioKind, BalloonModel, CacheMode, CharKind, CpuModel, DiscardMode, DiskBus,
+    DiskFormat, FilesystemDriver, Firmware, GraphicsType, InputBus, InputKind, IoMode, NicModel,
+    NicSource, RngBackend, SerialModel, SoundCodec, SoundModel, TpmModel, TpmVersion, UserBackend,
+    VideoModel, WatchdogAction, WatchdogModel,
 };
 
 use super::other::Reach;
@@ -354,6 +355,101 @@ pub fn balloon(model: &Option<BalloonModel>) -> String {
     }
 }
 
+pub fn input(kind: &Option<InputKind>) -> String {
+    match kind {
+        Some(InputKind::Tablet) => {
+            gettext("The pointer moves in and out of the console without capturing it")
+        }
+        Some(InputKind::Mouse) => {
+            gettext("The console has to capture the pointer. Good for games.")
+        }
+        Some(InputKind::Keyboard) => gettext("Types what you type in the console"),
+        Some(InputKind::Evdev) => gettext(
+            "A keyboard or mouse of the host that switches between host and guest with a key press. Works without a console.",
+        ),
+        Some(InputKind::Passthrough) => {
+            gettext("Only the guest has it while it runs. It needs a VirtIO driver.")
+        }
+        _ => String::new(),
+    }
+}
+
+pub fn input_bus(bus: &Option<InputBus>) -> String {
+    match bus {
+        Some(InputBus::Usb) => gettext("Works in nearly every guest"),
+        Some(InputBus::Virtio) => {
+            gettext("Needs less work from the host, but a driver in the guest")
+        }
+        Some(InputBus::Ps2) => gettext("Built into every PC"),
+        _ => String::new(),
+    }
+}
+
+pub fn scsi_model(model: &Option<String>) -> String {
+    match model.as_deref() {
+        None => gettext("The hypervisor decides. That can be an old model."),
+        Some("virtio-scsi") => gettext("The fastest, if the guest has a driver for it"),
+        Some("lsilogic") => gettext("For old guests, such as Windows XP"),
+        Some("lsisas1068") => gettext("For guests that come from VMware"),
+        Some("lsisas1078") => gettext("For Windows Server 2008 and newer without VirtIO drivers"),
+        Some("vmpvscsi") => gettext("The fast one of VMware. The guest needs VMware's driver."),
+        Some("am53c974") => gettext("For very old guests"),
+        Some("dc390") => gettext("Like AM53C974, with its own firmware"),
+        _ => virtio_model(model),
+    }
+}
+
+pub fn virtio_model(model: &Option<String>) -> String {
+    match model.as_deref() {
+        None => default(),
+        Some("virtio") => gettext("The best choice for most guests"),
+        Some("virtio-transitional") => {
+            gettext("For old guests that only know the first version of VirtIO")
+        }
+        Some("virtio-non-transitional") => gettext("Only for guests that know VirtIO 1.0 or newer"),
+        Some(_) => String::new(),
+    }
+}
+
+pub fn char_kind(kind: &Option<CharKind>) -> String {
+    match kind {
+        Some(CharKind::Pty) => gettext("Open it with “virsh console”"),
+        Some(CharKind::File) => gettext("Everything that the guest sends is written to a file"),
+        Some(CharKind::Unix) => gettext("For a program on the host"),
+        Some(CharKind::Tcp) => gettext("For a program on this or another computer"),
+        Some(CharKind::Udp) => gettext("Sends single packets, which can get lost"),
+        Some(CharKind::Dev) => gettext("The guest talks to what is plugged into the host"),
+        Some(CharKind::Pipe) => gettext("For a program on the host that reads a named pipe"),
+        Some(CharKind::Stdio) => gettext("Goes into QEMU's log file of the virtual machine"),
+        Some(CharKind::Null) => gettext("The guest has it, but nobody listens"),
+        Some(CharKind::Spice) => gettext("The app with the SPICE display hands over its devices"),
+        Some(CharKind::SpicePort) => gettext("The app with the SPICE display can open it"),
+        _ => String::new(),
+    }
+}
+
+pub fn char_mode(mode: &str) -> String {
+    match mode {
+        "bind" => gettext("The other program connects to the virtual machine"),
+        "connect" => {
+            gettext("The virtual machine connects to the other program, which has to run first")
+        }
+        _ => String::new(),
+    }
+}
+
+pub fn serial_model(model: &Option<SerialModel>) -> String {
+    match model {
+        Some(SerialModel::Isa) => gettext("The normal port of a PC. Every guest knows it."),
+        Some(SerialModel::Pci) => gettext("An extra card, for more than four ports"),
+        Some(SerialModel::Usb) => gettext("Like a USB adapter"),
+        Some(SerialModel::Debug) => {
+            gettext("Only the messages of the BIOS or UEFI firmware, for finding problems")
+        }
+        _ => String::new(),
+    }
+}
+
 pub fn tpm_version(version: &Option<TpmVersion>) -> String {
     match version {
         Some(TpmVersion::V2) => gettext("Windows 11 needs this one"),
@@ -442,6 +538,10 @@ mod tests {
         check(WatchdogModel::KNOWN, watchdog_model);
         check(WatchdogAction::KNOWN, watchdog_action);
         check(BalloonModel::KNOWN, balloon);
+        check(InputKind::KNOWN, input);
+        check(&InputBus::KNOWN[..3], input_bus);
+        check(CharKind::KNOWN, char_kind);
+        check(SerialModel::KNOWN, serial_model);
         check(FilesystemDriver::KNOWN, folder_driver);
         check(AccessMode::KNOWN, access);
     }

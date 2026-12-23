@@ -329,6 +329,9 @@ fn every_kind_of_device_can_be_added() {
         Kind::SharedFolder,
         Kind::RandomNumbers,
         Kind::SpiceAgent,
+        Kind::InputDevice,
+        Kind::SerialPort,
+        Kind::TextConsole,
         Kind::HardDisk,
     ] {
         let before = setup.definition().devices().count();
@@ -901,4 +904,86 @@ fn the_memory_balloon_can_be_off() {
     assert_eq!(balloon.to_string(), "<memballoon model='none'/>");
     setup.show(Page::Memory);
     assert!(has("always has the maximum"));
+}
+
+#[gtk::test]
+fn an_input_device_only_shows_what_it_has() {
+    let setup = Setup::new(Some("input 0"));
+    let has = |title: &str| texts(&setup.editor).iter().any(|text| text == title);
+    assert!(has("Connection") && !has("Device of the host"));
+    let help = choose(&setup.row("Type"), "Device of the host");
+    assert!(help.contains("switches"), "{help}");
+    assert!(!has("Connection") && has("Keys to switch"));
+    let path: adw::EntryRow = setup.row("Device of the host");
+    path.set_text("/dev/input/by-id/keyboard");
+    setup
+        .row::<adw::SwitchRow>("Switch all together")
+        .set_active(true);
+    settle();
+    let input = setup.device("input");
+    assert_eq!(input.get("@bus"), None);
+    assert_eq!(input.get("source@dev"), Some("/dev/input/by-id/keyboard"));
+    assert_eq!(input.get("source@grab"), Some("all"));
+    choose(&setup.row("Type"), "Keyboard");
+    assert_eq!(
+        setup.device("input").to_string(),
+        "<input type='keyboard' bus='usb'/>"
+    );
+}
+
+#[gtk::test]
+fn a_serial_port_can_go_to_many_places() {
+    let setup = Setup::new(None);
+    glib::MainContext::default().block_on(add::add(&setup.editor, Kind::SerialPort));
+    settle();
+    let has = |title: &str| texts(&setup.editor).iter().any(|text| text == title);
+    assert!(!has("Path on the host") && !has("Port"));
+    choose(&setup.row("Connected to"), "A file");
+    assert!(has("Path on the host") && has("Keep the old contents"));
+    let path = setup.row::<adw::EntryRow>("Path on the host").text();
+    assert!(path.starts_with("/tmp/") && path.ends_with("-serial.log"));
+    choose(&setup.row("Connected to"), "The network (TCP)");
+    assert!(!has("Path on the host") && has("Port"));
+    let help = choose(&setup.row("Connection"), "Make one");
+    assert!(help.contains("run first"), "{help}");
+    setup.row::<adw::SwitchRow>("Telnet").set_active(true);
+    settle();
+    let serial = setup.device("serial");
+    assert_eq!(serial.get("source@mode"), Some("connect"));
+    assert_eq!(serial.get("source@path"), None);
+    assert_eq!(serial.get("protocol@type"), Some("telnet"));
+    choose(&setup.row("Model"), "USB");
+    let serial = setup.device("serial");
+    assert_eq!(serial.get("target@type"), Some("usb-serial"));
+}
+
+#[gtk::test]
+fn a_controller_with_disks_stays() {
+    let setup = Setup::new(None);
+    setup.editor.change(|edit| {
+        let xml = "<controller type='scsi' index='0' model='lsilogic'/>";
+        let controller = virtual_commando_xml::Element::parse(xml).unwrap();
+        edit.definition.add_device(controller);
+    });
+    let place = setup.definition().controllers().count() - 1;
+    let place = Page::Device(DeviceRef::new("controller", place));
+    setup.show(place.clone());
+    let has = |title: &str| texts(&setup.editor).iter().any(|text| text == title);
+    let can_remove = || {
+        let remove: adw::ButtonRow = setup.row("_Remove Device…");
+        remove.is_sensitive()
+    };
+    assert!(can_remove());
+    assert!(!has("Advanced"));
+    choose(&setup.row("Model"), "VirtIO");
+    assert!(has("Advanced"));
+    setup.editor.change(|edit| {
+        let xml = "<disk type='file' device='disk'><target dev='sdz' bus='scsi'/></disk>";
+        let disk = virtual_commando_xml::Element::parse(xml).unwrap();
+        edit.definition.add_device(disk);
+    });
+    setup.show(Page::Overview);
+    setup.show(place);
+    assert!(!can_remove());
+    assert!(texts(&setup.editor).iter().any(|text| text.contains("sdz")));
 }

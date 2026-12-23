@@ -247,11 +247,21 @@ element! {
     /// Only for the parts of a USB 2 controller that handle USB 1 devices.
     /// Where their ports begin on the main one.
     first_port / set_first_port: [u32] "master@startport";
+    /// Only for VirtIO.
+    queues / set_queues: [u32] "driver@queues";
+    /// Only for NVMe.
+    serial / set_serial: str "serial";
 }
 
 impl<E: std::borrow::Borrow<Element>> Controller<E> {
     pub fn is_usb(&self) -> bool {
         self.kind() == Some(ControllerType::Usb)
+    }
+
+    /// Whether the guest needs a VirtIO driver for it.
+    pub fn is_virtio(&self) -> bool {
+        self.model()
+            .is_some_and(|model| model.starts_with("virtio"))
     }
 
     /// Whether it belongs to another USB controller, which has the same index.
@@ -262,6 +272,122 @@ impl<E: std::borrow::Borrow<Element>> Controller<E> {
     /// Whether it is for USB 3, where the number of ports can be set.
     pub fn is_usb3(&self) -> bool {
         self.is_usb() && matches!(self.model(), Some("qemu-xhci" | "nec-xhci"))
+    }
+}
+
+impl<E: std::borrow::BorrowMut<Element>> Controller<E> {
+    /// For everything but USB, where more has to change.
+    pub fn change_model(&mut self, model: Option<&str>) {
+        if self.model() == model {
+            return;
+        }
+        self.set_model(model);
+        self.element_mut().remove("address");
+        if !self.is_virtio() {
+            self.element_mut().remove("driver");
+        }
+    }
+}
+
+values! {
+    InputKind {
+        /// The pointer goes where the user points, without capturing it.
+        Tablet = "tablet",
+        Mouse = "mouse",
+        Keyboard = "keyboard",
+        /// A device of the host that QEMU reads.
+        Evdev = "evdev",
+        /// A device of the host that the guest sees as it is.
+        Passthrough = "passthrough",
+    }
+
+    InputBus {
+        Usb = "usb",
+        Virtio = "virtio",
+        Ps2 = "ps2",
+        Xen = "xen",
+    }
+}
+
+element! {
+    Input at "domain/devices/input" also "@type" "@bus" "source@dev" "source@evdev";
+    /// Whether all input devices of the host switch together with it. The
+    /// only value is `all`.
+    grab / set_grab: str "source@grab";
+    repeat / set_repeat: on_off "source@repeat";
+    /// The keys that switch between host and guest.
+    toggle / set_toggle: str "source@grabToggle";
+}
+
+impl<E: Borrow<Element>> Input<E> {
+    pub fn kind(&self) -> Option<InputKind> {
+        self.element().get("@type").map(InputKind::from)
+    }
+
+    pub fn bus(&self) -> Option<InputBus> {
+        self.element().get("@bus").map(InputBus::from)
+    }
+
+    /// The device of the host.
+    pub fn device(&self) -> Option<&str> {
+        let element = self.element();
+        element.get("source@dev").or(element.get("source@evdev"))
+    }
+}
+
+impl Input<Element> {
+    pub fn new(kind: &InputKind, bus: &InputBus) -> Self {
+        let element = Element::new("input").with("@type", kind.as_str());
+        Self(element.with("@bus", bus.as_str()))
+    }
+}
+
+impl<E: BorrowMut<Element>> Input<E> {
+    /// Also changes the bus if the new kind cannot have it.
+    pub fn set_kind(&mut self, kind: &InputKind) {
+        if self.kind().as_ref() == Some(kind) {
+            return;
+        }
+        let device = self.device().unwrap_or("/dev/input/event0").to_owned();
+        let bus = self.bus();
+        let element = self.element_mut();
+        element.remove("address");
+        element.remove("source");
+        element.set("@type", Some(kind.as_str()));
+        let bus = match kind {
+            InputKind::Evdev => None,
+            InputKind::Passthrough => Some(InputBus::Virtio),
+            InputKind::Tablet if bus == Some(InputBus::Ps2) => Some(InputBus::Usb),
+            _ => bus.or(Some(InputBus::Usb)),
+        };
+        element.set("@bus", bus.as_ref().map(InputBus::as_str));
+        if bus != Some(InputBus::Virtio) {
+            element.set("@model", None);
+            element.remove("driver");
+        }
+        if matches!(kind, InputKind::Evdev | InputKind::Passthrough) {
+            self.set_device(&device);
+        }
+    }
+
+    pub fn set_bus(&mut self, bus: &InputBus) {
+        if self.bus().as_ref() == Some(bus) {
+            return;
+        }
+        let element = self.element_mut();
+        element.remove("address");
+        element.remove("driver");
+        element.set("@model", None);
+        element.set("@bus", Some(bus.as_str()));
+    }
+
+    pub fn set_device(&mut self, path: &str) {
+        let name = if self.kind() == Some(InputKind::Passthrough) {
+            "source@evdev"
+        } else {
+            "source@dev"
+        };
+        self.element_mut().set(name, Some(path));
     }
 }
 
@@ -1234,6 +1360,25 @@ mod tests {
         sound.set_multichannel(Some(true));
         sound.set_model(&SoundModel::Virtio);
         assert_eq!(sound.multichannel(), None);
+    }
+
+    #[test]
+    fn an_input_device_only_has_a_bus_that_works() {
+        let mut input = Input::new(&InputKind::Mouse, &InputBus::Ps2);
+        input.set_kind(&InputKind::Tablet);
+        assert_eq!(input.bus(), Some(InputBus::Usb));
+        input.set_kind(&InputKind::Evdev);
+        input.set_device("/dev/input/event7");
+        input.set_kind(&InputKind::Passthrough);
+        assert_eq!(
+            input.element().to_string(),
+            "<input type='passthrough' bus='virtio'>\n  <source evdev='/dev/input/event7'/>\n</input>"
+        );
+        input.set_kind(&InputKind::Keyboard);
+        assert_eq!(
+            input.element().to_string(),
+            "<input type='keyboard' bus='virtio'/>"
+        );
     }
 
     #[test]

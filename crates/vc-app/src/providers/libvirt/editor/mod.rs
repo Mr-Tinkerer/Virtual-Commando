@@ -7,10 +7,13 @@
 
 mod add;
 mod changes;
+mod character;
+mod controller;
 mod cpu_memory;
 mod form;
 mod help;
 mod images;
+mod input;
 mod machine;
 mod monitor;
 mod network;
@@ -225,6 +228,41 @@ pub fn open(parent: &gtk::Widget, vm: &VcVm, page: Option<&str>) -> VcHardwareEd
     ));
     editor.present(Some(parent));
     editor
+}
+
+/// Why a device cannot be removed. Mostly because libvirt would add it again.
+fn why_it_stays(edit: &DomainEdit, device: &DeviceRef) -> Option<String> {
+    let domain = &edit.definition;
+    let is_last = || {
+        let same = domain.devices().filter(|other| other.name() == device.tag);
+        same.count() == 1
+    };
+    let reason = match device.tag.as_str() {
+        "controller" => return controller::why_it_stays(edit, device),
+        "video" if is_last() && !domain.graphics_types().is_empty() => gettext(
+            "A virtual machine with a display always has a graphics card. To turn it off, choose the model “None”.",
+        ),
+        "audio" if is_last() => gettext(
+            "libvirt always keeps one sound output. To turn the sound off, choose “No sound”.",
+        ),
+        "memballoon" => gettext(
+            "libvirt always adds a memory balloon. To turn it off, choose the model “None”.",
+        ),
+        "watchdog"
+            if domain.is_q35()
+                && Watchdog(domain.device(device)?).model() == Some(WatchdogModel::Itco) =>
+        {
+            gettext("This watchdog is part of the chipset. To turn it off, choose “Do nothing”.")
+        }
+        "input" if input::is_built_in(edit, device) => {
+            gettext("Every PC has a PS/2 mouse and keyboard. You can add others.")
+        }
+        "console" if character::is_serial_console(edit, device) => {
+            gettext("It goes away with the serial port.")
+        }
+        _ => return None,
+    };
+    Some(reason)
 }
 
 #[gtk::template_callbacks]
@@ -710,6 +748,9 @@ impl VcHardwareEditor {
                 "video" => video::card(&form, self, device),
                 "watchdog" => monitor::watchdog(&form, self, device),
                 "memballoon" => monitor::balloon(&form, device),
+                "input" => input::page(&form, self, device),
+                "serial" | "parallel" | "console" => character::port(&form, self, device),
+                "redirdev" => character::redirection(&form, self, device),
                 _ => other::device(&form, self, device),
             },
         }
@@ -811,42 +852,7 @@ impl VcHardwareEditor {
     }
 
     fn add_remove_button(&self, form: &Rc<Form>, device: &DeviceRef) {
-        // libvirt would add another one at once.
-        let count = |edit: &DomainEdit| {
-            let all = edit.definition.devices();
-            all.filter(|other| other.name() == device.tag).count()
-        };
-        let is_last = self.read(count) == Some(1);
-        let reason = match device.tag.as_str() {
-            "video"
-                if self.read(|edit| !edit.definition.graphics_types().is_empty()) == Some(true) =>
-            {
-                gettext(
-                    "A virtual machine with a display always has a graphics card. To turn it off, choose the model “None”.",
-                )
-            }
-            "audio" => gettext(
-                "libvirt always keeps one sound output. To turn the sound off, choose “No sound”.",
-            ),
-            "memballoon" => gettext(
-                "libvirt always adds a memory balloon. To turn it off, choose the model “None”.",
-            ),
-            _ => String::new(),
-        };
-        let is_built_in = |edit: &DomainEdit| {
-            let model = edit
-                .definition
-                .device(device)
-                .map(|it| Watchdog(it).model());
-            edit.definition.is_q35() && model == Some(Some(WatchdogModel::Itco))
-        };
-        let reason = if device.tag == "watchdog" && self.read(is_built_in) == Some(true) {
-            Some(gettext(
-                "This watchdog is part of the chipset. To turn it off, choose “Do nothing”.",
-            ))
-        } else {
-            Some(reason).filter(|reason| is_last && !reason.is_empty())
-        };
+        let reason = self.read(|edit| why_it_stays(edit, device)).flatten();
         form.group("", reason.as_deref().unwrap_or_default());
         let button = adw::ButtonRow::builder()
             .sensitive(reason.is_none())
@@ -945,6 +951,9 @@ impl VcHardwareEditor {
                 edit.definition.remove_graphics(device);
             } else if device.tag == "audio" {
                 edit.definition.remove_audio(device);
+            } else if device.tag == "serial" {
+                edit.definition.remove_device(device);
+                edit.definition.fit_serial_console();
             } else {
                 edit.definition.remove_device(device);
             }

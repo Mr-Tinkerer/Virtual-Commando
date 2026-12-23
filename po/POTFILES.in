@@ -35,10 +35,13 @@ crates/vc-app/src/os.rs
 crates/vc-app/src/providers/libvirt/devices.rs
 crates/vc-app/src/providers/libvirt/editor/add.rs
 crates/vc-app/src/providers/libvirt/editor/changes.rs
+crates/vc-app/src/providers/libvirt/editor/character.rs
+crates/vc-app/src/providers/libvirt/editor/controller.rs
 crates/vc-app/src/providers/libvirt/editor/cpu_memory.rs
 crates/vc-app/src/providers/libvirt/editor/form.rs
 crates/vc-app/src/providers/libvirt/editor/help.rs
 crates/vc-app/src/providers/libvirt/editor/images.rs
+crates/vc-app/src/providers/libvirt/editor/input.rs
 crates/vc-app/src/providers/libvirt/editor/machine.rs
 crates/vc-app/src/providers/libvirt/editor/mod.rs
 crates/vc-app/src/providers/libvirt/editor/monitor.rs

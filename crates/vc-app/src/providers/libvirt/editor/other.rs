@@ -18,7 +18,7 @@ use virtual_commando_xml::{
 use super::super::devices;
 use super::form::{self, Form, Key, get, or_default, set, set_to};
 use super::help;
-use super::{Page, VcHardwareEditor};
+use super::{Page, VcHardwareEditor, controller};
 
 pub fn device(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
     form.group("", "");
@@ -29,6 +29,7 @@ pub fn device(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
         "channel" => channel(form, place),
         "filesystem" => filesystem(form, editor, place),
         "controller" if is_usb_controller(editor, place) => usb_controller(form, place),
+        "controller" => controller::page(form, editor, place),
         "hostdev" if is_usb(editor, place) => usb(form, editor, place),
         _ => generic(form, editor, place),
     }
@@ -608,10 +609,7 @@ fn rng(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
     let port_row = form.text(
         &gettext("Port"),
         key(&["backend/source@service"]),
-        |_, text| {
-            let is_port = text.parse::<u16>().is_ok_and(|port| port > 0);
-            (!is_port).then(|| gettext("A port is a number from 1 to 65535"))
-        },
+        form::port,
         get(place, |rng| match Rng(rng).backend() {
             RngBackend::Egd { port, .. } => port,
             _ => String::new(),
