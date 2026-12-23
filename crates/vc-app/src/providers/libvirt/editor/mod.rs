@@ -32,7 +32,7 @@ use virtual_commando_libvirt::{
     can_hot_plug,
 };
 use virtual_commando_xml::{
-    Change, DeviceRef, DomainDef, VolumeDef, match_devices, undo, undo_all,
+    Change, DeviceRef, DiskSource, DomainDef, VolumeDef, match_devices, undo, undo_all,
 };
 
 use self::changes::{Group, Undo};
@@ -469,6 +469,14 @@ impl VcHardwareEditor {
     pub fn known_volumes(&self, pool: &str) -> Vec<VolumeDef> {
         let volumes = self.imp().volumes.borrow();
         volumes.get(pool).cloned().unwrap_or_default()
+    }
+
+    /// Whether the image of a disk is on an SSD of this computer.
+    pub async fn is_on_ssd(&self, source: &DiskSource) -> bool {
+        match self.libvirt(|libvirt| libvirt.is_on_ssd(source)) {
+            Ok(answer) => answer.await.unwrap_or(false),
+            Err(_) => false,
+        }
     }
 
     /// `target` is the name of a disk in the saved settings.

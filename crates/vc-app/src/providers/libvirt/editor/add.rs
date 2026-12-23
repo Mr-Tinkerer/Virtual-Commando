@@ -8,9 +8,9 @@ use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
 use virtual_commando_xml::{
-    Channel, DeviceRef, DiskDevice, DiskSource, DomainDef, Element, Filesystem, FilesystemDriver,
-    Graphics, HostDevice, Rng, RngBackend, Tpm, TpmBackend, TpmModel, TpmVersion, UsbDevice, Video,
-    VideoModel,
+    Channel, DeviceRef, DiscardMode, DiskDevice, DiskSource, DomainDef, Element, Filesystem,
+    FilesystemDriver, Graphics, HostDevice, Rng, RngBackend, Tpm, TpmBackend, TpmModel, TpmVersion,
+    UsbDevice, Video, VideoModel,
 };
 
 use super::{VcHardwareEditor, network, storage};
@@ -222,6 +222,13 @@ pub async fn add(editor: &VcHardwareEditor, kind: Kind) {
             }
         }
     }
+    let is_on_ssd = match &volume {
+        Some(new) => {
+            let source = DiskSource::File(new.path.clone());
+            editor.is_on_ssd(&source).await
+        }
+        None => false,
+    };
     let device = new_device(editor, kind);
     let mut place = None;
     editor.change(|edit| {
@@ -231,6 +238,9 @@ pub async fn add(editor: &VcHardwareEditor, kind: Kind) {
                 let mut disk = virtual_commando_xml::Disk(device);
                 if let Some(volume) = &volume {
                     disk.set_source(Some(&DiskSource::File(volume.path.clone())));
+                    if is_on_ssd {
+                        disk.set_discard(Some(DiscardMode::Unmap));
+                    }
                 }
                 domain.add_disk(disk)
             }

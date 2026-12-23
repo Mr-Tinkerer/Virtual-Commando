@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gettextrs::gettext;
+use gtk::glib;
 use virtual_commando_core::VcError;
 use virtual_commando_libvirt::{DiskSize, DomainEdit, NewVolume};
 use virtual_commando_xml::{
@@ -40,7 +41,7 @@ pub fn disk(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
     }
     bus(form, editor, place, removable);
     form.advanced();
-    advanced(form, place, removable);
+    advanced(form, editor, place, removable);
 }
 
 fn image(form: &Rc<Form>, place: &DeviceRef, removable: bool) {
@@ -100,7 +101,28 @@ fn image(form: &Rc<Form>, place: &DeviceRef, removable: bool) {
                 }
             });
             editor.rebuild();
+            if !removable {
+                let (editor, place) = (editor.clone(), place.clone());
+                glib::spawn_future_local(async move {
+                    use_discard(&editor, &place, &image.source).await;
+                });
+            }
         });
+    });
+}
+
+/// Turns discard on for an image on an SSD, unless something is set already.
+async fn use_discard(editor: &VcHardwareEditor, place: &DeviceRef, source: &DiskSource) {
+    if !editor.is_on_ssd(source).await {
+        return;
+    }
+    editor.change(|edit| {
+        if let Some(disk) = edit.definition.device_mut(place) {
+            let mut disk = Disk(disk);
+            if disk.source().as_ref() == Some(source) && disk.discard().is_none() {
+                disk.set_discard(Some(DiscardMode::Unmap));
+            }
+        }
     });
 }
 
@@ -465,7 +487,7 @@ fn options<T: Clone>(known: &[T]) -> Vec<Option<T>> {
         .collect()
 }
 
-fn advanced(form: &Rc<Form>, place: &DeviceRef, removable: bool) {
+fn advanced(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef, removable: bool) {
     let key = |paths| Key::Device(place.clone(), paths);
     form.info(&gettext("Name in the definition"), Key::None, {
         let place = place.clone();
@@ -511,9 +533,10 @@ fn advanced(form: &Rc<Form>, place: &DeviceRef, removable: bool) {
                 Disk(disk).set_io_mode(mode.clone());
             }),
         );
-        form.choice(
+        let help = gettext("With “unmap”, space that the guest frees goes back to the host");
+        let discard = form.choice(
             &gettext("Discard"),
-            &gettext("With “unmap”, space that the guest frees goes back to the host"),
+            &help,
             key(&["driver@discard"]),
             options(DiscardMode::KNOWN),
             or_default,
@@ -522,6 +545,21 @@ fn advanced(form: &Rc<Form>, place: &DeviceRef, removable: bool) {
                 Disk(disk).set_discard(mode.clone());
             }),
         );
+        let source = editor.read(|edit| Disk(edit.definition.device(place)?).source());
+        if let Some(source) = source.flatten() {
+            glib::spawn_future_local(glib::clone!(
+                #[weak]
+                editor,
+                #[weak]
+                discard,
+                async move {
+                    if editor.is_on_ssd(&source).await {
+                        let more = gettext("This image is on an SSD, where that is a good choice.");
+                        discard.set_subtitle(&format!("{help}. {more}"));
+                    }
+                }
+            ));
+        }
         let serial = form.text(
             &gettext("Serial number"),
             key(&["serial"]),

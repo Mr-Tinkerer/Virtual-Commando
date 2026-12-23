@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Virtual Commando contributors
 
 use std::any::Any;
+use std::path::Path;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::thread;
@@ -16,9 +17,10 @@ use virtual_commando_core::{
     ConsoleSource, DeletePlan, ErrorKind, GuestAddresses, HostInfo, ModelUpdate, NewName,
     PowerAction, ProviderId, RenameFile, Uri, VcError, VmFile, VmId, VmSummary,
 };
-use virtual_commando_xml::{DomainDef, VolumeDef};
+use virtual_commando_xml::{DiskSource, DomainDef, VolumeDef};
 
 use crate::apply::{self, ApplyReport, DomainEdit};
+use crate::delete::source_path;
 use crate::domain::{lookup, power};
 use crate::error::from_virt;
 use crate::options::{self, DiskSize, HostOptions};
@@ -26,7 +28,7 @@ use crate::provider::PROVIDER_ID;
 use crate::rename;
 use crate::sync::{Message, Shared, Sync};
 use crate::workers::WorkerPool;
-use crate::{console, delete, host, manage, open};
+use crate::{console, delete, host, manage, open, ssd};
 
 /// Calls to one host that can run at the same time.
 const WORKERS: usize = 4;
@@ -140,6 +142,17 @@ impl LibvirtConnection {
     pub fn volumes(&self, pool: &str) -> BoxFuture<'static, Result<Vec<VolumeDef>, VcError>> {
         let pool = pool.to_owned();
         self.call(move |connect| options::volumes(connect, &pool))
+    }
+
+    /// Whether an image is on an SSD of this computer, or would be, if it does
+    /// not exist yet.
+    pub fn is_on_ssd(&self, source: &DiskSource) -> BoxFuture<'static, Result<bool, VcError>> {
+        let source = source.clone();
+        self.call(move |connect| {
+            let is_local = connect.uri().is_ok_and(|uri| uri.contains(":///"));
+            let path = source_path(connect, &source).filter(|_| is_local);
+            Ok(path.is_some_and(|path| ssd::is_on_ssd(Path::new(&path))))
+        })
     }
 
     pub fn disk_sizes(&self, vm: &VmId) -> BoxFuture<'static, Result<Vec<DiskSize>, VcError>> {

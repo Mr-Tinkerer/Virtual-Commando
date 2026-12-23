@@ -22,6 +22,7 @@ mod provider;
 mod raw;
 mod rename;
 pub mod setup;
+mod ssd;
 mod stats;
 mod sync;
 mod workers;
