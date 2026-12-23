@@ -200,7 +200,7 @@ pub fn pools(connect: &Connect) -> Result<Vec<PoolOption>, Error> {
     Ok(found)
 }
 
-fn usb_devices(connect: &Connect) -> Result<Vec<HostUsbDevice>, Error> {
+pub fn usb_devices(connect: &Connect) -> Result<Vec<HostUsbDevice>, Error> {
     let mut found = Vec::new();
     for device in connect.list_all_node_devices(sys::VIR_CONNECT_LIST_NODE_DEVICES_CAP_USB_DEV)? {
         // It can be unplugged at any time.

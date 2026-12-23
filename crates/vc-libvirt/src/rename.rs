@@ -559,6 +559,15 @@ impl Mover {
                 ErrorKind::Failed,
                 gettext("Moving them needs the administrator's password, which was not entered."),
             )),
+            // Someone made it after the app looked.
+            _ if message.contains("already exists") => {
+                let text = gettext("Another file already has the new name.");
+                let error = failed(message.trim().into());
+                Err(match error.detail().cloned() {
+                    Some(detail) => VcError::new(ErrorKind::Failed, text).with_detail(detail),
+                    None => error,
+                })
+            }
             _ => Err(failed(message.trim().into())),
         }
     }

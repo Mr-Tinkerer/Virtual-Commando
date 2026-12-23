@@ -13,7 +13,7 @@ use virtual_commando_core::{
 use virtual_commando_xml::{Change, DomainDef, Item, pending_changes, undo};
 
 use crate::error::{detail, from_virt, invalid_state};
-use crate::raw;
+use crate::{raw, start_error};
 
 /// Everything read from libvirt about a VM. The libvirt UI finds it in the
 /// `ProviderData` of a `VmSummary`.
@@ -217,7 +217,7 @@ pub fn lookup(connect: &Connect, id: &VmId) -> Result<Domain, Error> {
     connect.lookup_domain_by_uuid_string(id.as_str())
 }
 
-pub fn power(domain: &Domain, action: PowerAction) -> Result<(), VcError> {
+pub fn power(connect: &Connect, domain: &Domain, action: PowerAction) -> Result<(), VcError> {
     let result = match action {
         PowerAction::Start => domain.create(),
         PowerAction::ShutDown => domain.shutdown(),
@@ -237,10 +237,15 @@ pub fn power(domain: &Domain, action: PowerAction) -> Result<(), VcError> {
         let wrong_state = error.code().is(ErrorNumber::InternalError)
             && state(domain).is_ok_and(|state| !makes_sense(action, state));
         if wrong_state {
-            invalid_state().with_detail(detail(&error))
-        } else {
-            from_virt(&error)
+            return invalid_state().with_detail(detail(&error));
         }
+        let explained = match (action, state(domain)) {
+            (PowerAction::Start, Ok(state)) if !state.is_active() => {
+                start_error::explain(connect, domain, &error)
+            }
+            _ => None,
+        };
+        explained.unwrap_or_else(|| from_virt(&error))
     })
 }
 

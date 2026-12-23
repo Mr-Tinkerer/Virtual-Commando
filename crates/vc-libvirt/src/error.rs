@@ -10,6 +10,9 @@ pub const FIX_JOIN_GROUP: &str = "libvirt.join-group";
 /// Enable and start libvirt's service or socket.
 pub const FIX_START_SERVICE: &str = "libvirt.start-service";
 
+/// Change the settings of the VM.
+pub const FIX_SETTINGS: &str = "libvirt.settings";
+
 pub fn detail(error: &Error) -> ErrorDetail {
     ErrorDetail {
         message: error.message().into(),
@@ -40,10 +43,22 @@ pub fn from_virt(error: &Error) -> VcError {
                 gettext("You do not have permission to do this"),
             )
         }
+        Some(E::AgentUnresponsive) => VcError::new(
+            ErrorKind::Failed,
+            gettext("The guest agent does not answer. The guest may be busy, or still starting."),
+        ),
+        Some(E::OperationTimeout) => VcError::new(
+            ErrorKind::Failed,
+            gettext("It took too long. Something else may be working on this virtual machine."),
+        ),
+        Some(E::ResourceBusy) => VcError::new(
+            ErrorKind::Failed,
+            gettext("Something else is using it right now"),
+        ),
         Some(E::AuthCancelled | E::OperationAborted) => VcError::cancelled(),
         _ => VcError::new(
             ErrorKind::Failed,
-            gettext("libvirt could not complete the action"),
+            gettext("libvirt could not do this. “Copy Details” copies its reason."),
         ),
     };
     vc_error.with_detail(detail(error))
@@ -73,6 +88,7 @@ pub fn from_open(uri: &Uri, error: &Error, errno: Option<i32>) -> VcError {
             if local && uri.as_str().contains("/system") {
                 denied.with_fix(FixIt {
                     id: FIX_JOIN_GROUP,
+                    page: None,
                     text: gettext("Add yourself to the “libvirt” group, then log out and back in."),
                 })
             } else {
@@ -85,6 +101,7 @@ pub fn from_open(uri: &Uri, error: &Error, errno: Option<i32>) -> VcError {
         )
         .with_fix(FixIt {
             id: FIX_START_SERVICE,
+            page: None,
             text: gettext("Install libvirt if it is missing, then start its service."),
         }),
         _ => VcError::new(

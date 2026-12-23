@@ -18,13 +18,15 @@ use adw::subclass::prelude::*;
 use gtk::{gio, glib};
 use virtual_commando_core::job::{self, JobSpec, JobStep};
 use virtual_commando_core::test_support::{FakeConnection, FakeProvider};
-use virtual_commando_core::{Capabilities, ProviderRegistry, Uri, VcError, VmId, VmState};
+use virtual_commando_core::{
+    Capabilities, ErrorDetail, ErrorKind, FixIt, ProviderRegistry, Uri, VcError, VmId, VmState,
+};
 
 use crate::library::{ConnectionState, Library, Node, VcConnection, items};
 use crate::main_view::VcMainView;
 use crate::preferences::VcPreferences;
 use crate::providers::setup::{Check, CheckStatus, Fix};
-use crate::{config, look, settings, shortcuts, window};
+use crate::{config, errors, look, settings, shortcuts, window};
 
 /// With something that needs escaping in markup.
 const URI: &str = "fake://host/?a=1&b=2";
@@ -244,6 +246,52 @@ fn other_themes_do_not_change_the_look() {
     #[expect(deprecated, reason = "there is no other way to look up a colour")]
     let color = app.view.style_context().lookup_color("card_bg_color");
     assert!(color.is_some(), "libadwaita's style is not loaded");
+}
+
+#[gtk::test]
+fn errors_only_show_plain_words() {
+    set_up();
+    let app = App::new(FakeProvider::full_capabilities());
+    app.start();
+    let error = VcError::new(ErrorKind::Failed, "The disk is missing").with_detail(ErrorDetail {
+        message: "internal error: monitor".into(),
+        source: "libvirt".into(),
+        code: "1".into(),
+    });
+    let show = |error: &VcError| {
+        errors::show(&app.view, error);
+        wait_until(|| app.dialog().is_some());
+        let dialog = app.dialog().and_downcast::<adw::AlertDialog>().unwrap();
+        // It opens with an animation.
+        wait_until(|| !texts(&dialog).is_empty());
+        settle();
+        let found = texts(&dialog);
+        assert!(
+            found.iter().all(|text| !text.contains("monitor")),
+            "{found:?}"
+        );
+        let responses = ["copy", "fix"].map(|response| dialog.has_response(response));
+        dialog.force_close();
+        wait_until(|| app.dialog().is_none());
+        (found, responses)
+    };
+    let (found, responses) = show(&error);
+    assert!(found.iter().any(|text| text == "The disk is missing"));
+    assert_eq!(responses, [true, false]);
+
+    // Without the VM, there are no settings to open.
+    let error = error.with_fix(FixIt {
+        id: "test",
+        text: "Choose another one".into(),
+        page: Some("disk 0".into()),
+    });
+    let (found, responses) = show(&error);
+    assert!(
+        found
+            .iter()
+            .any(|text| text.ends_with("\n\nChoose another one"))
+    );
+    assert_eq!(responses, [true, false]);
 }
 
 #[gtk::test]

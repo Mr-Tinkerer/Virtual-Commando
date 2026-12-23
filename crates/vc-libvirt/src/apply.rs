@@ -436,7 +436,9 @@ fn store(
                     | E::InternalError,
                 ) => VcError::new(
                     ErrorKind::Failed,
-                    gettext("libvirt does not accept these settings"),
+                    gettext(
+                        "libvirt does not accept these settings. “Copy Details” copies its reason.",
+                    ),
                 )
                 .with_detail(detail(&error)),
                 _ => from_virt(&error),

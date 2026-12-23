@@ -31,8 +31,8 @@ pub enum ErrorKind {
     Failed,
 }
 
-/// The provider's own description of an error, for the details section of the
-/// error dialog.
+/// The provider's own description of an error. The user only gets it with Copy
+/// Details, so the summary has to make sense without it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ErrorDetail {
     pub message: String,
@@ -48,6 +48,8 @@ pub struct FixIt {
     pub id: &'static str,
     /// One or two sentences on what to do.
     pub text: String,
+    /// The page of the VM's settings where the user can do it.
+    pub page: Option<String>,
 }
 
 /// The one error type of the app. Its `Display` is a short, translated

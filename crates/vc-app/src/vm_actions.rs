@@ -246,7 +246,7 @@ pub fn power(
         let result = work.await;
         drop(busy);
         if let Err(error) = result {
-            errors::show_with_heading(&view, &failed, &error);
+            errors::show_for_vm(&view, &vm, &failed, &error);
             return false;
         }
         // The guest can take its time, or not listen at all.

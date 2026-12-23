@@ -267,7 +267,7 @@ impl Connection for LibvirtConnection {
         let (id, sync) = (vm.clone(), self.sync.clone());
         self.call(move |connect| {
             let domain = lookup(connect, &id).map_err(|error| from_virt(&error))?;
-            power(&domain, action)?;
+            power(connect, &domain, action)?;
             // libvirt has no event for saved states.
             if matches!(action, PowerAction::Save | PowerAction::DiscardSavedState) {
                 let _ = sync.send(Message::Refresh(id));

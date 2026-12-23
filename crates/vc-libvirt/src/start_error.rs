@@ -1,0 +1,239 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+//! Finds out in plain words why a VM did not start. What libvirt and QEMU say
+//! about it is only for Copy Details (doc 03, section 5).
+
+use std::io::ErrorKind as IoErrorKind;
+use std::net::{IpAddr, Ipv4Addr, TcpListener};
+use std::path::Path;
+
+use gettextrs::gettext;
+use virt::connect::Connect;
+use virt::domain::Domain;
+use virt::error::{Error, ErrorNumber};
+use virt::sys;
+use virtual_commando_core::{ErrorKind, FixIt, VcError};
+use virtual_commando_xml::{
+    DeviceRef, Disk, DiskSource, DomainDef, Element, Graphics, HostDevice, Interface, NicSource,
+    UsbDevice,
+};
+
+use crate::domain::definition;
+use crate::error::{FIX_SETTINGS, detail};
+use crate::options::usb_devices;
+use crate::raw;
+
+/// `None` when the reason is not one of the usual ones.
+pub fn explain(connect: &Connect, domain: &Domain, error: &Error) -> Option<VcError> {
+    let definition = definition(domain, sys::VIR_DOMAIN_XML_INACTIVE).ok()?;
+    let is_local = connect.uri().is_ok_and(|uri| uri.contains(":///"));
+    let reason = definition
+        .device_refs()
+        .find_map(|(place, device)| match place.tag.as_str() {
+            "graphics" if is_local => display(&Graphics(device), &place),
+            "interface" => network(connect, &Interface(device), &place),
+            "disk" if is_local => disk(&Disk(device), &place),
+            "hostdev" => usb(connect, &HostDevice(device), &place),
+            _ => None,
+        })
+        .or_else(|| kvm(&definition).filter(|_| is_local))
+        .or_else(|| from_qemu(error.message()));
+    reason.map(|reason| reason.with_detail(detail(error)))
+}
+
+fn failed(summary: String) -> VcError {
+    VcError::new(ErrorKind::Failed, summary)
+}
+
+/// With a button to the settings of `place`.
+fn settings(summary: String, text: String, place: &DeviceRef) -> VcError {
+    failed(summary).with_fix(FixIt {
+        id: FIX_SETTINGS,
+        text,
+        page: Some(format!("{} {}", place.tag, place.index)),
+    })
+}
+
+fn display(graphics: &Graphics<&Element>, place: &DeviceRef) -> Option<VcError> {
+    if graphics.listen_kind() != "address" {
+        return None;
+    }
+    let address = match graphics.address() {
+        // The host's configuration has another default at most.
+        None => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        // Names of computers are left to libvirt.
+        Some(address) => address.parse().ok()?,
+    };
+    let is_here = address.is_unspecified()
+        || address.is_loopback()
+        || raw::host_addresses().iter().any(|(_, own)| *own == address);
+    if !is_here {
+        let text = gettext(
+            "The display listens on {address}, but this computer no longer has that address.",
+        );
+        return Some(settings(
+            text.replace("{address}", &address.to_string()),
+            gettext("Choose the interface again, or another address."),
+            place,
+        ));
+    }
+    let port = graphics.fixed_port()?;
+    let error = TcpListener::bind((address, port)).err()?;
+    (error.kind() == IoErrorKind::AddrInUse).then(|| {
+        let text = gettext("Something else already uses port {port}, which the display needs.");
+        settings(
+            text.replace("{port}", &port.to_string()),
+            gettext("Choose another port, or turn on “Automatic port”."),
+            place,
+        )
+    })
+}
+
+fn network(connect: &Connect, nic: &Interface<&Element>, place: &DeviceRef) -> Option<VcError> {
+    let NicSource::Network(name) = nic.source() else {
+        return None;
+    };
+    let (summary, text) = match connect.lookup_network_by_name(&name) {
+        Ok(network) if network.is_active().unwrap_or(true) => return None,
+        Ok(_) => (
+            gettext("The virtual network “{name}” is not running."),
+            gettext(
+                "Choose another network, or start this one with “virsh -c {uri} net-start {name}”.",
+            ),
+        ),
+        Err(error) if error.code().is(ErrorNumber::NoNetwork) => (
+            gettext("The virtual network “{name}” does not exist."),
+            gettext("Choose another network."),
+        ),
+        Err(_) => return None,
+    };
+    // Without it, virsh may look at the networks of the user's own VMs.
+    let uri = connect.uri().unwrap_or_default();
+    let with_name = |text: String| text.replace("{name}", &name).replace("{uri}", &uri);
+    Some(settings(with_name(summary), with_name(text), place))
+}
+
+fn disk(disk: &Disk<&Element>, place: &DeviceRef) -> Option<VcError> {
+    let (DiskSource::File(path) | DiskSource::Block(path)) = disk.source()? else {
+        return None;
+    };
+    // Without the right to look, nobody knows.
+    if Path::new(&path).try_exists().unwrap_or(true) {
+        return None;
+    }
+    let text = gettext("“{path}” does not exist, but the virtual machine needs it.");
+    Some(settings(
+        text.replace("{path}", &path),
+        gettext("Choose another image, or put the file back."),
+        place,
+    ))
+}
+
+fn usb(connect: &Connect, device: &HostDevice<&Element>, place: &DeviceRef) -> Option<VcError> {
+    let wanted = device.usb()?;
+    let present = usb_devices(connect).ok()?;
+    let is_present = present.iter().any(|host| match wanted {
+        UsbDevice::Id { vendor, product } => (host.vendor, host.product) == (vendor, product),
+        UsbDevice::Address { bus, device } => (host.bus, host.device) == (bus, device),
+    });
+    (!is_present).then(|| {
+        settings(
+            gettext("A USB device of the virtual machine is not plugged in."),
+            gettext("Plug it in, or remove it from the virtual machine."),
+            place,
+        )
+    })
+}
+
+fn kvm(definition: &DomainDef) -> Option<VcError> {
+    let needs_it = definition.element().attribute("type") == Some("kvm");
+    (needs_it && !Path::new("/dev/kvm").exists()).then(|| {
+        failed(gettext(
+            "This computer has no hardware acceleration for virtual machines. Turn on virtualization in its firmware settings.",
+        ))
+    })
+}
+
+/// libvirt runs QEMU in English, so its messages are always the same.
+fn from_qemu(message: &str) -> Option<VcError> {
+    let has = |text| message.contains(text);
+    let text = if has("cannot set up guest memory") || has("Cannot allocate memory") {
+        gettext("The computer does not have enough free memory for this virtual machine.")
+    } else if has("Failed to get \"write\" lock") || has("Failed to get shared \"write\" lock") {
+        gettext("Another virtual machine or program already uses one of the disk images.")
+    } else if has("Could not open") && has("Permission denied") {
+        gettext(
+            "QEMU may not open one of the disk images. Images in your home folder often have this problem. Move it to a storage pool, such as /var/lib/libvirt/images.",
+        )
+    } else {
+        return None;
+    };
+    Some(failed(text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn place(tag: &str) -> DeviceRef {
+        DeviceRef::new(tag, 1)
+    }
+
+    fn page(error: &VcError) -> Option<&str> {
+        error.fix()?.page.as_deref()
+    }
+
+    #[test]
+    fn an_address_that_is_gone_is_explained() {
+        let check = |address: &str, port: &str| {
+            let xml = format!(
+                "<graphics type='spice' {port}><listen type='address' address='{address}'/></graphics>"
+            );
+            let element = Element::parse(&xml).unwrap();
+            display(&Graphics(&element), &place("graphics"))
+        };
+        let error = check("192.0.2.77", "autoport='yes'").unwrap();
+        assert!(error.summary().contains("192.0.2.77"));
+        assert_eq!(page(&error), Some("graphics 1"));
+        for address in ["127.0.0.1", "0.0.0.0", "::", "a.name.example"] {
+            assert_eq!(check(address, "autoport='yes'"), None, "{address}");
+        }
+        for (_, address) in raw::host_addresses() {
+            assert_eq!(check(&address.to_string(), "autoport='yes'"), None);
+        }
+
+        let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let port = format!("port='{port}' autoport='no'");
+        assert!(
+            check("127.0.0.1", &port)
+                .unwrap()
+                .summary()
+                .contains("port")
+        );
+        drop(taken);
+        assert_eq!(check("127.0.0.1", &port), None);
+    }
+
+    #[test]
+    fn a_missing_image_is_explained() {
+        let check = |path: &str| {
+            let xml = format!("<disk type='file' device='disk'><source file='{path}'/></disk>");
+            disk(&Disk(&Element::parse(&xml).unwrap()), &place("disk"))
+        };
+        let error = check("/does/not/exist.qcow2").unwrap();
+        assert!(error.summary().contains("/does/not/exist.qcow2"));
+        assert_eq!(page(&error), Some("disk 1"));
+        assert_eq!(check("/proc/self/exe"), None);
+    }
+
+    #[test]
+    fn messages_of_qemu_are_explained() {
+        let lock = "Failed to get \"write\" lock\nIs another process using the image [a.qcow2]?";
+        assert!(from_qemu(lock).is_some());
+        let denied = "Could not open '/home/me/a.qcow2': Permission denied";
+        assert!(from_qemu(denied).is_some());
+        assert_eq!(from_qemu("something new"), None);
+    }
+}
