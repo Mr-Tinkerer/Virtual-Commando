@@ -8,16 +8,17 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
+use virtual_commando_libvirt::DomainEdit;
 use virtual_commando_xml::{
-    AccessMode, Channel, DeviceRef, Filesystem, FilesystemDriver, Graphics, GraphicsType,
-    HostDevice, HostUsbDevice, Rng, RngBackend, Tpm, TpmBackend, TpmModel, TpmVersion, UsbDevice,
-    Video, VideoModel,
+    AccessMode, Channel, Controller, DeviceRef, Filesystem, FilesystemDriver, Graphics,
+    GraphicsType, HostDevice, HostUsbDevice, Rng, RngBackend, Tpm, TpmBackend, TpmModel,
+    TpmVersion, USB3_PORTS, UsbDevice, Video, VideoModel,
 };
 
 use super::super::devices;
-use super::VcHardwareEditor;
 use super::form::{self, Form, Key, get, or_default, set, set_to};
 use super::help;
+use super::{Page, VcHardwareEditor};
 
 pub fn device(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
     form.group("", "");
@@ -28,9 +29,74 @@ pub fn device(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
         "rng" => rng(form, editor, place),
         "channel" => channel(form, place),
         "filesystem" => filesystem(form, editor, place),
+        "controller" if is_usb_controller(editor, place) => usb_controller(form, place),
         "hostdev" if is_usb(editor, place) => usb(form, editor, place),
         _ => generic(form, editor, place),
     }
+}
+
+fn is_usb_controller(editor: &VcHardwareEditor, place: &DeviceRef) -> bool {
+    let is_usb = |edit: &DomainEdit| {
+        edit.definition
+            .device(place)
+            .map(|c| Controller(c).is_usb())
+    };
+    editor.read(is_usb).flatten().unwrap_or(false)
+}
+
+fn usb_controller(form: &Rc<Form>, place: &DeviceRef) {
+    let key = |paths| Key::Device(place.clone(), paths);
+    form.choice(
+        &gettext("Model"),
+        help::usb_model,
+        key(&["@model"]),
+        vec![Some("qemu-xhci".into()), Some("ich9-ehci1".into()), None],
+        |model: &Option<String>| devices::usb_model_name(model.as_deref()),
+        get(place, |controller| {
+            Controller(controller).model().map(str::to_owned)
+        }),
+        {
+            let (place, editor) = (place.clone(), form.editor());
+            move |edit, model| {
+                let new = edit.definition.set_usb_model(&place, model.as_deref());
+                if new == place {
+                    return;
+                }
+                // Not now, because the settings are in use.
+                let editor = editor.clone();
+                glib::idle_add_local_once(move || {
+                    if let Some(editor) = editor.upgrade() {
+                        editor.show_page(Page::Device(new));
+                    }
+                });
+            }
+        },
+    );
+    let ports = form.number(
+        &gettext("Ports"),
+        &gettext("How many devices it has room for"),
+        key(&["@ports"]),
+        (1, USB3_PORTS.into(), 1),
+        // QEMU has 4 when nothing is set.
+        get(place, |controller| {
+            Controller(controller).ports().unwrap_or(4).into()
+        }),
+        {
+            let place = place.clone();
+            move |edit, ports| edit.definition.set_usb_ports(&place, ports as u32)
+        },
+    );
+    form.show_if(
+        &ports,
+        get(place, |controller| Controller(controller).is_usb3()),
+    );
+    form.info(&gettext("Index"), Key::None, {
+        let index = get(place, |controller| Controller(controller).index());
+        move |editor| {
+            let index = editor.read(&index).flatten();
+            index.map_or_else(String::new, |index| index.to_string())
+        }
+    });
 }
 
 fn is_usb(editor: &VcHardwareEditor, place: &DeviceRef) -> bool {

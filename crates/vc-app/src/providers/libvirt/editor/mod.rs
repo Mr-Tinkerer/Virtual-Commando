@@ -33,7 +33,7 @@ use virtual_commando_libvirt::{
     PoolOption, can_hot_plug,
 };
 use virtual_commando_xml::{
-    Change, DeviceRef, DiskSource, DomainDef, VolumeDef, match_devices, undo, undo_all,
+    Change, Controller, DeviceRef, DiskSource, DomainDef, VolumeDef, match_devices, undo, undo_all,
 };
 
 use self::changes::{Group, Undo};
@@ -885,7 +885,12 @@ impl VcHardwareEditor {
             items.iter().position(|(other, _)| *other == page)
         };
         self.change(|edit| {
-            edit.definition.remove_device(device);
+            let is_usb = |device| Controller(device).is_usb();
+            if device.tag == "controller" && edit.definition.device(device).is_some_and(is_usb) {
+                edit.definition.remove_usb_controller(device);
+            } else {
+                edit.definition.remove_device(device);
+            }
         });
         let next = {
             let items = self.imp().items.borrow();

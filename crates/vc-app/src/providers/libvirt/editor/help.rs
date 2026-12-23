@@ -177,6 +177,20 @@ pub fn network(source: &Option<NicSource>) -> String {
     }
 }
 
+pub fn usb_model(model: &Option<String>) -> String {
+    match model.as_deref() {
+        Some("qemu-xhci") => {
+            gettext("The best choice for current systems. Older devices also work with it.")
+        }
+        Some("ich9-ehci1") => {
+            gettext("For guests without a driver for USB 3, such as Windows 7 and older")
+        }
+        Some("none") => gettext("The virtual machine has no USB"),
+        None => gettext("The hypervisor decides. That is often USB 1, which is slow."),
+        Some(_) => String::new(),
+    }
+}
+
 pub fn graphics(kind: &Option<GraphicsType>) -> String {
     match kind {
         Some(GraphicsType::Spice) => gettext("Can also carry sound, the clipboard and USB devices"),

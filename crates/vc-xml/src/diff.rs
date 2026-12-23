@@ -667,7 +667,11 @@ fn device_key(device: &Element) -> Option<String> {
         "filesystem" => get("target@dir"),
         "channel" => get("target@name"),
         "graphics" => get("@type"),
-        "controller" => Some(format!("{} {}", get("@type")?, get("@index")?)),
+        "controller" => {
+            // The parts of a USB 2 controller share its index.
+            let part = get("master@startport").unwrap_or_default();
+            Some(format!("{} {} {part}", get("@type")?, get("@index")?))
+        }
         "serial" | "parallel" | "console" => get("target@port"),
         "input" => Some(format!("{} {}", get("@type")?, get("@bus")?)),
         "hostdev" => {

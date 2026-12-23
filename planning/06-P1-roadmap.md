@@ -429,6 +429,7 @@ Every P1 row in doc 02 and the milestone that delivers it.
 | §6.5 | MAC address | M7 |
 | §6.5 | Guest IP addresses | M5 |
 | §6.6 | Video | M7 |
+| §6.6 | USB controller model and ports | M7 |
 | §6.6 | USB host device passthrough | M6 (console menu), M7 (editor) |
 | §6.6 | QEMU guest agent channel by default | M7, M9 |
 | §6.6 | SPICE vdagent channel | M7, M9 |

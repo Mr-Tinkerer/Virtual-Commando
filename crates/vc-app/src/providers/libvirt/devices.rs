@@ -180,7 +180,15 @@ fn disk(disk: &Disk<&Element>) -> Description {
 }
 
 fn controller(controller: &Controller<&Element>) -> Option<Description> {
+    if controller.is_companion() {
+        return None;
+    }
     let kind = controller.kind()?;
+    let model = if controller.is_usb() {
+        Some(usb_model_name(controller.model()))
+    } else {
+        controller.model().map(str::to_owned)
+    };
     let name = match &kind {
         ControllerType::Pci => return None,
         ControllerType::Nvme => "NVMe".into(),
@@ -191,8 +199,23 @@ fn controller(controller: &Controller<&Element>) -> Option<Description> {
     Some(description(
         "application-x-addon-symbolic",
         gettext("{type} Controller").replace("{type}", &name),
-        vec![controller.model().map(str::to_owned)],
+        vec![model],
     ))
+}
+
+/// The version of USB says more than the names of the models.
+pub fn usb_model_name(model: Option<&str>) -> String {
+    let version = match model {
+        None => return gettext("Default"),
+        Some("none") => return gettext("None"),
+        Some("qemu-xhci") => return "USB 3".into(),
+        Some("ich9-ehci1") => return "USB 2".into(),
+        Some("nec-xhci") => "USB 3",
+        Some("ehci") => "USB 2",
+        Some(model) if model.ends_with("hci") || model.contains("-uhci") => "USB 1",
+        Some(model) => return model.into(),
+    };
+    format!("{version} ({})", model.unwrap_or_default())
 }
 
 fn interface(interface: &Interface<&Element>) -> Description {

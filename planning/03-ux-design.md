@@ -232,6 +232,10 @@ An `AdwDialog` with an `AdwNavigationView` inside, four pages: **Install source 
 - Another image format asks first, because it does not convert the image, and the wrong one can destroy data.
 - The list of images marks the one in use and scrolls to it. While it is open, it reads the storage pools again every 3 seconds, because libvirt has no events for new files. A slow pool gets longer breaks. A Refresh button does it at once.
 - A value that cannot be changed is grey, also a list with only one option. Its text can still be copied.
+<<<<<<< Updated upstream
+=======
+- A USB controller has a form with its model (USB 3, USB 2 or the default) and, for USB 3, 1 to 15 ports. A USB 2 controller is four devices in libvirt, which the app shows and changes as one.
+>>>>>>> Stashed changes
 - A new disk gets a random serial number, so that the guest can tell its disks apart. For other disks, the row says when none is set, and has a Generate button.
 - Changing between BIOS and UEFI asks first when the VM has a disk, because an installed system may not start unless its disk is converted.
 - **Apply / Revert** in the header. Changes are batched until Apply, so one Apply can do several hot-plugs and config edits together. When the VM is running, an **Apply & Reboot** button sits next to Apply. It applies everything, shuts the VM down gracefully, waits until the off-line changes are written, then starts the VM again. A guest reboot alone isn't enough, because libvirt only picks up the new config when the QEMU process restarts, so this is a real shutdown and start. It runs as a background job (Jobs card, VM shows a spinning gear). If the guest ignores the shutdown request for 2 minutes, the job asks whether to Force Off or keep waiting. In a narrow window, the Settings / XML toggle, Revert and Apply & Reboot move to a bar at the bottom.

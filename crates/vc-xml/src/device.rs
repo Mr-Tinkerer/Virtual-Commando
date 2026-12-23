@@ -242,6 +242,27 @@ element! {
     kind / set_kind: [ControllerType] "@type";
     model / set_model: str "@model";
     index / set_index: [u32] "@index";
+    /// Only for USB 3. QEMU has 4 when nothing is set.
+    ports / set_ports: [u32] "@ports";
+    /// Only for the parts of a USB 2 controller that handle USB 1 devices.
+    /// Where their ports begin on the main one.
+    first_port / set_first_port: [u32] "master@startport";
+}
+
+impl<E: std::borrow::Borrow<Element>> Controller<E> {
+    pub fn is_usb(&self) -> bool {
+        self.kind() == Some(ControllerType::Usb)
+    }
+
+    /// Whether it belongs to another USB controller, which has the same index.
+    pub fn is_companion(&self) -> bool {
+        self.is_usb() && self.first_port().is_some()
+    }
+
+    /// Whether it is for USB 3, where the number of ports can be set.
+    pub fn is_usb3(&self) -> bool {
+        self.is_usb() && matches!(self.model(), Some("qemu-xhci" | "nec-xhci"))
+    }
 }
 
 values! {

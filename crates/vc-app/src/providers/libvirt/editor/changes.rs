@@ -4,10 +4,11 @@
 //! What the running VM only gets after it shuts down, in plain language.
 
 use adw::prelude::*;
-use gettextrs::gettext;
+use gettextrs::{gettext, ngettext};
 use gtk::glib;
 use virtual_commando_xml::{
-    Change, Disk, DomainDef, Element, Filesystem, HostDevice, Interface, Item, Rng, Tpm, Video,
+    Change, Controller, Disk, DomainDef, Element, Filesystem, HostDevice, Interface, Item, Rng,
+    Tpm, Video,
 };
 
 use super::super::devices;
@@ -215,6 +216,10 @@ pub fn groups(running: &DomainDef, wanted: &DomainDef, changes: &[Change]) -> Ve
                 let Some(device) = new_device.or(old) else {
                     continue;
                 };
+                // The line of the main controller stands for its parts.
+                if Controller(device).is_companion() {
+                    continue;
+                }
                 let description = devices::describe(device);
                 let (title, summary) = description.map_or_else(
                     || (device.name().to_owned(), String::new()),
@@ -227,7 +232,7 @@ pub fn groups(running: &DomainDef, wanted: &DomainDef, changes: &[Change]) -> Ve
                     new,
                     undo: Undo::Values(vec![(change.clone(), None)]),
                 };
-                let lines = match (old, new_device) {
+                let mut lines = match (old, new_device) {
                     (Some(_), Some(_)) => {
                         let rules = device_rules(device.name());
                         lines(change, &rules, old, new_device, "")
@@ -235,6 +240,14 @@ pub fn groups(running: &DomainDef, wanted: &DomainDef, changes: &[Change]) -> Ve
                     (None, _) => vec![whole(gettext("Added"), String::new(), summary)],
                     (_, None) => vec![whole(gettext("Removed"), summary, String::new())],
                 };
+                if Controller(device).is_usb() {
+                    let parts = usb_parts(running, wanted, changes, Controller(device).index());
+                    for line in &mut lines {
+                        if let Undo::Values(undo) = &mut line.undo {
+                            undo.extend(parts.iter().map(|part| (part.clone(), None)));
+                        }
+                    }
+                }
                 add(title, page, lines);
             }
         }
@@ -257,6 +270,26 @@ pub fn groups(running: &DomainDef, wanted: &DomainDef, changes: &[Change]) -> Ve
         }
     }
     groups
+}
+
+/// The changes to the parts of a USB 2 controller.
+fn usb_parts(
+    running: &DomainDef,
+    wanted: &DomainDef,
+    changes: &[Change],
+    index: Option<u32>,
+) -> Vec<Change> {
+    let is_part = |change: &&Change| {
+        let Item::Device { old, new } = &change.item else {
+            return false;
+        };
+        let old = old.as_ref().and_then(|old| running.device(old));
+        let new = new.as_ref().and_then(|new| wanted.device(new));
+        new.or(old)
+            .map(Controller)
+            .is_some_and(|controller| controller.is_companion() && controller.index() == index)
+    };
+    changes.iter().filter(is_part).cloned().collect()
 }
 
 impl Line {
@@ -531,6 +564,23 @@ fn device_rules(tag: &str) -> Vec<Rule> {
                 on_off(Interface(nic).link_up().then_some("on"))
             }),
         ],
+        "controller" => vec![rule(
+            gettext("Model"),
+            &["@model", "@ports"],
+            |controller| {
+                let controller = Controller(controller);
+                let model = if controller.is_usb() {
+                    devices::usb_model_name(controller.model())
+                } else {
+                    controller.model().unwrap_or_default().to_owned()
+                };
+                let ports = controller.ports().map(|ports| {
+                    let text = ngettext("{n} port", "{n} ports", ports);
+                    text.replace("{n}", &ports.to_string())
+                });
+                devices::join(vec![Some(model), ports])
+            },
+        )],
         "video" => vec![rule(gettext("Model"), &["model@type"], |video| {
             Video(video)
                 .model()

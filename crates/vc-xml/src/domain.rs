@@ -159,6 +159,12 @@ macro_rules! lists {
     };
 }
 
+/// The USB 2 controller, which needs three more for USB 1 devices.
+const USB2_MODEL: &str = "ich9-ehci1";
+
+/// The most that a USB 3 controller can have.
+pub const USB3_PORTS: u32 = 15;
+
 impl DomainDef {
     lists! {
         disks / disks_mut: Disk "disk";
@@ -276,6 +282,103 @@ impl DomainDef {
             disk.set_serial(None);
         }
         self.add_controller(&bus);
+    }
+
+    // USB
+
+    /// Turns a USB controller into another model, or into libvirt's default.
+    /// Returns where it is now, because the parts of an old USB 2 controller
+    /// go away.
+    pub fn set_usb_model(&mut self, controller: &DeviceRef, model: Option<&str>) -> DeviceRef {
+        let place = self.remove_usb_companions(controller);
+        let Some(element) = self.device_mut(&place) else {
+            return place;
+        };
+        let mut main = Controller(element);
+        if main.model() == model {
+            return place;
+        }
+        main.set_model(model);
+        // The other model may need another kind of slot.
+        main.element_mut().remove("address");
+        let ports = main.is_usb3().then(|| main.ports().unwrap_or(USB3_PORTS));
+        main.set_ports(ports);
+        let index = main.index();
+        if model == Some(USB2_MODEL) {
+            for part in 0..3 {
+                let mut companion = Controller(Element::new("controller"));
+                companion.set_kind(Some(ControllerType::Usb));
+                companion.set_index(index);
+                companion.set_model(Some(&format!("ich9-uhci{}", part + 1)));
+                companion.set_first_port(Some(part * 2));
+                self.add_device(companion.0);
+            }
+        }
+        self.free_usb_ports(&place);
+        place
+    }
+
+    pub fn set_usb_ports(&mut self, controller: &DeviceRef, ports: u32) {
+        if let Some(element) = self.device_mut(controller) {
+            Controller(element).set_ports(Some(ports));
+        }
+        self.free_usb_ports(controller);
+    }
+
+    /// Also removes the parts of a USB 2 controller.
+    pub fn remove_usb_controller(&mut self, controller: &DeviceRef) {
+        let place = self.remove_usb_companions(controller);
+        self.remove_device(&place);
+    }
+
+    /// Returns where `controller` is afterwards.
+    fn remove_usb_companions(&mut self, controller: &DeviceRef) -> DeviceRef {
+        let mut place = controller.clone();
+        let Some(index) = self.device(controller).map(|main| Controller(main).index()) else {
+            return place;
+        };
+        let (mut position, mut before) = (0, 0);
+        self.devices_element().remove_all(|device| {
+            if device.name() != "controller" {
+                return false;
+            }
+            position += 1;
+            let is_part = position - 1 != controller.index
+                && Controller(device).is_companion()
+                && Controller(device).index() == index;
+            if is_part && position - 1 < controller.index {
+                before += 1;
+            }
+            is_part
+        });
+        place.index -= before;
+        place
+    }
+
+    /// Lets libvirt pick another port for the devices on ports that are gone.
+    fn free_usb_ports(&mut self, controller: &DeviceRef) {
+        let Some(main) = self.device(controller).map(Controller) else {
+            return;
+        };
+        let ports = match main.model() {
+            _ if main.is_usb3() => main.ports().unwrap_or(4),
+            Some(USB2_MODEL | "ehci") => 6,
+            _ => 2,
+        };
+        let bus = main.index().unwrap_or(0).to_string();
+        for device in self.devices_element().elements_mut() {
+            let is_gone = device.find("address").is_some_and(|address| {
+                let port = address.attribute("port").unwrap_or_default();
+                // "1.2" is the second port of a hub in the first one.
+                let port = port.split('.').next().and_then(|port| port.parse().ok());
+                address.attribute("type") == Some("usb")
+                    && address.attribute("bus") == Some(&bus)
+                    && port.is_some_and(|port: u32| port > ports)
+            });
+            if is_gone {
+                device.remove("address");
+            }
+        }
     }
 
     /// libvirt adds most missing controllers by itself. Not these two.
@@ -1195,6 +1298,54 @@ mod tests {
         );
         domain.set_os_id(None);
         assert_eq!(domain.xml(), before);
+    }
+
+    #[test]
+    fn usb_controllers_change_with_all_their_parts() {
+        let mut domain = domain(
+            "<devices>\
+             <controller type='usb' index='0' model='ich9-uhci1'><master startport='0'/></controller>\
+             <controller type='usb' index='0' model='ich9-ehci1'><address type='pci'/></controller>\
+             <controller type='usb' index='0' model='ich9-uhci2'><master startport='2'/></controller>\
+             <controller type='usb' index='1' model='ich9-uhci1'><master startport='0'/></controller>\
+             <input type='tablet' bus='usb'><address type='usb' bus='0' port='1'/></input>\
+             <input type='mouse' bus='usb'><address type='usb' bus='0' port='5.1'/></input>\
+             </devices>",
+        );
+        let models = |domain: &DomainDef| -> Vec<String> {
+            let models = domain
+                .controllers()
+                .map(|c| c.model().unwrap_or("-").to_owned());
+            models.collect()
+        };
+        let addresses = |domain: &DomainDef| {
+            let inputs = domain.devices().filter(|device| device.name() == "input");
+            inputs
+                .filter(|input| input.find("address").is_some())
+                .count()
+        };
+        let place = domain.set_usb_model(&DeviceRef::new("controller", 1), Some("qemu-xhci"));
+        assert_eq!(place, DeviceRef::new("controller", 0));
+        assert_eq!(models(&domain), ["qemu-xhci", "ich9-uhci1"]);
+        let main = domain.controllers().next().unwrap();
+        assert_eq!(main.ports(), Some(15));
+        assert!(main.element().find("address").is_none());
+        assert_eq!(addresses(&domain), 2);
+        domain.set_usb_ports(&place, 4);
+        assert_eq!(addresses(&domain), 1);
+
+        let place = domain.set_usb_model(&place, Some("ich9-ehci1"));
+        assert_eq!(models(&domain).len(), 5);
+        assert_eq!(domain.controllers().next().unwrap().ports(), None);
+        let parts = domain
+            .controllers()
+            .filter(|c| c.is_companion() && c.index() == Some(0));
+        assert_eq!(
+            parts.filter_map(|c| c.first_port()).collect::<Vec<_>>(),
+            [0, 2, 4]
+        );
+        domain.remove_usb_controller(&place);
+        assert_eq!(models(&domain), ["ich9-uhci1"]);
     }
 
     #[test]

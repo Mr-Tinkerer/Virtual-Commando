@@ -210,7 +210,8 @@ The settings dialog looks like Workstation's: a device list on the left, a form 
 | USB host device passthrough (by vendor/product or bus/address) | P1 | VIRT/WS |
 | PCI passthrough (VFIO), including GPUs, with ROM and managed options | P2 | VIRT |
 | mdev / vGPU assignment | P3 | LV |
-| USB controller model (xhci, ehci…) and redir channels | P2 | VIRT |
+| USB controller model (USB 3, USB 2) and ports | P1 | VIRT |
+| USB redir channels | P2 | VIRT |
 | Serial, parallel, console, channel devices (pty, file, TCP, UDP, Unix socket) | P2 | VIRT |
 | QEMU guest agent channel (added by default) | P1 | VIRT |
 | SPICE vdagent channel | P1 | VIRT |

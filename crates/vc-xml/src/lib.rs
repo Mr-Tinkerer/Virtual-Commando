@@ -25,7 +25,8 @@ pub use diff::{
     undo_all,
 };
 pub use domain::{
-    BootClass, CpuModel, DeviceRef, DomainDef, Firmware, SectionError, Topology, can_boot,
+    BootClass, CpuModel, DeviceRef, DomainDef, Firmware, SectionError, Topology, USB3_PORTS,
+    can_boot,
 };
 pub use fields::Coverage;
 pub use host::{DomainCapabilities, HostUsbDevice};

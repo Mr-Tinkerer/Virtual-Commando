@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use virtual_commando_core::{ProviderRegistry, Uri};
-use virtual_commando_xml::{Disk, DiskBus, Element, Firmware, Interface};
+use virtual_commando_xml::{Controller, Disk, DiskBus, Element, Firmware, Interface};
 
 use super::add::Kind;
 use super::*;
@@ -47,6 +47,7 @@ lines &amp; more</description>
       <source protocol='nbd' name='x'><host name='example.org' port='10809'/></source>
       <target dev='vdb' bus='virtio'/>
     </disk>
+    <controller type='usb' index='0' model='qemu-xhci' ports='15'/>
     <filesystem type='mount' accessmode='mapped'>
       <source dir='/srv/share'/>
       <target dir='share'/>
@@ -534,6 +535,44 @@ fn the_image_list_marks_the_current_one_and_stays_up_to_date() {
     assert_eq!(list.names(), ["a.qcow2", "web.qcow2 *"]);
     list.show_files(&["a.qcow2"]);
     assert_eq!(list.names(), ["a.qcow2"]);
+}
+
+#[gtk::test]
+fn the_usb_controller_has_a_model_and_ports() {
+    let setup = Setup::new(None);
+    let place = |setup: &Setup| {
+        let pages = setup.pages();
+        let mut pages = pages.into_iter().filter(|page| {
+            matches!(page, Page::Device(device) if device.tag == "controller"
+                && Controller(setup.definition().device(device).unwrap()).is_usb())
+        });
+        let page = pages.next().expect("a USB controller");
+        assert_eq!(pages.next(), None);
+        page
+    };
+    setup.show(place(&setup));
+    let ports: adw::SpinRow = setup.row("Ports");
+    ports.set_value(8.0);
+    let usb = |setup: &Setup| -> Vec<_> {
+        let definition = setup.definition();
+        let usb = definition.controllers().filter(Controller::is_usb);
+        usb.map(|c| (c.model().map(str::to_owned), c.ports()))
+            .collect()
+    };
+    assert_eq!(usb(&setup), [(Some("qemu-xhci".into()), Some(8))]);
+    setup.row::<adw::ComboRow>("Model").set_selected(1);
+    settle();
+    // It has three parts for older devices, which have no pages.
+    assert_eq!(usb(&setup).len(), 4);
+    assert!(!ports.is_visible());
+    assert_eq!(setup.editor.page(), place(&setup));
+
+    // The value of its other row is only there to read.
+    let index: adw::ActionRow = setup.row("Index");
+    assert!(index.has_css_class("read-only"));
+    setup.row::<adw::ComboRow>("Model").set_selected(2);
+    settle();
+    assert_eq!(usb(&setup), [(None, None)]);
 }
 
 #[gtk::test]

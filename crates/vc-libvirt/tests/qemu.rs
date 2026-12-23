@@ -378,6 +378,21 @@ fn qemu_accepts_what_the_forms_write() {
     for bus in [DiskBus::Sata, DiskBus::Scsi, DiskBus::Usb, DiskBus::Virtio] {
         settings.edit_now(|vm| vm.set_disk_bus(&DeviceRef::new("disk", 0), bus));
     }
+    for model in [Some("ich9-ehci1"), None, Some("qemu-xhci")] {
+        settings.edit_now(|vm| {
+            let is_main = |device: &Element| {
+                let controller = Controller(device);
+                controller.is_usb() && !controller.is_companion()
+            };
+            let mut places = vm.device_refs().filter(|(_, device)| is_main(device));
+            let place = places.next().unwrap().0;
+            drop(places);
+            let place = vm.set_usb_model(&place, model);
+            if model == Some("qemu-xhci") {
+                vm.set_usb_ports(&place, 8);
+            }
+        });
+    }
     // The VM starts with the first one.
     for model in &VideoModel::KNOWN[1..] {
         // Not every build of QEMU has these.
