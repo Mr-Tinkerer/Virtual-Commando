@@ -422,7 +422,7 @@ impl Connection for FakeConnection {
         self.change_now(vm, self.capabilities().rename, |vm| {
             vm.title = Some(display_name.into());
             vm.pending_rename = name
-                .filter(|new| new.name != vm.name || new.all_files)
+                .filter(|new| new.name != vm.name || !new.files.is_empty())
                 .map(|new| new.name);
         })
     }

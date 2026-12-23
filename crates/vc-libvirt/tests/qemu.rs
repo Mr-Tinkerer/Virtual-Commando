@@ -636,7 +636,7 @@ fn a_name_waits_for_the_saved_state() {
     let new = format!("{NAME}-new");
     block_on(connection.power(&id, PowerAction::Start)).unwrap();
     model.wait_for_state(&id, VmState::Running);
-    block_on(connection.rename(&id, &new, new_name(&new, false))).unwrap();
+    block_on(connection.rename(&id, &new, Some(NewName::new(&new)))).unwrap();
     model.wait_for("the title", |model, _| model.vms[&id].display_name() == new);
     block_on(connection.power(&id, PowerAction::Save)).unwrap();
     model.wait_for("the saved state", |model, _| {
@@ -681,11 +681,6 @@ fn survives_a_restart_of_libvirt() {
     let mut model = model;
     model.sync();
     assert_eq!(before, model.vms.keys().cloned().collect::<Vec<_>>());
-}
-
-fn new_name(name: &str, all_files: bool) -> Option<NewName> {
-    let name = name.into();
-    Some(NewName { name, all_files })
 }
 
 /// Two disks with two snapshots in new files. One disk has the name of its VM.
@@ -764,10 +759,17 @@ fn files_get_new_names_with_their_vm() {
 
     let exists = |path: &str| std::path::Path::new(path).exists();
     let mut before = NAME;
-    // First only those with the name of the VM, then all.
+    // First those with the name of the VM but one, then all.
     for (now, all) in [(new.as_str(), false), (NAME, true)] {
         let plan = block_on(connection.rename_plan(&id, now)).unwrap();
-        block_on(connection.rename(&id, "Any / title", new_name(now, all))).unwrap();
+        let mut names = NewName::new(now);
+        if all {
+            names.files = plan.iter().map(|file| file.from.clone()).collect();
+        } else {
+            names.keep = vec![own.clone()];
+        }
+        let applies = |file: &_| names.applies_to(file);
+        block_on(connection.rename(&id, "Any / title", Some(names.clone()))).unwrap();
         model.wait_for("the pending name", |model, _| {
             model.vms[&id].pending_rename.as_deref() == Some(now)
         });
@@ -777,7 +779,8 @@ fn files_get_new_names_with_their_vm() {
             vm.name == now && vm.pending_rename.is_none()
         });
         for file in &plan {
-            let moved = file.follows || all;
+            let moved = applies(file);
+            assert_eq!(moved, all || (file.follows && file.from != own));
             assert_eq!((exists(&file.from), exists(&file.to)), (!moved, moved));
         }
         for disk in definition().disks() {
@@ -793,6 +796,30 @@ fn files_get_new_names_with_their_vm() {
         before = now;
     }
     assert_eq!(before, NAME);
+
+    // Only a file, while the VM keeps its internal name.
+    let plan = block_on(connection.rename_plan(&id, "alone")).unwrap();
+    let file = plan.last().unwrap().clone();
+    let names = NewName {
+        name: NAME.into(),
+        file_name: "alone".into(),
+        files: vec![file.from.clone()],
+        keep: plan.iter().map(|file| file.from.clone()).collect(),
+    };
+    block_on(connection.rename(&id, "Any / title", Some(names))).unwrap();
+    model.wait_for("the pending files", |model, _| {
+        model.vms[&id].pending_rename.is_some()
+    });
+    conformance::finish(&connection.finish_rename(&model.vms[&id])).unwrap();
+    model.wait_for("the new files", |model, _| {
+        model.vms[&id].pending_rename.is_none()
+    });
+    for other in &plan {
+        let moved = other.from == file.from;
+        assert_eq!((exists(&other.from), exists(&other.to)), (!moved, moved));
+    }
+    assert!(exists(definition().nvram().unwrap()));
+    run_once(&mut model);
     assert!(!exists(&old_nvram), "{old_nvram}");
     assert_eq!(definition().title(), Some("Any / title"));
 

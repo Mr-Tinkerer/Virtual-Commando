@@ -103,11 +103,12 @@ pub fn is_new(vm: &VcVm, display_name: &str) -> bool {
     vm.display_name() != display_name || !names_match(display_name, &internal_name_of(vm))
 }
 
-/// What to do with names that did not match the display name before.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Others {
-    Rename,
-    Keep,
+/// A name that did not match the display name before.
+struct Other {
+    old: String,
+    new: String,
+    /// `None` for the internal name.
+    path: Option<String>,
 }
 
 /// Shows the new name at once. The internal one and those of the files follow
@@ -136,30 +137,34 @@ pub fn rename(view: &VcMainView, vm: &VcVm, display_name: &str) {
                 tracing::warn!("Cannot look at the files: {}", error.full_text());
                 Vec::new()
             });
-            let mut different: Vec<(String, String)> = files
+            let mut others: Vec<Other> = files
                 .iter()
                 .filter(|file| !in_step || !file.follows)
-                .map(|file| (file_name(&file.from), file_name(&file.to)))
+                .map(|file| Other {
+                    old: file_name(&file.from),
+                    new: file_name(&file.to),
+                    path: Some(file.from.clone()),
+                })
                 .collect();
             if !in_step && old != new {
-                different.insert(0, (old, new.clone()));
+                let internal = Other {
+                    old: old.clone(),
+                    new: new.clone(),
+                    path: None,
+                };
+                others.insert(0, internal);
             }
-            let others = if different.is_empty() {
-                Others::Keep
-            } else {
-                match settings::app().string("rename-others").as_str() {
-                    "always" => Others::Rename,
-                    "never" => Others::Keep,
-                    _ => match ask_about_others(&view, &different).await {
-                        Some(others) => others,
-                        None => return,
-                    },
-                }
+            let answer = settings::app().string("rename-others");
+            let chosen = match answer.as_str() {
+                "always" => vec![true; others.len()],
+                "never" => vec![false; others.len()],
+                _ if others.is_empty() => Vec::new(),
+                _ => match ask_about_others(&view, &others).await {
+                    Some(chosen) => chosen,
+                    None => return,
+                },
             };
-            let name = (in_step || others == Others::Rename).then_some(NewName {
-                name: new,
-                all_files: others == Others::Rename,
-            });
+            let name = new_names(in_step, old, new, others, &chosen);
             let busy = vm.mark_busy(gettext("Renaming…"));
             let result = provider.rename(&vm.id(), &display_name, name).await;
             drop(busy);
@@ -174,19 +179,54 @@ fn file_name(path: &str) -> String {
     path.rsplit('/').next().unwrap_or(path).to_owned()
 }
 
-/// `None` if the user does not want to rename anything any more.
-async fn ask_about_others(view: &VcMainView, names: &[(String, String)]) -> Option<Others> {
+/// `None` if only the display name changes.
+fn new_names(
+    in_step: bool,
+    old: String,
+    new: String,
+    others: Vec<Other>,
+    chosen: &[bool],
+) -> Option<NewName> {
+    if !in_step && !chosen.contains(&true) {
+        return None;
+    }
+    let mut names = NewName::new(&new);
+    for (other, &is_chosen) in others.into_iter().zip(chosen) {
+        match (other.path, is_chosen) {
+            (Some(path), true) => names.files.push(path),
+            (Some(path), false) => names.keep.push(path),
+            (None, true) => {}
+            (None, false) => names.name.clone_from(&old),
+        }
+    }
+    Some(names)
+}
+
+/// Which of them to rename. `None` if the user does not want to rename anything
+/// any more.
+async fn ask_about_others(view: &VcMainView, others: &[Other]) -> Option<Vec<bool>> {
     let list = gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::None)
         .css_classes(["boxed-list"])
         .build();
-    for (old, new) in names {
+    let mut checks = Vec::new();
+    for other in others {
+        let check = gtk::CheckButton::builder()
+            .valign(gtk::Align::Center)
+            .build();
+        let kind = match other.path {
+            Some(_) => String::new(),
+            None => format!("{}\n", gettext("Internal name")),
+        };
         let row = adw::ActionRow::builder()
             .use_markup(false)
-            .title(old)
-            .subtitle(format!("→ {new}"))
+            .title(&other.old)
+            .subtitle(format!("{kind}→ {}", other.new))
+            .activatable_widget(&check)
             .build();
+        row.add_prefix(&check);
         list.append(&row);
+        checks.push(check);
     }
     let scrolled = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
@@ -209,23 +249,57 @@ async fn ask_about_others(view: &VcMainView, names: &[(String, String)]) -> Opti
         ))
         .extra_child(&content)
         .close_response("cancel")
-        .default_response("rename")
+        .default_response("all")
         .build();
     dialog.add_response("cancel", &gettext("_Cancel"));
-    dialog.add_response("keep", &gettext("_Keep Them"));
-    dialog.add_response("rename", &gettext("_Rename Them"));
-    dialog.set_response_appearance("rename", adw::ResponseAppearance::Suggested);
-    let (others, choice) = match dialog.choose_future(Some(view)).await.as_str() {
-        "rename" => (Others::Rename, "always"),
-        "keep" => (Others::Keep, "never"),
+    dialog.add_response("chosen", &gettext("_Keep Them"));
+    dialog.add_response("all", &gettext("_Rename All"));
+    dialog.set_response_appearance("all", adw::ResponseAppearance::Suggested);
+    let chosen = {
+        let checks = checks.clone();
+        move || -> Vec<bool> { checks.iter().map(CheckButtonExt::is_active).collect() }
+    };
+    for check in &checks {
+        let chosen = chosen.clone();
+        check.connect_toggled(glib::clone!(
+            #[weak]
+            dialog,
+            #[weak]
+            dont_ask,
+            move |_| {
+                let chosen = chosen();
+                let has_some = chosen.contains(&true);
+                let label = if has_some {
+                    gettext("Rename _Selected")
+                } else {
+                    gettext("_Keep Them")
+                };
+                dialog.set_response_label("chosen", &label);
+                // There is no such answer for the next time.
+                let is_mixed = has_some && chosen.contains(&false);
+                dont_ask.set_sensitive(!is_mixed);
+                if is_mixed {
+                    dont_ask.set_active(false);
+                }
+            }
+        ));
+    }
+    let chosen = match dialog.choose_future(Some(view)).await.as_str() {
+        "all" => vec![true; others.len()],
+        "chosen" => chosen(),
         _ => return None,
     };
+    let answer = if chosen.contains(&true) {
+        "always"
+    } else {
+        "never"
+    };
     if dont_ask.is_active()
-        && let Err(error) = settings::app().set_string("rename-others", choice)
+        && let Err(error) = settings::app().set_string("rename-others", answer)
     {
         tracing::warn!("Could not save the answer: {error}");
     }
-    Some(others)
+    Some(chosen)
 }
 
 impl VcRenameDialog {

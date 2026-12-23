@@ -224,12 +224,7 @@ fn check_rename(connection: &Arc<dyn Connection>, model: &mut Model, vm: &VmId) 
     let old = model.vms[vm].name.clone();
     let new = format!("{old} renamed");
     let real = internal_name(&new);
-    let name = |name: &str| {
-        Some(NewName {
-            name: name.into(),
-            all_files: false,
-        })
-    };
+    let name = |name: &str| Some(NewName::new(name));
     if !capabilities.rename {
         let error =
             block_on(connection.rename(vm, &new, name(&real))).expect_err("not in capabilities");

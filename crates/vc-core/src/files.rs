@@ -60,13 +60,34 @@ pub enum KeepReason {
     OutOfReach,
 }
 
-/// The new internal name of a VM.
+/// The new names of a VM and its files. The files with the internal name of the
+/// VM until now follow by themselves.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewName {
+    /// The internal name, or the one until now if only files change.
     pub name: String,
-    /// Also rename the files whose names have nothing to do with the old name.
-    /// The others always change with it.
-    pub all_files: bool,
+    /// What the files are named after.
+    pub file_name: String,
+    /// The paths of other files that change too.
+    pub files: Vec<String>,
+    /// The paths of files that do not change.
+    pub keep: Vec<String>,
+}
+
+impl NewName {
+    /// The VM and the files that follow it.
+    pub fn new(name: &str) -> Self {
+        Self {
+            name: name.into(),
+            file_name: name.into(),
+            files: Vec::new(),
+            keep: Vec::new(),
+        }
+    }
+
+    pub fn applies_to(&self, file: &RenameFile) -> bool {
+        self.files.contains(&file.from) || (file.follows && !self.keep.contains(&file.from))
+    }
 }
 
 /// A file that can get a new name together with its VM.

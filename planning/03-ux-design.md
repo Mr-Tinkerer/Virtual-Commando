@@ -171,7 +171,7 @@ Three columns, collapsing to one column on narrow windows. The Hardware and Perf
    **Renaming** uses two libvirt fields. The **display name** (`<title>`) is shown everywhere in the app and can change at any time. The **internal name** (`<name>`) is what `virsh` and the files use, and it can only change while the VM is shut off. On a running VM, Rename changes the display name right away, and the row says "Still called *old-name* in other tools until it shuts down". The rest follows at the next shutdown.
 
    - If the internal name matched the old display name, it changes with it, and nobody is asked. The same goes for the files of the VM: its disks, the files of its snapshots, and its UEFI settings.
-   - If the internal name or some files did not match, the app asks **Rename These Too?** and lists old → new names, with Rename Them, Keep Them, Cancel, and "Do not ask again". Preferences → Renaming changes that answer later.
+   - If the internal name or some files did not match, the app asks **Rename These Too?** and lists old → new names with a checkbox each. The buttons are Rename All, Rename Selected (Keep Them when nothing is selected) and Cancel. "Do not ask again" is only there for all or none. Preferences → Renaming changes that answer later.
    - Files that something else uses, such as base images and shared disks, are never renamed. Files on another computer are out of reach.
    - Files in a folder that only the administrator can change need the administrator's password.
 

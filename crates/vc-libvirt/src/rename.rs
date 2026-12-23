@@ -22,7 +22,7 @@ use virtual_commando_core::{
     ErrorDetail, ErrorKind, NewName, RenameFile, VcError, VmId, check_display_name,
     is_internal_name, renamed_file,
 };
-use virtual_commando_xml::{Disk, DiskSource, DomainDef, Element, SnapshotDef, VolumeDef};
+use virtual_commando_xml::{AppData, Disk, DiskSource, DomainDef, Element, SnapshotDef, VolumeDef};
 
 use crate::apply::read_for_edit;
 use crate::delete::{Users, source_path, with_volume};
@@ -48,12 +48,36 @@ pub fn rename(
         return Err(VcError::internal("not an internal name"));
     }
     change(connect, id, |definition| {
-        let new = new.filter(|new| new.all_files || definition.name() != Some(new.name.as_str()));
+        let new =
+            new.filter(|new| !new.files.is_empty() || definition.name() != Some(new.name.as_str()));
         definition.set_title(Some(display_name));
         let mut data = definition.app_data();
-        data.rename_all_files = new.as_ref().is_some_and(|new| new.all_files);
-        data.pending_rename = new.map(|new| new.name);
+        set_pending(&mut data, new);
         definition.set_app_data(&data);
+    })
+}
+
+fn set_pending(data: &mut AppData, new: Option<NewName>) {
+    let (name, file_name, files, keep) = match new {
+        Some(new) => {
+            let other = (new.file_name != new.name).then_some(new.file_name);
+            (Some(new.name), other, new.files, new.keep)
+        }
+        None => Default::default(),
+    };
+    data.pending_rename = name;
+    data.pending_file_name = file_name;
+    data.rename_files = files;
+    data.keep_files = keep;
+}
+
+fn pending(data: AppData) -> Option<NewName> {
+    let name = data.pending_rename?;
+    Some(NewName {
+        file_name: data.pending_file_name.unwrap_or_else(|| name.clone()),
+        name,
+        files: data.rename_files,
+        keep: data.keep_files,
     })
 }
 
@@ -91,30 +115,33 @@ pub fn finish(connect: &Connect, id: &VmId, job: &mut JobContext) -> Result<(), 
         return Err(VcError::cancelled());
     }
     let definition = read_for_edit(connect, id)?;
-    let data = definition.app_data();
     // Another connection was faster.
-    let Some(name) = data.pending_rename else {
+    let Some(new) = pending(definition.app_data()) else {
         return Err(VcError::cancelled());
     };
+    let name = new.name.clone();
+    let has_new_name = definition.name() != Some(name.as_str());
     let forget = || {
         change(connect, id, |definition| {
             let mut data = definition.app_data();
-            data.pending_rename = None;
-            data.rename_all_files = false;
+            set_pending(&mut data, None);
             definition.set_app_data(&data);
         })
     };
 
     let files = Files::find(connect, &domain, &definition, id);
-    let moves = files.map(|files| files.moves(connect, &definition, &name, data.rename_all_files));
+    let moves = files.map(|files| files.moves(connect, &definition, &new));
     let (moves, mut files_error) = match moves {
         Ok(moves) => (moves, None),
         Err(error) => (Vec::new(), Some(error)),
     };
-    let mut steps = vec![JobStep {
-        title: gettext("Virtual machine"),
-        detail: name.clone(),
-    }];
+    let mut steps = Vec::new();
+    if has_new_name {
+        steps.push(JobStep {
+            title: gettext("Virtual machine"),
+            detail: name.clone(),
+        });
+    }
     let files = moves.iter().filter(|file| file.from != file.to);
     steps.extend(files.map(|file| JobStep {
         title: file_name(&file.from).into(),
@@ -133,9 +160,7 @@ pub fn finish(connect: &Connect, id: &VmId, job: &mut JobContext) -> Result<(), 
     if domain.is_active().map_err(virt)? {
         return Err(VcError::cancelled());
     }
-    if definition.name() != Some(name.as_str())
-        && let Err(error) = domain.rename(&name, 0)
-    {
+    if has_new_name && let Err(error) = domain.rename(&name, 0) {
         drop(mover);
         // Someone may have started it just now.
         if domain.is_active().is_ok_and(|active| active) {
@@ -151,7 +176,7 @@ pub fn finish(connect: &Connect, id: &VmId, job: &mut JobContext) -> Result<(), 
         return Err(virt(error));
     }
     if let Some(mover) = mover {
-        job.step(1);
+        job.step(usize::from(has_new_name));
         let paths = moves
             .iter()
             .map(|file| (file.from.clone(), file.to.clone()));
@@ -169,9 +194,13 @@ pub fn finish(connect: &Connect, id: &VmId, job: &mut JobContext) -> Result<(), 
     match files_error {
         None => Ok(()),
         Some(error) => {
-            let text = gettext(
-                "The virtual machine has its new name, but its files keep the old ones. {reason}",
-            );
+            let text = if has_new_name {
+                gettext(
+                    "The virtual machine has its new name, but its files keep the old ones. {reason}",
+                )
+            } else {
+                gettext("The files keep their old names. {reason}")
+            };
             let detail = error.detail().cloned();
             let error = VcError::new(ErrorKind::Failed, text.replace("{reason}", error.summary()));
             Err(match detail {
@@ -351,9 +380,9 @@ impl Files {
         files
     }
 
-    fn moves(&self, connect: &Connect, definition: &DomainDef, name: &str, all: bool) -> Vec<Move> {
-        let mut new = self.new_names(connect, definition, name);
-        new.retain(|file| file.follows || all);
+    fn moves(&self, connect: &Connect, definition: &DomainDef, names: &NewName) -> Vec<Move> {
+        let mut new = self.new_names(connect, definition, &names.file_name);
+        new.retain(|file| names.applies_to(file));
         let new_path = |path: &str| {
             let file = new.iter().find(|file| file.from == path);
             file.map(|file| file.to.clone())
@@ -381,7 +410,7 @@ impl Files {
         if connect.uri().is_ok_and(|uri| uri.contains(":///"))
             && let Some(path) = definition.nvram()
             && let Some((folder, file)) = path.rsplit_once('/')
-            && let Some(new) = renamed_file(file, old, name)
+            && let Some(new) = renamed_file(file, old, &names.name)
             && new != file
         {
             let nvram = Move {

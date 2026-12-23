@@ -14,8 +14,12 @@ pub struct AppData {
     pub notes: Option<String>,
     /// The internal name it gets at its next shutdown.
     pub pending_rename: Option<String>,
-    /// Then all its files get new names, and not only those with its old one.
-    pub rename_all_files: bool,
+    /// What its files are named after then, if it is not that.
+    pub pending_file_name: Option<String>,
+    /// The files that get new names then, besides those with its old one.
+    pub rename_files: Vec<String>,
+    /// The files that keep their names then.
+    pub keep_files: Vec<String>,
     /// The console to use instead of the default, such as `spice`.
     pub console: Option<String>,
 }
@@ -25,14 +29,21 @@ impl AppData {
     pub const PREFIX: &str = "vc";
 
     const FAVOURITE: &str = "favourite";
-    const ALL_FILES: &str = "rename-all-files";
 
-    fn texts(&self) -> [(&'static str, &Option<String>); 5] {
+    fn lists(&self) -> [(&'static str, &Vec<String>); 2] {
+        [
+            ("rename-file", &self.rename_files),
+            ("keep-file", &self.keep_files),
+        ]
+    }
+
+    fn texts(&self) -> [(&'static str, &Option<String>); 6] {
         [
             ("icon", &self.icon),
             ("folder", &self.folder),
             ("notes", &self.notes),
             ("pending-rename", &self.pending_rename),
+            ("pending-file-name", &self.pending_file_name),
             ("console", &self.console),
         ]
     }
@@ -44,13 +55,21 @@ impl AppData {
             let text = find(name)?.text();
             (!text.is_empty()).then(|| text.to_owned())
         };
+        let list = |name| {
+            let all = element
+                .elements()
+                .filter(|child| child.local_name() == name);
+            all.map(|child| child.text().to_owned()).collect()
+        };
         Self {
             icon: text("icon"),
             folder: text("folder"),
             favourite: find(Self::FAVOURITE).is_some(),
             notes: text("notes"),
             pending_rename: text("pending-rename"),
-            rename_all_files: find(Self::ALL_FILES).is_some(),
+            pending_file_name: text("pending-file-name"),
+            rename_files: list("rename-file"),
+            keep_files: list("keep-file"),
             console: text("console"),
         }
     }
@@ -76,15 +95,18 @@ impl AppData {
                 element.push(Element::new(&qualified(name)).with("", new));
             }
         }
-        for (name, new, old) in [
-            (Self::FAVOURITE, self.favourite, old.favourite),
-            (Self::ALL_FILES, self.rename_all_files, old.rename_all_files),
-        ] {
+        for ((name, new), (_, old)) in self.lists().into_iter().zip(old.lists()) {
             if new != old {
                 element.remove_all(|child| child.local_name() == name);
-                if new {
-                    element.push(Element::new(&qualified(name)));
+                for text in new {
+                    element.push(Element::new(&qualified(name)).with("", text));
                 }
+            }
+        }
+        if self.favourite != old.favourite {
+            element.remove_all(|child| child.local_name() == Self::FAVOURITE);
+            if self.favourite {
+                element.push(Element::new(&qualified(Self::FAVOURITE)));
             }
         }
     }

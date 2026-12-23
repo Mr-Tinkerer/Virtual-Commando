@@ -324,9 +324,20 @@ impl Connection for LibvirtConnection {
     fn finish_rename(&self, vm: &VmSummary) -> JobHandle {
         let new = vm.pending_rename.as_deref().unwrap_or(&vm.name);
         let text = |text: String| text.replace("{old}", &vm.name).replace("{new}", new);
+        let (title, done) = if new == vm.name {
+            (
+                gettext("Renaming the files of {old}"),
+                gettext("The files of {old} have new names"),
+            )
+        } else {
+            (
+                gettext("Renaming {old} to {new}"),
+                gettext("{old} is now called {new}"),
+            )
+        };
         let spec = JobSpec {
-            title: text(gettext("Renaming {old} to {new}")),
-            done: text(gettext("{old} is now called {new}")),
+            title: text(title),
+            done: text(done),
             can_cancel: false,
         };
         self.job(spec, &vm.id, rename::finish)

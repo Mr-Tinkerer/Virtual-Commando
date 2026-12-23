@@ -37,6 +37,16 @@ fn answer(app: &App, response: &str) {
     settle();
 }
 
+fn check_buttons(widget: &gtk::Widget) -> Vec<gtk::CheckButton> {
+    let mut found: Vec<_> = widget.downcast_ref().cloned().into_iter().collect();
+    let mut child = widget.first_child();
+    while let Some(widget) = child {
+        found.extend(check_buttons(&widget));
+        child = widget.next_sibling();
+    }
+    found
+}
+
 /// The labels in a menu, with those of its sections.
 fn entries(menu: &impl IsA<gio::MenuModel>) -> Vec<String> {
     let mut found = Vec::new();
@@ -471,10 +481,12 @@ fn other_names_only_change_after_a_question() {
     let rename = |name: &str| rename_dialog::rename(&app.view, &vm, name);
     let last = || app.host.renames().last().cloned().flatten();
     let is_done = |name: &str| vm.display_name() == name && vm.busy().is_none();
-    let new = |name: &str, all_files| {
-        let name = name.into();
-        Some(NewName { name, all_files })
+    let new = |name: &str, files: &[&str]| {
+        let mut new = NewName::new(name);
+        new.files = files.iter().map(|&file| file.into()).collect();
+        Some(new)
     };
+    let web = "/images/web.qcow2";
 
     // The disk has the name of the VM, so there is nothing to ask.
     let plan = DeletePlan {
@@ -484,7 +496,7 @@ fn other_names_only_change_after_a_question() {
     app.host.set_files(&vm.id(), plan);
     rename("mail 1");
     wait_until(|| is_done("mail 1") && vm.with(|vm| vm.name == "mail_1"));
-    assert_eq!(last(), new("mail_1", false));
+    assert_eq!(last(), new("mail_1", &[]));
 
     // The disk still has the old one here, because nothing moves it.
     rename("mail 2");
@@ -494,9 +506,9 @@ fn other_names_only_change_after_a_question() {
     assert_eq!(vm.display_name(), "mail 1");
     rename("mail 2");
     wait_until(|| app.dialog().is_some());
-    answer(&app, "rename");
+    answer(&app, "all");
     wait_until(|| is_done("mail 2"));
-    assert_eq!(last(), new("mail_2", true));
+    assert_eq!(last(), new("mail_2", &[web]));
 
     // Now the internal name is different.
     app.host
@@ -507,15 +519,40 @@ fn other_names_only_change_after_a_question() {
         answer(&app, response);
     };
     rename("Next");
-    choose("keep");
+    choose("chosen");
     wait_until(|| is_done("Next"));
     assert_eq!(last(), None);
     assert_eq!(vm.with(|vm| vm.name.clone()), "mail_2");
+
+    // Only the file, and not the internal name.
+    rename("Again");
+    wait_until(|| app.dialog().is_some());
+    let dialog = app
+        .dialog()
+        .unwrap()
+        .downcast::<adw::AlertDialog>()
+        .unwrap();
+    assert_eq!(dialog.response_label("chosen"), "_Keep Them");
+    let checks = check_buttons(dialog.upcast_ref());
+    assert_eq!(checks.len(), 3);
+    checks[1].set_active(true);
+    assert_eq!(dialog.response_label("chosen"), "Rename _Selected");
+    assert!(!checks[2].is_sensitive());
+    answer(&app, "chosen");
+    wait_until(|| is_done("Again"));
+    let only_file = NewName {
+        name: "mail_2".into(),
+        file_name: "Again".into(),
+        files: vec![web.into()],
+        keep: Vec::new(),
+    };
+    assert_eq!(last(), Some(only_file));
+
     settings::app()
         .set_string("rename-others", "always")
         .unwrap();
     rename("Last");
     wait_until(|| is_done("Last") && vm.with(|vm| vm.name == "Last"));
-    assert_eq!(last(), new("Last", true));
+    assert_eq!(last(), new("Last", &[web]));
     settings::app().reset("rename-others");
 }

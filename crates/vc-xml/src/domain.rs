@@ -1251,7 +1251,9 @@ mod tests {
             favourite: true,
             notes: Some("line 1\nline 2".into()),
             pending_rename: Some("new".into()),
-            rename_all_files: true,
+            pending_file_name: Some("files".into()),
+            rename_files: vec!["/images/a & b.qcow2".into(), "/images/c".into()],
+            keep_files: vec!["/images/d".into()],
             console: None,
         };
         domain.set_app_data(&data);
