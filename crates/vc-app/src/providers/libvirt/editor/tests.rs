@@ -481,6 +481,25 @@ fn sliders_and_numbers_show_the_same() {
 }
 
 #[gtk::test]
+fn another_image_format_needs_a_yes() {
+    let setup = Setup::new(None);
+    setup.show(Page::Device(DeviceRef::new("disk", 0)));
+    let format = || setup.definition().disks().next().unwrap().format();
+    let row: adw::ComboRow = setup.row("Image format");
+    let before = format();
+    let old = row.selected();
+    row.set_selected(old + 1);
+    wait_until(|| open_dialog().is_some());
+    assert_eq!((format(), row.selected()), (before.clone(), old));
+    answer(&open_dialog().unwrap(), "change");
+    assert_ne!(format(), before);
+    // Back to what is right.
+    row.set_selected(old);
+    assert_eq!(format(), before);
+    assert!(open_dialog().is_none());
+}
+
+#[gtk::test]
 fn the_boot_order_has_its_own_xml() {
     let setup = Setup::new(None);
     setup.show(Page::Boot);
@@ -521,27 +540,31 @@ fn another_kind_of_firmware_needs_a_yes() {
     let before = Some(uefi);
     let other = 0;
     assert_eq!(row.selected(), 1);
-    // Without the main window, it has a window of its own.
-    let dialog = || {
-        let windows = gtk::Window::list_toplevels();
-        let mut windows = windows.iter().filter_map(find_dialog);
-        windows.next()
-    };
     for (response, is_changed) in [("cancel", false), ("change", true)] {
         row.set_selected(other);
-        wait_until(|| dialog().is_some());
+        wait_until(|| open_dialog().is_some());
         assert_eq!(setup.definition().firmware(), before);
         assert_ne!(row.selected(), other);
-        let dialog = dialog().unwrap();
-        dialog.emit_by_name_with_details::<()>(
-            "response",
-            gtk::glib::Quark::from_str(response),
-            &[&response],
-        );
-        dialog.force_close();
-        settle();
+        answer(&open_dialog().unwrap(), response);
         assert_eq!(setup.definition().firmware() != before, is_changed);
     }
+}
+
+/// Without the main window, it has a window of its own.
+fn open_dialog() -> Option<adw::AlertDialog> {
+    let windows = gtk::Window::list_toplevels();
+    let mut dialogs = windows.iter().filter_map(find_dialog);
+    dialogs.next()
+}
+
+fn answer(dialog: &adw::AlertDialog, response: &str) {
+    dialog.emit_by_name_with_details::<()>(
+        "response",
+        gtk::glib::Quark::from_str(response),
+        &[&response],
+    );
+    dialog.force_close();
+    settle();
 }
 
 fn find_dialog(widget: &gtk::Widget) -> Option<adw::AlertDialog> {

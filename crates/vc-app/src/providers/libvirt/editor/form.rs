@@ -560,6 +560,20 @@ impl Form {
     }
 }
 
+/// A dialog for `choice_with_warning`.
+pub fn warning(heading: &str, body: &str, change: &str) -> adw::AlertDialog {
+    let dialog = adw::AlertDialog::builder()
+        .heading(heading)
+        .body(body)
+        .close_response("cancel")
+        .default_response("cancel")
+        .build();
+    dialog.add_response("cancel", &gettext("_Cancel"));
+    dialog.add_response("change", change);
+    dialog.set_response_appearance("change", adw::ResponseAppearance::Destructive);
+    dialog
+}
+
 /// Where a slider up to `max` has a label: the last few powers of two, so that
 /// they do not touch each other.
 fn marks(max: u64) -> impl Iterator<Item = u64> {

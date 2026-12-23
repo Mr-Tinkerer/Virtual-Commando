@@ -168,16 +168,8 @@ fn firmware_warning(domain: &DomainDef, new: Firmware) -> Option<adw::AlertDialo
             ),
         )
     };
-    let dialog = adw::AlertDialog::builder()
-        .heading(heading)
-        .body(body)
-        .close_response("cancel")
-        .default_response("cancel")
-        .build();
-    dialog.add_response("cancel", &gettext("_Cancel"));
-    dialog.add_response("change", &gettext("Change _Firmware"));
-    dialog.set_response_appearance("change", adw::ResponseAppearance::Destructive);
-    Some(dialog)
+    let label = gettext("Change _Firmware");
+    Some(form::warning(&heading, &body, &label))
 }
 
 fn is_uefi(domain: &DomainDef) -> bool {

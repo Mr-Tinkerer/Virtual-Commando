@@ -479,6 +479,25 @@ fn bus(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef, removable:
     );
 }
 
+fn format_warning(
+    edit: &DomainEdit,
+    place: &DeviceRef,
+    new: &DiskFormat,
+) -> Option<adw::AlertDialog> {
+    let saved = super::follow(place, &edit.definition, edit.original())
+        .and_then(|place| Disk(edit.original().device(&place)?).format());
+    // Back to what it was.
+    if saved.as_ref() == Some(new) {
+        return None;
+    }
+    let format = |text: String| text.replace("{format}", new.as_str());
+    let heading = format(gettext("Read the Image as {format}?"));
+    let body = format(gettext(
+        "This does not convert the image. It only tells QEMU how to read it. If the image is something other than {format}, the virtual machine cannot start from it, and writing to it can destroy its data.",
+    ));
+    Some(form::warning(&heading, &body, &gettext("Change _Format")))
+}
+
 /// "Default" and then everything that this version knows.
 fn options<T: Clone>(known: &[T]) -> Vec<Option<T>> {
     [None]
@@ -493,9 +512,9 @@ fn advanced(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef, remov
         let place = place.clone();
         move |editor| target(editor, &place).unwrap_or_default()
     });
-    form.choice(
+    let format = form.choice_with_warning(
         &gettext("Image format"),
-        &gettext("This has to match what is in the image"),
+        &gettext("This has to match what is in the image. Changing it does not convert the image."),
         key(&["driver@type"]),
         vec![
             Some(DiskFormat::Qcow2),
@@ -509,7 +528,17 @@ fn advanced(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef, remov
         set_to(place, |disk, format: &Option<DiskFormat>| {
             Disk(disk).set_format(format.clone());
         }),
+        {
+            let place = place.clone();
+            move |edit, format| format_warning(edit, &place, format.as_ref()?)
+        },
     );
+    // A new image gets the format that is chosen for it.
+    let is_new = {
+        let place = place.clone();
+        move |edit: &DomainEdit| new_volume(edit, &place).is_some()
+    };
+    form.show_if(&format, move |edit| !is_new(edit));
     if !removable {
         form.choice(
             &gettext("Cache"),
