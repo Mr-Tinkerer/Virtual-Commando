@@ -147,4 +147,4 @@ The [README](README.md#building) has the steps to build and run the app. CI also
 
 ## Keeping this file useful
 
-Update this file when a command or rule in it changes, and make the same change to [CONTRIBUTING.md](CONTRIBUTING.md) in the same commit. It has the same rules in a more casual tone. If the two ever disagree, this file wins. Keep it short, and put long explanations in the planning docs.
+Update this file when a command or rule in it changes, and update [CONTRIBUTING.md](CONTRIBUTING.md) in the same commit if it covers that rule. CONTRIBUTING.md is the shorter version for people: it leaves out rules that are obvious or only meant for agents, and its tone is one adult talking to another. If the two ever disagree, this file wins. Keep it short, and put long explanations in the planning docs.
