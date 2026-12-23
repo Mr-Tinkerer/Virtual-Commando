@@ -676,25 +676,41 @@ fn show_all_text(row: &adw::ComboRow) {
     });
     row.set_factory(Some(&factory));
 
-    row.set_list_factory(Some(&list_factory(HashMap::new())));
+    grey_out(row, HashMap::new());
 }
 
 /// Makes some options of a list grey. They cannot be chosen, and have a short
 /// reason behind them.
 pub fn grey_out(row: &adw::ComboRow, reasons: HashMap<u32, String>) {
-    row.set_list_factory(Some(&list_factory(reasons)));
+    row.set_list_factory(Some(&list_factory(row, reasons)));
 }
 
-fn list_factory(reasons: HashMap<u32, String>) -> gtk::SignalListItemFactory {
-    let factory = text_factory(|item, label| {
+fn list_factory(row: &adw::ComboRow, reasons: HashMap<u32, String>) -> gtk::SignalListItemFactory {
+    let row = row.downgrade();
+    let factory = text_factory(move |item, label| {
         let check = gtk::Image::builder()
             .icon_name("object-select-symbolic")
             .accessible_role(gtk::AccessibleRole::Presentation)
             .build();
-        item.bind_property("selected", &check, "opacity")
-            .transform_to(|_, is_selected: bool| Some(f64::from(u8::from(is_selected))))
-            .sync_create()
-            .build();
+        // What the list itself calls selected is the option under the pointer.
+        let mark = {
+            let (row, item, check) = (row.clone(), item.downgrade(), check.downgrade());
+            move || {
+                if let (Some(row), Some(item), Some(check)) =
+                    (row.upgrade(), item.upgrade(), check.upgrade())
+                {
+                    let option = item.item();
+                    let is_chosen = option.is_some() && option == row.selected_item();
+                    check.set_opacity(f64::from(u8::from(is_chosen)));
+                }
+            }
+        };
+        item.connect_item_notify({
+            let mark = mark.clone();
+            move |_| mark()
+        });
+        // The list can stay in memory while it is closed.
+        check.connect_map(move |_| mark());
         let content = gtk::Box::builder().spacing(6).build();
         content.append(label);
         content.append(&check);
