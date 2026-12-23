@@ -1,9 +1,13 @@
+#!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Virtual Commando contributors
 #
 # Moves the files of a VM, for rename.rs. It may run as root, so it only does
 # what its arguments say. Afterwards it waits for "keep", and undoes everything
 # if anything else comes, also when the app is gone.
+#
+# It is also installed as "rename-files", because polkit can only show a text of
+# our own for a program that is installed.
 #
 # Seven arguments for each file:
 # 1 old path, 2 new path (or the same), 3 "optional" if it may be missing,

@@ -11,6 +11,7 @@ project(
 app_id = 'io.github.Mr_Tinkerer.VirtualCommando'
 bindir = get_option('prefix') / get_option('bindir')
 datadir = get_option('prefix') / get_option('datadir')
+helperdir = get_option('prefix') / get_option('libexecdir') / 'virtual-commando'
 localedir = get_option('prefix') / get_option('localedir')
 pkgdatadir = datadir / 'virtual-commando'
 
@@ -45,6 +46,7 @@ custom_target(
     '@OUTPUT@',
   ],
   env: {
+    'VC_HELPER_DIR': helperdir,
     'VC_LOCALE_DIR': localedir,
     'VC_PKG_DATA_DIR': pkgdatadir,
   },

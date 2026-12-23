@@ -283,7 +283,7 @@ This section is the first implementation of the section 3 contract. `LibvirtConn
 - **There are no events for autostart and IP addresses.** After changing autostart, the provider reads the VM again. IP addresses are read every few seconds while they are on the screen.
 - **`virDomainUndefineFlags` has to be told whether to keep or delete the NVRAM and TPM state,** and it can't delete disks at all. Those go through their storage pool, or through a temporary pool for files outside of one.
 
-- **libvirt can't rename files, but it accepts new paths.** `rename.rs` moves the files with a small shell script (through `pkexec` if the folder needs it), fixes the backing files with `qemu-img rebase -u`, and then defines the VM and its snapshots again. The script waits for the result and moves everything back if the app fails or is gone. Reverting to internal and external snapshots still works afterwards.
+- **libvirt can't rename files, but it accepts new paths.** `rename.rs` moves the files with a small shell script (through `pkexec` if the folder needs it; the installed copy has a polkit action, so that the password dialog says what it is for), fixes the backing files with `qemu-img rebase -u`, and then defines the VM and its snapshots again. The script waits for the result and moves everything back if the app fails or is gone. Reverting to internal and external snapshots still works afterwards.
 - **libvirt doesn't know every overlay.** A file can be the base of another one that no VM and no pool lists. Before the app deletes or renames a file, it also looks at the images next to it.
 
 **Learned in M4 (2026-12-22):**

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-FileCopyrightText: 2026 Virtual Commando contributors -->
+<!DOCTYPE policyconfig PUBLIC
+  "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Virtual Commando</vendor>
+  <vendor_url>https://github.com/Mr-Tinkerer/virtual-commando</vendor_url>
+  <icon_name>io.github.Mr_Tinkerer.VirtualCommando</icon_name>
+  <!-- As strict as pkexec without this file. Only the text is nicer. -->
+  <action id="io.github.Mr_Tinkerer.VirtualCommando.rename-files">
+    <description>Rename the files of a virtual machine</description>
+    <message>Authentication is needed to rename the files of a virtual machine</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">@helperdir@/rename-files</annotate>
+  </action>
+</policyconfig>

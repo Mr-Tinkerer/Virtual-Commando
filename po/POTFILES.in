@@ -69,7 +69,9 @@ crates/vc-libvirt/src/connection.rs
 crates/vc-libvirt/src/delete.rs
 crates/vc-libvirt/src/error.rs
 crates/vc-libvirt/src/open.rs
+crates/vc-libvirt/src/rename.rs
 crates/vc-libvirt/src/setup.rs
 crates/vc-libvirt/src/sync.rs
 data/io.github.Mr_Tinkerer.VirtualCommando.desktop.in
 data/io.github.Mr_Tinkerer.VirtualCommando.metainfo.xml.in
+data/io.github.Mr_Tinkerer.VirtualCommando.policy.in.in

@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, PoisonError};
 
@@ -448,6 +448,17 @@ impl Move {
     }
 }
 
+const SCRIPT: &str = include_str!("rename_files.sh");
+
+/// Where Meson installs the script. With that, polkit's password dialog says
+/// what it is for. An app that runs from its build folder may find none, or one
+/// of another version.
+fn installed_script() -> Option<PathBuf> {
+    let path = Path::new(option_env!("VC_HELPER_DIR")?).join("rename-files");
+    let is_same = std::fs::read(&path).is_ok_and(|script| script == SCRIPT.as_bytes());
+    is_same.then_some(path)
+}
+
 /// Has moved the files, and moves them back when it is dropped.
 struct Mover {
     process: Child,
@@ -455,13 +466,11 @@ struct Mover {
 
 impl Mover {
     fn start(moves: &[Move]) -> Result<Self, VcError> {
-        let script = include_str!("rename_files.sh");
-        let mut command = if moves.iter().all(Move::can_do) {
+        let is_allowed = moves.iter().all(Move::can_do);
+        let mut command = if is_allowed {
             Command::new("/bin/sh")
         } else {
-            let mut command = Command::new("pkexec");
-            command.arg("/bin/sh");
-            command
+            Command::new("pkexec")
         };
         let program = command.get_program().to_string_lossy().into_owned();
         let failed = |message: String| {
@@ -472,7 +481,17 @@ impl Mover {
                 code: "rename".into(),
             })
         };
-        command.args(["-c", script, "rename-files"]);
+        match installed_script() {
+            Some(path) if !is_allowed => {
+                command.arg(path);
+            }
+            _ => {
+                if !is_allowed {
+                    command.arg("/bin/sh");
+                }
+                command.args(["-c", SCRIPT, "rename-files"]);
+            }
+        }
         command.args(moves.iter().flat_map(Move::arguments));
         let mut process = command
             .stdin(Stdio::piped())

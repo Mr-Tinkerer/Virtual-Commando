@@ -1,0 +1,9 @@
+<?xml version="1.0"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-FileCopyrightText: 2026 Virtual Commando contributors -->
+<!-- Which parts of a polkit policy are translated. polkit has the same, but
+     only in its development package. -->
+<its:rules xmlns:its="http://www.w3.org/2005/11/its" version="2.0">
+  <its:translateRule selector="/policyconfig" translate="no"/>
+  <its:translateRule selector="//action/description | //action/message" translate="yes"/>
+</its:rules>

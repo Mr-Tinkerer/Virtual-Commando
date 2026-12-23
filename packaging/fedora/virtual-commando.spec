@@ -25,6 +25,7 @@ BuildRequires:  pkgconfig(libvirt) >= 11.3
 Requires:       adwaita-icon-theme
 Requires:       dconf
 Requires:       hicolor-icon-theme
+Recommends:     /usr/bin/pkexec
 Recommends:     /usr/bin/qemu-img
 Recommends:     /usr/bin/xmllint
 
@@ -66,7 +67,9 @@ export CARGO_NET_OFFLINE=true
 %{_datadir}/icons/hicolor/symbolic/apps/io.github.Mr_Tinkerer.VirtualCommando-symbolic.svg
 %{_datadir}/metainfo/io.github.Mr_Tinkerer.VirtualCommando.metainfo.xml
 %{_datadir}/mime/packages/io.github.Mr_Tinkerer.VirtualCommando.xml
+%{_datadir}/polkit-1/actions/io.github.Mr_Tinkerer.VirtualCommando.policy
 %{_datadir}/virtual-commando/
+%{_libexecdir}/virtual-commando/
 
 %changelog
 * Mon Dec 21 2026 Virtual Commando contributors <noreply@github.com> - 0.1.0-1
