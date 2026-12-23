@@ -218,6 +218,36 @@ fn from_qemu(message: &str) -> Option<VcError> {
         gettext(
             "QEMU may not open one of the disk images. Images in your home folder often have this problem. Move it to a storage pool, such as /var/lib/libvirt/images.",
         )
+    } else if has("virtiofsd") || has("id=chr-vu-fs") {
+        return Some(settings(
+            gettext("The program for shared folders (virtiofsd) stopped with a problem."),
+            gettext("Check that the folder exists, or choose the method “9p”."),
+            &DeviceRef::new("filesystem", 0),
+        ));
+    } else if has("passt") {
+        return Some(settings(
+            gettext("The program for user mode networking (passt) stopped with a problem."),
+            gettext("Choose “slirp” as the program, or another connection."),
+            &DeviceRef::new("interface", 0),
+        ));
+    } else if has("Image is not in") || has("invalid VMDK") || has("Unsupported VDI") {
+        return Some(settings(
+            gettext("One of the disk images has another format than the settings say."),
+            gettext("Choose the right “Image format” under Advanced."),
+            &DeviceRef::new("disk", 0),
+        ));
+    } else if has("/dev/dsp") {
+        return Some(settings(
+            gettext("This computer has no sound device for OSS, which the virtual machine needs."),
+            gettext("Choose another way in “Plays through”."),
+            &DeviceRef::new("audio", 0),
+        ));
+    } else if has("TPM device") {
+        return Some(settings(
+            gettext("The virtual machine needs the TPM of this computer, which cannot be opened."),
+            gettext("Turn the TPM on in the firmware settings, or choose the type “Emulated”."),
+            &DeviceRef::new("tpm", 0),
+        ));
     } else if has("-chardev") && has("Failed to connect to") {
         gettext(
             "The virtual machine connects to another program, but nothing answers there. Start that program first.",
@@ -366,6 +396,23 @@ mod tests {
             ("Unknown audio driver `pipewire'. Perhaps", "audio 0"),
             ("need rutabaga or udmabuf for blob resources", "video 0"),
             ("cannot open directory '/dev/dri'", "graphics 0"),
+            (
+                "-chardev socket,id=chr-vu-fs0,path=/a: Failed to connect to '/a'",
+                "filesystem 0",
+            ),
+            (
+                "Child process (passt --one-off) unexpected exit status 1",
+                "interface 0",
+            ),
+            (
+                "Could not open '/a': Image is not in qcow2 format",
+                "disk 0",
+            ),
+            (
+                "/dev/dsp not accessible: No such file or directory",
+                "audio 0",
+            ),
+            ("Could not open TPM device /dev/tpm0: No such file", "tpm 0"),
         ] {
             assert_eq!(page(&from_qemu(message).unwrap()), Some(wanted));
         }
