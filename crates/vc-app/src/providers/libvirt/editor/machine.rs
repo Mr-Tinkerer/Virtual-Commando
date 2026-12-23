@@ -107,7 +107,7 @@ fn firmware(form: &Rc<Form>, editor: &VcHardwareEditor) {
     }
     let help =
         gettext("An installed guest usually only starts with the firmware it was installed with");
-    form.choice(
+    form.choice_with_warning(
         &gettext("Firmware"),
         &help,
         Key::Setting("os", PATHS),
@@ -119,6 +119,7 @@ fn firmware(form: &Rc<Form>, editor: &VcHardwareEditor) {
                 edit.definition.set_firmware(firmware);
             }
         },
+        |edit, firmware| firmware_warning(&edit.definition, (*firmware)?),
     );
     let row = form.info(
         &gettext("UEFI settings file"),
@@ -139,6 +140,41 @@ fn firmware(form: &Rc<Form>, editor: &VcHardwareEditor) {
         "Start with new UEFI settings. The old file stays.",
     )));
     form.show_if(&button, |edit| edit.definition.nvram().is_some());
+}
+
+/// BIOS and UEFI start a disk in different ways. Secure Boot does not matter
+/// for that.
+fn firmware_warning(domain: &DomainDef, new: Firmware) -> Option<adw::AlertDialog> {
+    let has_disk = domain.disks().any(|disk| !disk.is_removable());
+    let becomes_uefi = new != Firmware::Bios;
+    if !has_disk || is_uefi(domain) == becomes_uefi {
+        return None;
+    }
+    let (heading, body) = if becomes_uefi {
+        (
+            gettext("Change the Firmware to UEFI?"),
+            gettext(
+                "A system that was installed with BIOS may not start any more, unless its disk is converted first: it needs a GPT partition table and an EFI system partition. Back up the disk before you do that. You can change back to BIOS at any time.",
+            ),
+        )
+    } else {
+        (
+            gettext("Change the Firmware to BIOS?"),
+            gettext(
+                "A system that was installed with UEFI may not start any more, unless its disk is converted first: it needs a boot loader for BIOS. Back up the disk before you do that. You can change back to UEFI at any time.",
+            ),
+        )
+    };
+    let dialog = adw::AlertDialog::builder()
+        .heading(heading)
+        .body(body)
+        .close_response("cancel")
+        .default_response("cancel")
+        .build();
+    dialog.add_response("cancel", &gettext("_Cancel"));
+    dialog.add_response("change", &gettext("Change _Firmware"));
+    dialog.set_response_appearance("change", adw::ResponseAppearance::Destructive);
+    Some(dialog)
 }
 
 fn is_uefi(domain: &DomainDef) -> bool {

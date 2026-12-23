@@ -220,6 +220,23 @@ impl Form {
         get: impl Fn(&DomainEdit) -> T + 'static,
         set: impl Fn(&mut DomainEdit, &T) + 'static,
     ) -> adw::ComboRow {
+        self.choice_with_warning(title, help, key, options, label, get, set, |_, _| None)
+    }
+
+    /// Like `choice`, but `warn` can make a dialog that is shown before a value
+    /// is used. Its response for that is "change".
+    #[expect(clippy::too_many_arguments, reason = "every row needs all of them")]
+    pub fn choice_with_warning<T: Clone + PartialEq + 'static>(
+        self: &Rc<Self>,
+        title: &str,
+        help: &str,
+        key: Key,
+        options: Vec<T>,
+        label: impl Fn(&T) -> String + 'static,
+        get: impl Fn(&DomainEdit) -> T + 'static,
+        set: impl Fn(&mut DomainEdit, &T) + 'static,
+        warn: impl Fn(&DomainEdit, &T) -> Option<adw::AlertDialog> + 'static,
+    ) -> adw::ComboRow {
         let texts: Vec<_> = options.iter().map(&label).collect();
         let texts: Vec<_> = texts.iter().map(String::as_str).collect();
         let model = gtk::StringList::new(&texts);
@@ -251,11 +268,31 @@ impl Form {
             row.set_selected(position as u32);
         });
         let form = Rc::downgrade(self);
+        let set = Rc::new(set);
         row.connect_selected_notify(move |row| {
             let value = options.borrow().get(row.selected() as usize).cloned();
-            if let (Some(form), Some(value)) = (form.upgrade(), value) {
-                form.change(|edit| set(edit, &value));
-            }
+            let (Some(form), Some(value)) = (form.upgrade(), value) else {
+                return;
+            };
+            let Some(editor) = form.editor.upgrade().filter(|_| !form.is_syncing.get()) else {
+                return;
+            };
+            let Some(question) = editor.read(|edit| warn(edit, &value)).flatten() else {
+                editor.change(|edit| set(edit, &value));
+                return;
+            };
+            // It only changes after a yes.
+            form.sync(&editor);
+            let set = Rc::clone(&set);
+            question.connect_response(
+                Some("change"),
+                glib::clone!(
+                    #[weak]
+                    editor,
+                    move |_, _| editor.change(|edit| set(edit, &value))
+                ),
+            );
+            question.present(Some(&editor));
         });
         self.add(&row);
         row

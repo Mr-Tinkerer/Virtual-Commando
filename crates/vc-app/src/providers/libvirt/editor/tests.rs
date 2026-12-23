@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use virtual_commando_core::{ProviderRegistry, Uri};
-use virtual_commando_xml::{Disk, DiskBus, Element, Interface};
+use virtual_commando_xml::{Disk, DiskBus, Element, Firmware, Interface};
 
 use super::add::Kind;
 use super::*;
@@ -425,4 +425,53 @@ fn the_xml_view_shows_a_section_or_everything() {
     scope.set_active_name(Some("section"));
     settle();
     assert!(view.text().starts_with("<interface"), "{}", view.text());
+}
+
+#[gtk::test]
+fn another_kind_of_firmware_needs_a_yes() {
+    let setup = Setup::new(None);
+    let row: adw::ComboRow = setup.row("Firmware");
+    // The test driver only offers BIOS.
+    let uefi = Firmware::Uefi { secure_boot: false };
+    setup
+        .editor
+        .change(|edit| edit.definition.set_firmware(uefi));
+    let before = Some(uefi);
+    let other = 0;
+    assert_eq!(row.selected(), 1);
+    // Without the main window, it has a window of its own.
+    let dialog = || {
+        let windows = gtk::Window::list_toplevels();
+        let mut windows = windows.iter().filter_map(find_dialog);
+        windows.next()
+    };
+    for (response, is_changed) in [("cancel", false), ("change", true)] {
+        row.set_selected(other);
+        wait_until(|| dialog().is_some());
+        assert_eq!(setup.definition().firmware(), before);
+        assert_ne!(row.selected(), other);
+        let dialog = dialog().unwrap();
+        dialog.emit_by_name_with_details::<()>(
+            "response",
+            gtk::glib::Quark::from_str(response),
+            &[&response],
+        );
+        dialog.force_close();
+        settle();
+        assert_eq!(setup.definition().firmware() != before, is_changed);
+    }
+}
+
+fn find_dialog(widget: &gtk::Widget) -> Option<adw::AlertDialog> {
+    if let Some(dialog) = widget.downcast_ref::<adw::AlertDialog>() {
+        return Some(dialog.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(widget) = child {
+        if let Some(dialog) = find_dialog(&widget) {
+            return Some(dialog);
+        }
+        child = widget.next_sibling();
+    }
+    None
 }
