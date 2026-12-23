@@ -8,9 +8,9 @@ use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
 use virtual_commando_xml::{
-    Channel, DeviceRef, DiscardMode, DiskDevice, DiskSource, DomainDef, Element, Filesystem,
-    FilesystemDriver, Graphics, HostDevice, Rng, RngBackend, Tpm, TpmBackend, TpmModel, TpmVersion,
-    UsbDevice, Video, VideoModel, random_serial,
+    Audio, AudioKind, Channel, DeviceRef, DiscardMode, DiskDevice, DiskSource, DomainDef, Element,
+    Filesystem, FilesystemDriver, Graphics, HostDevice, Rng, RngBackend, Sound, SoundModel, Tpm,
+    TpmBackend, TpmModel, TpmVersion, UsbDevice, Video, VideoModel, random_serial,
 };
 
 use super::{VcHardwareEditor, network, storage};
@@ -23,6 +23,8 @@ pub enum Kind {
     NetworkCard,
     Display,
     GraphicsCard,
+    SoundCard,
+    SoundOutput,
     UsbDevice,
     SharedFolder,
     Tpm,
@@ -77,6 +79,18 @@ fn groups(editor: &VcHardwareEditor, domain: &DomainDef) -> Vec<(String, Vec<Ent
     if !can_have_tpm {
         tpm.problem = Some(gettext("The host needs the package “swtpm” for this"));
     }
+    let mut graphics_card = entry(
+        Kind::GraphicsCard,
+        "video-display-symbolic",
+        gettext("Graphics Card"),
+        gettext("What the guest draws its screen with. Every card can have its own screens."),
+    );
+    let is_off = |video: Video<&Element>| video.model() == Some(VideoModel::None);
+    if domain.videos().any(is_off) {
+        graphics_card.problem = Some(gettext(
+            "Choose another model than “None” for the first one",
+        ));
+    }
     let has = |tag: &str| domain.devices().any(|device| device.name() == tag);
     vec![
         (
@@ -123,14 +137,23 @@ fn groups(editor: &VcHardwareEditor, domain: &DomainDef) -> Vec<(String, Vec<Ent
                     ),
                     has("graphics"),
                 ),
-                once(
-                    entry(
-                        Kind::GraphicsCard,
-                        "video-display-symbolic",
-                        gettext("Graphics Card"),
-                        gettext("What the guest draws its screen with"),
-                    ),
-                    has("video"),
+                graphics_card,
+            ],
+        ),
+        (
+            gettext("Sound"),
+            vec![
+                entry(
+                    Kind::SoundCard,
+                    "audio-speakers-symbolic",
+                    gettext("Sound Card"),
+                    gettext("What the guest plays its sound with"),
+                ),
+                entry(
+                    Kind::SoundOutput,
+                    "audio-speakers-symbolic",
+                    gettext("Sound Output"),
+                    gettext("Another way for the host to play sound, for example to a file"),
                 ),
             ],
         ),
@@ -287,6 +310,12 @@ fn new_device(editor: &VcHardwareEditor, kind: Kind) -> Element {
                 VideoModel::Vga
             })
             .0
+        }
+        Kind::SoundCard => Sound::new(&SoundModel::Ich9).0,
+        // Playing on the host only works after more settings.
+        Kind::SoundOutput => {
+            let id = editor.read(|edit| edit.definition.free_audio_id());
+            Audio::new(id.unwrap_or(1), &AudioKind::None).0
         }
         Kind::UsbDevice => {
             let first = options.usb_devices.first();

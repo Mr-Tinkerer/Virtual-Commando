@@ -160,13 +160,14 @@ impl Form {
     }
 
     /// The following rows go behind an "Advanced" row, until the next group.
-    pub fn advanced(&self) {
+    pub fn advanced(&self) -> adw::ExpanderRow {
         let row = adw::ExpanderRow::builder()
             .title(gettext("Advanced"))
             .build();
         self.group.borrow().add(&row);
         self.expanders.borrow_mut().push(row.clone());
-        self.advanced.replace(Some(row));
+        self.advanced.replace(Some(row.clone()));
+        row
     }
 
     /// Opens what is open in `old`, an earlier form for the same page.

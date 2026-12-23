@@ -166,6 +166,26 @@ fn from_qemu(message: &str) -> Option<VcError> {
         gettext(
             "QEMU may not open one of the disk images. Images in your home folder often have this problem. Move it to a storage pool, such as /var/lib/libvirt/images.",
         )
+    } else if has("audio driver") {
+        return Some(settings(
+            gettext("QEMU on this computer cannot play the sound this way."),
+            gettext("Choose another way in “Plays through”, or install QEMU's package for it."),
+            &DeviceRef::new("audio", 0),
+        ));
+    } else if has("udmabuf") {
+        return Some(settings(
+            gettext(
+                "The virtual machine cannot share its picture with the host, because QEMU cannot use /dev/udmabuf.",
+            ),
+            gettext("Turn off “Share the picture with the host” under Advanced."),
+            &DeviceRef::new("video", 0),
+        ));
+    } else if has("/dev/dri") || has("OpenGL") || has("egl:") {
+        return Some(settings(
+            gettext("QEMU cannot use the graphics card of this computer."),
+            gettext("Turn off OpenGL. That also turns off 3D acceleration."),
+            &DeviceRef::new("graphics", 0),
+        ));
     } else {
         return None;
     };
@@ -234,6 +254,13 @@ mod tests {
         assert!(from_qemu(lock).is_some());
         let denied = "Could not open '/home/me/a.qcow2': Permission denied";
         assert!(from_qemu(denied).is_some());
+        for (message, wanted) in [
+            ("Unknown audio driver `pipewire'. Perhaps", "audio 0"),
+            ("need rutabaga or udmabuf for blob resources", "video 0"),
+            ("cannot open directory '/dev/dri'", "graphics 0"),
+        ] {
+            assert_eq!(page(&from_qemu(message).unwrap()), Some(wanted));
+        }
         assert_eq!(from_qemu("something new"), None);
     }
 }

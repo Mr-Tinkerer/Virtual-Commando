@@ -7,8 +7,8 @@ use adw::prelude::*;
 use gettextrs::{gettext, ngettext};
 use gtk::glib;
 use virtual_commando_xml::{
-    Change, Controller, Disk, DomainDef, Element, Filesystem, Graphics, HostDevice, Interface,
-    Item, Rng, Tpm, Video,
+    Audio, Change, Controller, Disk, DomainDef, Element, Filesystem, Graphics, HostDevice,
+    Interface, Item, Rng, Sound, Tpm, Video,
 };
 
 use super::super::devices;
@@ -445,6 +445,10 @@ fn on_off(value: Option<&str>) -> String {
     }
 }
 
+fn kib(size: Option<u64>) -> String {
+    size.map_or_else(String::new, |size| crate::format::bytes(size * 1024))
+}
+
 fn text(element: &Element, path: &str) -> String {
     element.get(path).unwrap_or_default().to_owned()
 }
@@ -618,11 +622,84 @@ fn device_rules(tag: &str) -> Vec<Rule> {
                 on_off(graphics.get("gl@enable"))
             }),
         ],
-        "video" => vec![rule(gettext("Model"), &["model@type"], |video| {
-            Video(video)
-                .model()
-                .map_or_else(String::new, |model| devices::video_name(&model))
-        })],
+        "video" => vec![
+            rule(gettext("Model"), &["model@type"], |video| {
+                Video(video)
+                    .model()
+                    .map_or_else(String::new, |model| devices::video_name(&model))
+            }),
+            rule(gettext("Screens"), &["model@heads"], |video| {
+                text(video, "model@heads")
+            }),
+            rule(
+                gettext("Resolution at the start"),
+                &["model/resolution"],
+                |video| {
+                    let size = Video(video).resolution();
+                    size.map_or_else(
+                        || gettext("Default"),
+                        |(width, height)| format!("{width} × {height}"),
+                    )
+                },
+            ),
+            rule(gettext("Video memory"), &["model@vram"], |video| {
+                kib(Video(video).vram())
+            }),
+            rule(gettext("Memory for drawing"), &["model@ram"], |video| {
+                kib(Video(video).ram())
+            }),
+            rule(
+                gettext("Memory without a driver"),
+                &["model@vgamem"],
+                |video| kib(Video(video).vga_memory()),
+            ),
+            rule(gettext("Main graphics card"), &["model@primary"], |video| {
+                on_off(video.get("model@primary"))
+            }),
+            rule(
+                gettext("3D acceleration"),
+                &["model/acceleration@accel3d"],
+                |video| on_off(video.get("model/acceleration@accel3d")),
+            ),
+            rule(
+                gettext("Share the picture with the host"),
+                &["model@blob"],
+                |video| on_off(video.get("model@blob")),
+            ),
+        ],
+        "sound" => vec![
+            rule(gettext("Model"), &["@model"], |sound| {
+                let model = Sound(sound).model();
+                model.map_or_else(String::new, |model| devices::sound_name(&model))
+            }),
+            rule(gettext("Connections"), &["codec"], |sound| {
+                text(sound, "codec@type")
+            }),
+            rule(gettext("Surround sound"), &["@multichannel"], |sound| {
+                on_off(sound.get("@multichannel"))
+            }),
+            rule(gettext("Streams"), &["@streams"], |sound| {
+                text(sound, "@streams")
+            }),
+            rule(gettext("Sound output"), &["audio"], |sound| {
+                text(sound, "audio@id")
+            }),
+        ],
+        "audio" => vec![
+            rule(gettext("Plays through"), &["@type"], |audio| {
+                let kind = Audio(audio).kind();
+                kind.map_or_else(String::new, |kind| devices::audio_name(&kind))
+            }),
+            rule(gettext("Server"), &["@serverName"], |audio| {
+                text(audio, "@serverName")
+            }),
+            rule(gettext("Folder"), &["@runtimeDir"], |audio| {
+                text(audio, "@runtimeDir")
+            }),
+            rule(gettext("File"), &["@path"], |audio| text(audio, "@path")),
+            rule(gettext("Playing"), &["output"], |_| String::new()),
+            rule(gettext("Recording"), &["input"], |_| String::new()),
+        ],
         "tpm" => vec![
             rule(gettext("Type"), &["backend"], |tpm| {
                 devices::describe(Tpm(tpm).element())

@@ -12,7 +12,7 @@ use virtual_commando_libvirt::DomainEdit;
 use virtual_commando_xml::{
     AccessMode, Channel, Controller, DeviceRef, Filesystem, FilesystemDriver, Graphics,
     GraphicsType, HostDevice, HostUsbDevice, Rng, RngBackend, Tpm, TpmBackend, TpmModel,
-    TpmVersion, USB3_PORTS, UsbDevice, VNC_PASSWORD, Video, VideoModel,
+    TpmVersion, USB3_PORTS, UsbDevice, VNC_PASSWORD,
 };
 
 use super::super::devices;
@@ -24,7 +24,6 @@ pub fn device(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
     form.group("", "");
     match place.tag.as_str() {
         "graphics" => graphics(form, editor, place),
-        "video" => video(form, editor, place),
         "tpm" => tpm(form, editor, place),
         "rng" => rng(form, editor, place),
         "channel" => channel(form, place),
@@ -171,9 +170,15 @@ fn graphics(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
             other => other.to_owned(),
         },
         listen(),
-        set_to(place, |graphics, kind: &String| {
-            Graphics(graphics).set_listen_kind(kind);
-        }),
+        {
+            let place = place.clone();
+            move |edit, kind: &String| {
+                if let Some(graphics) = edit.definition.device_mut(&place) {
+                    Graphics(graphics).set_listen_kind(kind);
+                }
+                edit.definition.fit_acceleration();
+            }
+        },
     );
     let current = kind();
     form.show_if(&listen_type, move |edit| is_server(&current(edit)));
@@ -303,13 +308,19 @@ fn graphics(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
         "",
         key(&["gl"]),
         get(place, |graphics| Graphics(graphics).gl() == Some(true)),
-        set(place, |graphics, on| {
-            if on {
-                Graphics(graphics).set_gl(Some(true));
-            } else {
-                graphics.remove("gl");
+        {
+            let place = place.clone();
+            move |edit, on| {
+                if let Some(graphics) = edit.definition.device_mut(&place) {
+                    if on {
+                        Graphics(graphics).set_gl(Some(true));
+                    } else {
+                        graphics.remove("gl");
+                    }
+                }
+                edit.definition.fit_acceleration();
             }
-        }),
+        },
     );
     let (weak, current, listen) = (gl.downgrade(), kind(), listen());
     form.on_update(move |editor| {
@@ -357,78 +368,6 @@ impl Reach {
             Self::Interface => gettext("Specific interface"),
         }
     }
-}
-
-fn video(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
-    let key = |paths| Key::Device(place.clone(), paths);
-    let options = editor.options();
-    let host = options
-        .capabilities
-        .as_ref()
-        .map(|host| host.video_models());
-    let models = [
-        VideoModel::Virtio,
-        VideoModel::Qxl,
-        VideoModel::Vga,
-        VideoModel::Bochs,
-        VideoModel::Ramfb,
-        VideoModel::Cirrus,
-        VideoModel::None,
-    ];
-    form.choice(
-        &gettext("Model"),
-        help::video,
-        key(&["model@type"]),
-        models
-            .into_iter()
-            .filter(|model| form::offers(host.as_ref(), model))
-            .map(Some)
-            .collect(),
-        |model| {
-            model
-                .as_ref()
-                .map_or_else(|| gettext("Default"), devices::video_name)
-        },
-        get(place, |video| Video(video).model()),
-        set_to(place, |video, model: &Option<VideoModel>| {
-            if let Some(model) = model {
-                Video(video).set_model(model);
-            }
-        }),
-    );
-    let heads = form.number(
-        &gettext("Screens"),
-        "",
-        key(&["model@heads"]),
-        (1, 16, 1),
-        get(place, |video| Video(video).heads().unwrap_or(1).into()),
-        set(place, |video, heads: u64| {
-            Video(video).set_heads(Some(heads as u32));
-        }),
-    );
-    let model = get(place, |video| Video(video).model());
-    form.show_if(&heads, move |edit| {
-        matches!(model(edit), Some(VideoModel::Virtio | VideoModel::Qxl))
-    });
-    let memory = form.number(
-        &gettext("Video memory (MiB)"),
-        "",
-        key(&["model@vram"]),
-        (1, 1024, 1),
-        get(place, |video| {
-            Video(video).vram().map_or(16, |vram| vram / 1024)
-        }),
-        set(place, |video, size: u64| {
-            Video(video).set_vram(Some(size * 1024));
-        }),
-    );
-    let model = get(place, |video| Video(video).model());
-    form.show_if(&memory, move |edit| {
-        matches!(
-            model(edit),
-            Some(VideoModel::Vga | VideoModel::Qxl | VideoModel::Bochs | VideoModel::Cirrus)
-        )
-    });
 }
 
 /// What is behind a TPM, without its details.

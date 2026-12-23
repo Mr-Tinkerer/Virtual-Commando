@@ -5,10 +5,10 @@
 
 use gettextrs::gettext;
 use virtual_commando_xml::{
-    Channel, Controller, ControllerType, CpuModel, Disk, DiskBus, DiskDevice, DiskSource,
-    DomainDef, Element, Filesystem, FilesystemDriver, Firmware, Graphics, GraphicsType, HostDevice,
-    Interface, NicSource, Rng, RngBackend, Tpm, TpmBackend, UsbDevice, UserBackend, Video,
-    VideoModel,
+    AudioKind, Channel, Controller, ControllerType, CpuModel, Disk, DiskBus, DiskDevice,
+    DiskSource, DomainDef, Element, Filesystem, FilesystemDriver, Firmware, Graphics, GraphicsType,
+    HostDevice, Interface, NicSource, Rng, RngBackend, SoundModel, Tpm, TpmBackend, UsbDevice,
+    UserBackend, Video, VideoModel,
 };
 
 use crate::format;
@@ -83,12 +83,12 @@ pub fn describe(device: &Element) -> Option<Description> {
         "sound" => description(
             "audio-speakers-symbolic",
             gettext("Sound"),
-            vec![attribute("@model")],
+            vec![attribute("@model").map(|model| sound_name(&model.as_str().into()))],
         ),
         "audio" => description(
             "audio-speakers-symbolic",
             gettext("Sound Output"),
-            vec![attribute("@type")],
+            vec![attribute("@type").map(|kind| audio_name(&kind.as_str().into()))],
         ),
         "input" => {
             let (icon, title) = match device.attribute("type") {
@@ -342,9 +342,40 @@ pub fn video_name(model: &VideoModel) -> String {
         VideoModel::Qxl => "QXL".into(),
         VideoModel::Vga => "VGA".into(),
         VideoModel::Bochs => "Bochs".into(),
+        VideoModel::Vmvga => "VMware SVGA".into(),
         VideoModel::Cirrus => "Cirrus".into(),
         VideoModel::None => gettext("None"),
         other => other.to_string(),
+    }
+}
+
+pub fn sound_name(model: &SoundModel) -> String {
+    match model {
+        SoundModel::Ich9 => "HD Audio (ICH9)".into(),
+        SoundModel::Ich6 => "HD Audio (ICH6)".into(),
+        SoundModel::Virtio => "VirtIO".into(),
+        SoundModel::Usb => "USB".into(),
+        SoundModel::Ac97 => "AC97".into(),
+        SoundModel::Es1370 => "ES1370".into(),
+        SoundModel::Sb16 => "Sound Blaster 16".into(),
+        SoundModel::Speaker => gettext("PC speaker"),
+        SoundModel::Other(other) => other.clone(),
+    }
+}
+
+pub fn audio_name(kind: &AudioKind) -> String {
+    match kind {
+        AudioKind::Spice => "SPICE".into(),
+        AudioKind::DBus => "libmks (Beta)".into(),
+        AudioKind::PipeWire => "PipeWire".into(),
+        AudioKind::PulseAudio => "PulseAudio".into(),
+        AudioKind::Alsa => "ALSA".into(),
+        AudioKind::Jack => "JACK".into(),
+        AudioKind::Oss => "OSS".into(),
+        AudioKind::Sdl => "SDL".into(),
+        AudioKind::File => gettext("A file"),
+        AudioKind::None => gettext("No sound"),
+        AudioKind::Other(other) => other.clone(),
     }
 }
 

@@ -428,6 +428,7 @@ values! {
         Vga = "vga",
         Bochs = "bochs",
         Ramfb = "ramfb",
+        Vmvga = "vmvga",
         Cirrus = "cirrus",
         /// No graphics card at all. libvirt would add one by itself.
         None = "none",
@@ -443,7 +444,7 @@ values! {
 }
 
 element! {
-    Video at "domain/devices/video" also "model@type";
+    Video at "domain/devices/video" also "model@type" "model/resolution@x" "model/resolution@y";
     /// In KiB.
     vram / set_vram: [u64] "model@vram";
     /// In KiB. Only for QXL.
@@ -454,11 +455,19 @@ element! {
     heads / set_heads: [u32] "model@heads";
     primary / set_primary: yes_no "model@primary";
     accel_3d / set_accel_3d: yes_no "model/acceleration@accel3d";
+    /// Shares the picture with the host instead of copying it.
+    blob / set_blob: on_off "model@blob";
 }
 
 impl<E: Borrow<Element>> Video<E> {
     pub fn model(&self) -> Option<VideoModel> {
         self.element().get("model@type").map(VideoModel::from)
+    }
+
+    /// Width and height of the screen when the guest starts.
+    pub fn resolution(&self) -> Option<(u32, u32)> {
+        let read = |path| self.element().get(path)?.parse().ok();
+        Some((read("model/resolution@x")?, read("model/resolution@y")?))
     }
 }
 
@@ -484,6 +493,179 @@ impl<E: BorrowMut<Element>> Video<E> {
         if matches!(model, VideoModel::Virtio | VideoModel::Qxl) {
             self.set_heads(heads);
         }
+    }
+
+    /// Also makes the video memory large enough for it.
+    pub fn set_resolution(&mut self, size: Option<(u32, u32)>) {
+        let element = self.element_mut();
+        let Some((x, y)) = size else {
+            element.set("model/resolution@x", None);
+            element.set("model/resolution@y", None);
+            return;
+        };
+        element.set("model/resolution@x", Some(&x.to_string()));
+        element.set("model/resolution@y", Some(&y.to_string()));
+        // Four bytes for each pixel. libvirt wants a power of two.
+        let needed = (u64::from(x) * u64::from(y) * 4).div_ceil(1024);
+        let needed = needed.next_power_of_two();
+        if needed <= VIDEO_MEMORY {
+            return;
+        }
+        match self.model() {
+            Some(VideoModel::Vga | VideoModel::Bochs) if self.vram() < Some(needed) => {
+                self.set_vram(Some(needed));
+            }
+            Some(VideoModel::Qxl) if self.vga_memory() < Some(needed) => {
+                self.set_vga_memory(Some(needed));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// What most graphics cards have when nothing is set, in KiB.
+pub const VIDEO_MEMORY: u64 = 16 * 1024;
+
+values! {
+    SoundModel {
+        Ich9 = "ich9",
+        Virtio = "virtio",
+        Usb = "usb",
+        Ich6 = "ich6",
+        Ac97 = "ac97",
+        Es1370 = "es1370",
+        Sb16 = "sb16",
+        /// The beeper of old PCs.
+        Speaker = "pcspk",
+    }
+
+    /// What can be plugged into the HD Audio cards.
+    SoundCodec {
+        Duplex = "duplex",
+        Micro = "micro",
+        Output = "output",
+    }
+
+    /// What plays the sound on the host.
+    AudioKind {
+        Spice = "spice",
+        DBus = "dbus",
+        PipeWire = "pipewire",
+        PulseAudio = "pulseaudio",
+        Alsa = "alsa",
+        Jack = "jack",
+        Oss = "oss",
+        Sdl = "sdl",
+        File = "file",
+        None = "none",
+    }
+}
+
+element! {
+    Sound at "domain/devices/sound" also "@model";
+    codec / set_codec: [SoundCodec] "codec@type";
+    /// Only for USB: surround sound.
+    multichannel / set_multichannel: yes_no "@multichannel";
+    /// Only for VirtIO.
+    streams / set_streams: [u32] "@streams";
+    /// Which `Audio` plays it. The first one when missing.
+    audio_id / set_audio_id: [u32] "audio@id";
+}
+
+impl<E: Borrow<Element>> Sound<E> {
+    pub fn model(&self) -> Option<SoundModel> {
+        self.element().get("@model").map(SoundModel::from)
+    }
+
+    pub fn has_codec(&self) -> bool {
+        matches!(self.model(), Some(SoundModel::Ich9 | SoundModel::Ich6))
+    }
+}
+
+impl Sound<Element> {
+    pub fn new(model: &SoundModel) -> Self {
+        Self(Element::new("sound").with("@model", model.as_str()))
+    }
+}
+
+impl<E: BorrowMut<Element>> Sound<E> {
+    /// Also forgets what only the old model has.
+    pub fn set_model(&mut self, model: &SoundModel) {
+        if self.model().as_ref() == Some(model) {
+            return;
+        }
+        let codec = self.codec();
+        let element = self.element_mut();
+        element.set("@model", Some(model.as_str()));
+        element.remove_all(|child| matches!(child.name(), "address" | "codec" | "driver"));
+        self.set_multichannel(None);
+        self.set_streams(None);
+        if self.has_codec() {
+            self.set_codec(codec);
+        }
+    }
+}
+
+element! {
+    /// The parts called `input` and `output` have the same settings. The app
+    /// reads them by their paths.
+    Audio at "domain/devices/audio" also
+        "@type" "@runtimeDir" "@serverName" "@path" "@driver"
+        "input@mixingEngine" "input@fixedSettings" "input@voices" "input@bufferLength"
+        "input/settings@frequency" "input/settings@channels" "input/settings@format"
+        "input@dev" "input@name" "input@streamName" "input@latency"
+        "input@serverName" "input@clientName" "input@connectPorts"
+        "output@mixingEngine" "output@fixedSettings" "output@voices" "output@bufferLength"
+        "output/settings@frequency" "output/settings@channels" "output/settings@format"
+        "output@dev" "output@name" "output@streamName" "output@latency"
+        "output@serverName" "output@clientName" "output@connectPorts";
+    id / set_id: [u32] "@id";
+    /// In microseconds.
+    timer_period / set_timer_period: [u32] "@timerPeriod";
+}
+
+impl<E: Borrow<Element>> Audio<E> {
+    pub fn kind(&self) -> Option<AudioKind> {
+        self.element().get("@type").map(AudioKind::from)
+    }
+}
+
+impl Audio<Element> {
+    pub fn new(id: u32, kind: &AudioKind) -> Self {
+        let element = Element::new("audio").with("@id", &id.to_string());
+        Self(element.with("@type", kind.as_str()))
+    }
+}
+
+impl<E: BorrowMut<Element>> Audio<E> {
+    /// Keeps what every kind has, such as the format.
+    pub fn set_kind(&mut self, kind: &AudioKind) {
+        if self.kind().as_ref() == Some(kind) {
+            return;
+        }
+        let forget = |element: &mut Element, common: &[&str]| {
+            let names: Vec<_> = element
+                .attributes()
+                .map(|(name, _)| name.to_owned())
+                .filter(|name| !common.contains(&name.as_str()))
+                .collect();
+            for name in names {
+                element.remove_attribute(&name);
+            }
+        };
+        let element = self.element_mut();
+        forget(element, &["id", "type", "timerPeriod"]);
+        element.set("@type", Some(kind.as_str()));
+        for side in element.elements_mut() {
+            forget(
+                side,
+                &["mixingEngine", "fixedSettings", "voices", "bufferLength"],
+            );
+        }
+        let has_sides = *kind != AudioKind::None;
+        element.remove_all(|side| {
+            matches!(side.name(), "input" | "output") && (!has_sides || side.is_empty())
+        });
     }
 }
 
@@ -934,6 +1116,52 @@ impl<E: BorrowMut<Element>> Filesystem<E> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_large_resolution_gets_enough_memory() {
+        let mut video = Video::new(VideoModel::Vga);
+        video.set_resolution(Some((1920, 1080)));
+        assert_eq!(video.vram(), None);
+        video.set_resolution(Some((3840, 2160)));
+        assert_eq!(video.vram(), Some(32 * 1024));
+        video.set_resolution(None);
+        assert_eq!(video.resolution(), None);
+        assert!(video.element().find("model/resolution").is_none());
+
+        let mut qxl = Video::new(VideoModel::Qxl);
+        qxl.set_resolution(Some((3840, 2160)));
+        assert_eq!((qxl.vram(), qxl.vga_memory()), (None, Some(32 * 1024)));
+    }
+
+    #[test]
+    fn another_sound_card_loses_what_only_the_old_one_has() {
+        let xml =
+            "<sound model='ich9'><codec type='micro'/><audio id='2'/><address type='pci'/></sound>";
+        let mut sound = Sound(Element::parse(xml).unwrap());
+        sound.set_model(&SoundModel::Ich6);
+        assert_eq!(sound.codec(), Some(SoundCodec::Micro));
+        assert!(sound.element().find("address").is_none());
+        sound.set_model(&SoundModel::Usb);
+        assert_eq!((sound.codec(), sound.audio_id()), (None, Some(2)));
+        sound.set_multichannel(Some(true));
+        sound.set_model(&SoundModel::Virtio);
+        assert_eq!(sound.multichannel(), None);
+    }
+
+    #[test]
+    fn another_sound_output_keeps_the_format() {
+        let xml = "<audio id='1' type='pulseaudio' serverName='a' timerPeriod='40'>\
+                   <input name='x' latency='9'/>\
+                   <output name='y' voices='2'/></audio>";
+        let mut audio = Audio(Element::parse(xml).unwrap());
+        audio.set_kind(&AudioKind::Alsa);
+        assert_eq!(
+            audio.element().to_string(),
+            "<audio id='1' type='alsa' timerPeriod='40'><output voices='2'/></audio>"
+        );
+        audio.set_kind(&AudioKind::None);
+        assert!(audio.element().find("output").is_none());
+    }
 
     #[test]
     fn changing_media_keeps_the_drive() {

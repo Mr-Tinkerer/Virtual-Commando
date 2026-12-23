@@ -43,6 +43,8 @@ pub const COVERAGE: &[Coverage] = &[
     Controller::COVERAGE,
     Interface::COVERAGE,
     Video::COVERAGE,
+    Sound::COVERAGE,
+    Audio::COVERAGE,
     Graphics::COVERAGE,
     HostDevice::COVERAGE,
     Tpm::COVERAGE,

@@ -748,3 +748,107 @@ fn find_dialog(widget: &gtk::Widget) -> Option<adw::AlertDialog> {
     }
     None
 }
+
+/// Chooses the option with this text, and returns the help below it.
+fn choose(row: &adw::ComboRow, text: &str) -> String {
+    let model = row.model().unwrap();
+    let texts: Vec<_> = (0..model.n_items())
+        .map(|at| model.item(at).and_downcast::<gtk::StringObject>().unwrap())
+        .map(|item| item.string().to_string())
+        .collect();
+    let at = texts.iter().position(|other| other == text);
+    let at = at.unwrap_or_else(|| panic!("no option {text}: {texts:?}"));
+    row.set_selected(at as u32);
+    settle();
+    row.subtitle().unwrap_or_default().into()
+}
+
+#[gtk::test]
+fn a_graphics_card_only_has_the_settings_of_its_model() {
+    let setup = Setup::new(Some("video 0"));
+    let has = |title: &str| texts(&setup.editor).iter().any(|text| text == title);
+    assert!(has("Screens") && has("Video memory") && !has("3D acceleration"));
+    let size: adw::ComboRow = setup.row("Resolution at the start");
+    choose(&size, "3840 × 2160");
+    let video = setup.device("video");
+    assert_eq!(video.get("model@vgamem"), Some("32768"));
+    assert_eq!(video.get("model@ram"), Some("65536"));
+
+    choose(&setup.row("Model"), "VirtIO");
+    assert!(!has("Video memory"));
+    // The display has no OpenGL.
+    let acceleration: adw::SwitchRow = setup.row("3D acceleration");
+    assert!(!acceleration.is_sensitive());
+    setup.show(Page::Device(DeviceRef::new("graphics", 0)));
+    choose(&setup.row("Console type"), "libmks (Beta)");
+    setup.row::<adw::SwitchRow>("OpenGL").set_active(true);
+    setup.show(Page::Device(DeviceRef::new("video", 0)));
+    let acceleration: adw::SwitchRow = setup.row("3D acceleration");
+    assert!(acceleration.is_sensitive());
+    acceleration.set_active(true);
+    let path = "model/acceleration@accel3d";
+    assert_eq!(setup.device("video").get(path), Some("yes"));
+
+    setup.show(Page::Device(DeviceRef::new("graphics", 0)));
+    setup.row::<adw::SwitchRow>("OpenGL").set_active(false);
+    assert_eq!(setup.device("video").get(path), None);
+}
+
+#[gtk::test]
+fn a_second_graphics_card_can_be_the_main_one() {
+    let setup = Setup::new(Some("video 0"));
+    glib::MainContext::default().block_on(add::add(&setup.editor, Kind::GraphicsCard));
+    settle();
+    let second = DeviceRef::new("video", 1);
+    assert_eq!(setup.editor.page(), Page::Device(second.clone()));
+    setup
+        .row::<adw::SwitchRow>("Main graphics card")
+        .set_active(true);
+    settle();
+    let main: adw::SwitchRow = setup.row("Main graphics card");
+    assert!(main.is_active() && !main.is_sensitive());
+    assert_eq!(setup.definition().main_video(), 1);
+}
+
+#[gtk::test]
+fn sound_has_a_card_and_an_output() {
+    let setup = Setup::new(Some("sound 0"));
+    choose(&setup.row("Connections"), "Only line out");
+    assert_eq!(setup.device("sound").get("codec@type"), Some("output"));
+    let help = choose(&setup.row("Model"), "USB");
+    assert!(help.contains("surround"), "{help}");
+    setup
+        .row::<adw::SwitchRow>("Surround sound")
+        .set_active(true);
+    let sound = setup.device("sound");
+    assert_eq!(sound.to_string(), "<sound model='usb' multichannel='yes'/>");
+
+    for _ in 0..2 {
+        glib::MainContext::default().block_on(add::add(&setup.editor, Kind::SoundOutput));
+        settle();
+    }
+    let first = Page::Device(DeviceRef::new("audio", 0));
+    setup.show(first);
+    choose(&setup.row("Plays through"), "PulseAudio");
+    setup
+        .row::<adw::EntryRow>("Server (empty for the default)")
+        .set_text("host.example");
+    let fixed: adw::SwitchRow = setup.row("Always the same format");
+    fixed.set_active(true);
+    choose(&setup.row("Sample rate"), "48000 Hz");
+    assert_eq!(
+        setup.device("audio").to_string(),
+        "<audio id='1' type='pulseaudio' serverName='host.example'>\n  \
+         <output fixedSettings='yes' mixingEngine='yes'>\n    \
+         <settings frequency='48000'/>\n  </output>\n</audio>"
+    );
+    fixed.set_active(false);
+    assert_eq!(setup.device("audio").get("output/settings@frequency"), None);
+    choose(&setup.row("Plays through"), "No sound");
+    let audio = setup.device("audio");
+    assert_eq!(audio.to_string(), "<audio id='1' type='none'/>");
+
+    setup.show(Page::Device(DeviceRef::new("sound", 0)));
+    choose(&setup.row("Sound output"), "2 · No sound");
+    assert_eq!(setup.device("sound").get("audio@id"), Some("2"));
+}

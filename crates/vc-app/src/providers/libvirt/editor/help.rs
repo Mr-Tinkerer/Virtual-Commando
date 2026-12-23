@@ -6,9 +6,9 @@
 
 use gettextrs::gettext;
 use virtual_commando_xml::{
-    AccessMode, CacheMode, CpuModel, DiscardMode, DiskBus, DiskFormat, FilesystemDriver, Firmware,
-    GraphicsType, IoMode, NicModel, NicSource, RngBackend, TpmModel, TpmVersion, UserBackend,
-    VideoModel,
+    AccessMode, AudioKind, CacheMode, CpuModel, DiscardMode, DiskBus, DiskFormat, FilesystemDriver,
+    Firmware, GraphicsType, IoMode, NicModel, NicSource, RngBackend, SoundCodec, SoundModel,
+    TpmModel, TpmVersion, UserBackend, VideoModel,
 };
 
 use super::other::Reach;
@@ -234,10 +234,76 @@ pub fn video(model: &Option<VideoModel>) -> String {
         Some(VideoModel::Ramfb) => {
             gettext("Very simple. Shows a picture until a real card takes over.")
         }
+        Some(VideoModel::Vmvga) => gettext("The card of VMware. For guests that come from there."),
         Some(VideoModel::Cirrus) => gettext("Only for very old guests"),
         Some(VideoModel::None) => gettext("No graphics card, so the console has no picture"),
         Some(VideoModel::Other(_)) => String::new(),
         None => default(),
+    }
+}
+
+pub fn sound_model(model: &Option<SoundModel>) -> String {
+    match model {
+        Some(SoundModel::Ich9) => gettext("The best choice for most guests"),
+        Some(SoundModel::Virtio) => {
+            gettext("Fast, but only current Linux guests have a driver for it")
+        }
+        Some(SoundModel::Usb) => gettext("Works without a sound card, and can have surround sound"),
+        Some(SoundModel::Ich6) => gettext("Like ICH9, for older guests"),
+        Some(SoundModel::Ac97) => gettext("For old guests, such as Windows XP"),
+        Some(SoundModel::Es1370) => gettext("For guests from around the year 2000"),
+        Some(SoundModel::Sb16) => gettext("For DOS and very old versions of Windows"),
+        Some(SoundModel::Speaker) => gettext("Only beeps"),
+        _ => String::new(),
+    }
+}
+
+pub fn sound_codec(codec: &Option<SoundCodec>) -> String {
+    match codec {
+        Some(SoundCodec::Duplex) => gettext("The guest can play and record"),
+        Some(SoundCodec::Micro) => gettext(
+            "The guest can play and record. Helps guests that only record from microphones.",
+        ),
+        Some(SoundCodec::Output) => gettext("The guest can only play"),
+        Some(SoundCodec::Other(_)) => String::new(),
+        None => gettext("The hypervisor decides. That is usually line out and line in."),
+    }
+}
+
+pub fn audio(kind: &Option<AudioKind>) -> String {
+    let Some(kind) = kind else {
+        return String::new();
+    };
+    match kind {
+        AudioKind::Spice => gettext("The app with the display plays it, also on another computer"),
+        AudioKind::DBus => gettext("This app plays it, together with the libmks (Beta) display"),
+        AudioKind::PipeWire => gettext(
+            "The host plays it, also without an open console. QEMU needs access to the PipeWire of a user.",
+        ),
+        AudioKind::PulseAudio => gettext(
+            "The host plays it, also without an open console. QEMU needs access to the PulseAudio of a user.",
+        ),
+        AudioKind::Alsa => gettext("The host's sound card plays it directly"),
+        AudioKind::Jack => gettext("For music software on the host"),
+        AudioKind::Oss => gettext("The old sound system, mostly for BSD"),
+        AudioKind::Sdl => gettext("The host plays it through the SDL library"),
+        AudioKind::File => gettext("Nobody hears it. QEMU records it to a WAV file on the host."),
+        AudioKind::None => gettext("The guest can have a sound card, but nobody hears it"),
+        AudioKind::Other(_) => String::new(),
+    }
+}
+
+pub fn sound_format(format: &str) -> String {
+    match format {
+        "s8" => gettext("8 bits, signed"),
+        "u8" => gettext("8 bits, unsigned"),
+        "s16" => gettext("16 bits, signed. The same as a CD."),
+        "u16" => gettext("16 bits, unsigned"),
+        "s32" => gettext("32 bits, signed"),
+        "u32" => gettext("32 bits, unsigned"),
+        "f32" => gettext("32 bits, floating point"),
+        "" => default(),
+        _ => String::new(),
     }
 }
 
@@ -323,6 +389,9 @@ mod tests {
         }
         check(&NicModel::KNOWN[..6], nic);
         check(VideoModel::KNOWN, video);
+        check(SoundModel::KNOWN, sound_model);
+        check(SoundCodec::KNOWN, sound_codec);
+        check(AudioKind::KNOWN, audio);
         check(FilesystemDriver::KNOWN, folder_driver);
         check(AccessMode::KNOWN, access);
     }

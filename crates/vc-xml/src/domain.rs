@@ -5,8 +5,9 @@ use std::fmt;
 
 use crate::app_data::AppData;
 use crate::device::{
-    Channel, Controller, ControllerType, DEVICE_ORDER, Disk, DiskBus, DiskDevice, Filesystem,
-    Graphics, GraphicsType, HostDevice, Interface, Rng, Tpm, VNC_PASSWORD, Video, random_serial,
+    Audio, Channel, Controller, ControllerType, DEVICE_ORDER, Disk, DiskBus, DiskDevice,
+    Filesystem, Graphics, GraphicsType, HostDevice, Interface, Rng, Tpm, VNC_PASSWORD, Video,
+    random_serial,
 };
 use crate::fields::document;
 use crate::tree::{Element, XmlError};
@@ -171,6 +172,7 @@ impl DomainDef {
         controllers / controllers_mut: Controller "controller";
         interfaces / interfaces_mut: Interface "interface";
         videos / videos_mut: Video "video";
+        audios / audios_mut: Audio "audio";
         graphics / graphics_mut: Graphics "graphics";
         host_devices / host_devices_mut: HostDevice "hostdev";
         tpms / tpms_mut: Tpm "tpm";
@@ -406,6 +408,62 @@ impl DomainDef {
         let has_agent = devices.elements().any(is_agent);
         if let Some(agent) = agent.filter(|_| is_new && !has_agent) {
             self.add_device(agent);
+        }
+        self.fit_acceleration();
+    }
+
+    /// Whether a display uses the host's graphics card.
+    pub fn has_gl(&self) -> bool {
+        self.graphics().any(|graphics| {
+            graphics.gl() == Some(true) || graphics.kind() == Some(GraphicsType::EglHeadless)
+        })
+    }
+
+    /// A VM does not start if its graphics card has 3D acceleration, but no
+    /// display has OpenGL.
+    pub fn fit_acceleration(&mut self) {
+        if !self.has_gl() {
+            for mut video in self.videos_mut() {
+                video.set_accel_3d(None);
+            }
+        }
+    }
+
+    // Graphics and sound cards
+
+    /// Which graphics card has the screen that the guest starts with.
+    pub fn main_video(&self) -> usize {
+        let main = self
+            .videos()
+            .position(|video| video.primary() == Some(true));
+        main.unwrap_or(0)
+    }
+
+    pub fn set_main_video(&mut self, index: usize) {
+        for (position, mut video) in self.videos_mut().enumerate() {
+            video.set_primary((position == index).then_some(true));
+        }
+    }
+
+    /// An ID that no sound output has.
+    pub fn free_audio_id(&self) -> u32 {
+        let used: Vec<_> = self.audios().filter_map(|audio| audio.id()).collect();
+        (1..).find(|id| !used.contains(id)).unwrap_or(1)
+    }
+
+    /// Sound cards and displays that use it get the default one.
+    pub fn remove_audio(&mut self, place: &DeviceRef) {
+        let id = self.remove_device(place);
+        let Some(id) = id.and_then(|audio| Audio(audio).id()) else {
+            return;
+        };
+        let id = id.to_string();
+        for device in self.devices_element().elements_mut() {
+            if matches!(device.name(), "sound" | "graphics") {
+                device.remove_all(|child| {
+                    child.name() == "audio" && child.attribute("id") == Some(&id)
+                });
+            }
         }
     }
 
@@ -846,6 +904,12 @@ impl DomainDef {
                 self.element_mut().remove("memoryBacking");
             }
         }
+    }
+
+    /// Memory that the host can also reach with a file descriptor.
+    pub fn use_memfd(&mut self) {
+        self.top_level("memoryBacking")
+            .set("source@type", Some("memfd"));
     }
 
     // Channels
@@ -1439,6 +1503,49 @@ mod tests {
         );
         domain.remove_usb_controller(&place);
         assert_eq!(models(&domain), ["ich9-uhci1"]);
+    }
+
+    #[test]
+    fn acceleration_goes_with_the_last_opengl() {
+        let mut domain = domain(
+            "<devices><graphics type='dbus' p2p='yes'><gl enable='yes'/></graphics>\
+             <video><model type='virtio' heads='1'><acceleration accel3d='yes'/></model></video></devices>",
+        );
+        let has_3d = |domain: &DomainDef| domain.videos().next().unwrap().accel_3d();
+        domain.fit_acceleration();
+        assert_eq!(has_3d(&domain), Some(true));
+        // Without an address, SPICE has OpenGL too.
+        domain.set_graphics_kind(&DeviceRef::new("graphics", 0), &GraphicsType::Spice);
+        assert_eq!((domain.has_gl(), has_3d(&domain)), (true, Some(true)));
+        domain.remove_graphics(&DeviceRef::new("graphics", 0));
+        assert_eq!(has_3d(&domain), None);
+        assert!(!domain.xml().contains("acceleration"), "{}", domain.xml());
+    }
+
+    #[test]
+    fn only_one_graphics_card_is_the_main_one() {
+        let mut domain = domain(
+            "<devices><video><model type='virtio' primary='yes'/></video>\
+             <video><model type='qxl'/></video></devices>",
+        );
+        assert_eq!(domain.main_video(), 0);
+        domain.set_main_video(1);
+        assert_eq!(domain.main_video(), 1);
+        assert_eq!(domain.xml().matches("primary=").count(), 1);
+    }
+
+    #[test]
+    fn nothing_uses_a_sound_output_that_is_gone() {
+        let mut domain = domain(
+            "<devices><graphics type='vnc'><audio id='2'/></graphics>\
+             <sound model='usb'><audio id='2'/></sound><sound model='ac97'><audio id='1'/></sound>\
+             <audio id='1' type='none'/><audio id='2' type='file' path='/a.wav'/></devices>",
+        );
+        assert_eq!(domain.free_audio_id(), 3);
+        domain.remove_audio(&DeviceRef::new("audio", 1));
+        assert_eq!(domain.free_audio_id(), 2);
+        assert!(!domain.xml().contains("id='2'"), "{}", domain.xml());
+        assert!(domain.xml().contains("<audio id='1'/></sound>"));
     }
 
     #[test]

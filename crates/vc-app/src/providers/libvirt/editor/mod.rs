@@ -14,9 +14,11 @@ mod images;
 mod machine;
 mod network;
 mod other;
+mod sound;
 mod storage;
 #[cfg(test)]
 mod tests;
+mod video;
 mod xml;
 
 use std::cell::{Cell, RefCell};
@@ -701,6 +703,9 @@ impl VcHardwareEditor {
             Page::Device(device) => match device.tag.as_str() {
                 "disk" => storage::disk(&form, self, device),
                 "interface" => network::interface(&form, self, device),
+                "sound" => sound::card(&form, self, device),
+                "audio" => sound::output(&form, self, device),
+                "video" => video::card(&form, self, device),
                 _ => other::device(&form, self, device),
             },
         }
@@ -802,8 +807,29 @@ impl VcHardwareEditor {
     }
 
     fn add_remove_button(&self, form: &Rc<Form>, device: &DeviceRef) {
-        form.group("", "");
+        // libvirt would add another one at once.
+        let count = |edit: &DomainEdit| {
+            let all = edit.definition.devices();
+            all.filter(|other| other.name() == device.tag).count()
+        };
+        let is_last = self.read(count) == Some(1);
+        let reason = match device.tag.as_str() {
+            "video"
+                if self.read(|edit| !edit.definition.graphics_types().is_empty()) == Some(true) =>
+            {
+                gettext(
+                    "A virtual machine with a display always has a graphics card. To turn it off, choose the model “None”.",
+                )
+            }
+            "audio" => gettext(
+                "libvirt always keeps one sound output. To turn the sound off, choose “No sound”.",
+            ),
+            _ => String::new(),
+        };
+        let reason = Some(reason).filter(|reason| is_last && !reason.is_empty());
+        form.group("", reason.as_deref().unwrap_or_default());
         let button = adw::ButtonRow::builder()
+            .sensitive(reason.is_none())
             .title(gettext("_Remove Device…"))
             .use_underline(true)
             .build();
@@ -897,6 +923,8 @@ impl VcHardwareEditor {
                 edit.definition.remove_usb_controller(device);
             } else if device.tag == "graphics" {
                 edit.definition.remove_graphics(device);
+            } else if device.tag == "audio" {
+                edit.definition.remove_audio(device);
             } else {
                 edit.definition.remove_device(device);
             }

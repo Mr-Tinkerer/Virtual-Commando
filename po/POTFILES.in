@@ -43,7 +43,9 @@ crates/vc-app/src/providers/libvirt/editor/machine.rs
 crates/vc-app/src/providers/libvirt/editor/mod.rs
 crates/vc-app/src/providers/libvirt/editor/network.rs
 crates/vc-app/src/providers/libvirt/editor/other.rs
+crates/vc-app/src/providers/libvirt/editor/sound.rs
 crates/vc-app/src/providers/libvirt/editor/storage.rs
+crates/vc-app/src/providers/libvirt/editor/video.rs
 crates/vc-app/src/providers/libvirt/editor/xml.rs
 crates/vc-app/src/providers/libvirt/mod.rs
 crates/vc-app/src/rename_dialog.rs
