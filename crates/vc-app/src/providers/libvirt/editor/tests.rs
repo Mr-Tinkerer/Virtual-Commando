@@ -430,6 +430,35 @@ fn the_xml_view_shows_a_section_or_everything() {
 }
 
 #[gtk::test]
+fn the_boot_order_has_its_own_xml() {
+    let setup = Setup::new(None);
+    setup.show(Page::Boot);
+    let imp = setup.editor.imp();
+    let view: VcXmlView = imp.xml_view.get();
+    let nic = DeviceRef::new("interface", 0);
+    setup
+        .editor
+        .change(|edit| edit.definition.set_boot_order(std::slice::from_ref(&nic)));
+    setup.editor.show_xml_mode();
+    settle();
+    let text = view.text();
+    assert!(text.starts_with("<os"), "{text}");
+    assert!(text.contains("<boot order=") && !text.contains("<memory"));
+    assert!(view.imp().scope.is_sensitive());
+
+    view.type_text(&text.replace("<boot order='1'/>", ""));
+    settle();
+    assert!(setup.definition().boot_order().is_empty());
+    // It can go on from there.
+    view.type_text(&text);
+    settle();
+    assert_eq!(setup.definition().boot_order(), [nic]);
+    view.type_text("<os/>");
+    settle();
+    assert!(!imp.apply_button.is_sensitive());
+}
+
+#[gtk::test]
 fn another_kind_of_firmware_needs_a_yes() {
     let setup = Setup::new(None);
     let row: adw::ComboRow = setup.row("Firmware");

@@ -8,7 +8,7 @@ use std::time::Duration;
 use adw::subclass::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
-use virtual_commando_xml::{DeviceRef, DomainDef, Element};
+use virtual_commando_xml::{DeviceRef, DomainDef, Element, SectionError};
 
 use super::{Page, VcHardwareEditor, follow, running_settings};
 use crate::widgets::{XmlStatus, check_schema};
@@ -21,13 +21,12 @@ impl VcHardwareEditor {
         if !self.imp().xml_view.wants_section() {
             return Part::All;
         }
-        self.section().unwrap_or(Part::All)
+        self.section()
     }
 
-    /// The part of the XML that belongs to the current page. `None` if it is
-    /// in several places.
-    fn section(&self) -> Option<Part> {
-        Some(match self.page() {
+    /// The part of the XML that belongs to the current page.
+    fn section(&self) -> Part {
+        match self.page() {
             Page::Device(place) => Part::Device(place),
             Page::Overview => {
                 Part::Named(&["name", "uuid", "title", "description", "metadata", "os"])
@@ -40,17 +39,8 @@ impl VcHardwareEditor {
                 "memoryBacking",
                 "memtune",
             ]),
-            Page::Boot => {
-                let is_spread = self.read(|edit| {
-                    let mut devices = edit.definition.devices();
-                    devices.any(|device| device.find("boot").is_some())
-                });
-                if is_spread.unwrap_or(true) {
-                    return None;
-                }
-                Part::Named(&["os"])
-            }
-        })
+            Page::Boot => Part::Boot,
+        }
     }
 
     fn xml_text(&self) -> String {
@@ -62,13 +52,9 @@ impl VcHardwareEditor {
     /// Whether the user can switch between the section and the whole file.
     pub(super) fn update_xml_scope(&self) {
         let imp = self.imp();
-        let why_not = self.section().is_none().then(|| {
-            gettext("Every device has its own place in the boot order, so there is no smaller part")
-        });
         // Another part would lose what is wrong in this one.
         let can_change = !imp.xml_is_broken.get();
-        imp.xml_view
-            .set_can_change_scope(can_change, why_not.as_deref());
+        imp.xml_view.set_can_change_scope(can_change);
     }
 
     pub(super) fn show_xml(&self) {
@@ -77,7 +63,7 @@ impl VcHardwareEditor {
             let text = self.xml_text();
             imp.xml_view.set_text(&text);
             if self.xml_part() == Part::All
-                && let Some(line) = self.section().and_then(|section| section.line_in(&text))
+                && let Some(line) = self.section().line_in(&text)
             {
                 imp.xml_view.go_to_line(line);
             }
@@ -88,9 +74,6 @@ impl VcHardwareEditor {
     }
 
     pub(super) fn xml_edited(&self, text: &str) {
-        let change = |new: DomainDef| {
-            self.set_xml(|| self.change(|edit| edit.definition = new));
-        };
         let result = match self.xml_part() {
             Part::Device(place) => Element::parse(text)
                 .map_err(|error| error.to_string())
@@ -108,24 +91,12 @@ impl VcHardwareEditor {
                     });
                 }),
             Part::Named(names) => {
-                let new = self.read(|edit| edit.definition.clone());
-                new.map_or(Ok(()), |mut new| {
-                    match new.set_section(names, text) {
-                        Ok(Ok(())) => {
-                            change(new);
-                            Ok(())
-                        }
-                        Ok(Err(tag)) => {
-                            let text = gettext("<{tag}> does not belong to this section. Switch to the whole file to change it.");
-                            Err(text.replace("{tag}", &tag))
-                        }
-                        Err(error) => Err(error.to_string()),
-                    }
-                })
+                self.set_section_xml(|definition| definition.set_section(names, text))
             }
+            Part::Boot => self.set_section_xml(|definition| definition.set_boot_section(text)),
             Part::All => DomainDef::parse(text)
                 .map_err(|error| error.to_string())
-                .map(change),
+                .map(|new| self.set_xml(|| self.change(|edit| edit.definition = new))),
         };
         if let Err(error) = result {
             let imp = self.imp();
@@ -137,6 +108,23 @@ impl VcHardwareEditor {
         } else {
             self.check_xml();
         }
+    }
+
+    fn set_section_xml(
+        &self,
+        set: impl FnOnce(&mut DomainDef) -> Result<(), SectionError>,
+    ) -> Result<(), String> {
+        let Some(mut new) = self.read(|edit| edit.definition.clone()) else {
+            return Ok(());
+        };
+        set(&mut new).map_err(|error| match error {
+            SectionError::Invalid(error) => error.to_string(),
+            SectionError::Stranger(tag) => gettext("<{tag}> does not belong to this section. Switch to the whole file to change it.")
+                .replace("{tag}", &tag),
+            SectionError::OtherDevices => gettext("Devices cannot be added, removed or moved here. Switch to the whole file for that."),
+        })?;
+        self.set_xml(|| self.change(|edit| edit.definition = new));
+        Ok(())
     }
 
     fn set_xml(&self, change: impl FnOnce()) {
@@ -198,6 +186,8 @@ enum Part {
     Device(DeviceRef),
     /// The elements of the domain with these names.
     Named(&'static [&'static str]),
+    /// `os` and the devices that it can start from.
+    Boot,
 }
 
 impl Part {
@@ -209,6 +199,7 @@ impl Part {
                 device.map(Element::to_pretty_string).unwrap_or_default()
             }
             Self::Named(names) => domain.section(names),
+            Self::Boot => domain.boot_section(),
         }
     }
 
@@ -229,6 +220,7 @@ impl Part {
                 .filter(|(_, line)| starts(line, "    ", &place.tag))
                 .nth(place.index)
                 .map(|(number, _)| number),
+            Self::Boot => lines.position(|line| starts(line, "  ", "os")),
             Self::Named(names) => {
                 lines.position(|line| names.iter().any(|name| starts(line, "  ", name)))
             }

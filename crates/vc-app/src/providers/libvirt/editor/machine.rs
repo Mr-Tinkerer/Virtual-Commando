@@ -8,7 +8,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
-use virtual_commando_xml::{DeviceRef, DomainDef, Element, Firmware};
+use virtual_commando_xml::{DeviceRef, DomainDef, Firmware, can_boot};
 
 use super::super::devices;
 use super::VcHardwareEditor;
@@ -196,10 +196,6 @@ fn template(form: &Rc<Form>) {
         |edit, text| edit.definition.set_nvram_template(form::non_empty(text)),
     );
     form.show_if(&template, |edit| is_uefi(&edit.definition));
-}
-
-fn can_boot(device: &Element) -> bool {
-    matches!(device.name(), "disk" | "interface" | "hostdev")
 }
 
 pub fn boot(form: &Rc<Form>, editor: &VcHardwareEditor) {

@@ -718,7 +718,6 @@ impl DomainDef {
         self.set_metadata(LIBOSINFO, new);
     }
 
-    /// What this app stored in the definition.
     /// The XML of the parts with these names, such as `vcpu` and `cpu`.
     pub fn section(&self, names: &[&str]) -> String {
         let parts = self.element().elements();
@@ -730,24 +729,19 @@ impl DomainDef {
     }
 
     /// Replaces what `section` returned for the same names. Parts that are the
-    /// same stay as they are. The outer error is about the text, and the inner
-    /// one is the name of a part that belongs somewhere else.
-    pub fn set_section(
-        &mut self,
-        names: &[&str],
-        text: &str,
-    ) -> Result<Result<(), String>, XmlError> {
-        let new = Element::parse(&format!("<domain>{text}</domain>"))?;
-        let stranger = new.elements().find(|part| !names.contains(&part.name()));
-        if let Some(stranger) = stranger {
-            return Ok(Err(stranger.name().into()));
-        }
+    /// same stay as they are.
+    pub fn set_section(&mut self, names: &[&str], text: &str) -> Result<(), SectionError> {
+        self.replace_parts(names, &parse_section(names, text)?);
+        Ok(())
+    }
+
+    fn replace_parts(&mut self, names: &[&str], new: &Element) {
         let root = self.element_mut();
         for &name in names {
             let pretty = |element: &Element| -> Vec<String> {
                 element.all(name).map(Element::to_pretty_string).collect()
             };
-            if pretty(root) == pretty(&new) {
+            if pretty(root) == pretty(new) {
                 continue;
             }
             let count = (root.all(name).count(), new.all(name).count());
@@ -760,9 +754,51 @@ impl DomainDef {
                 root.insert_in_order(part.clone(), DOMAIN_ORDER);
             }
         }
-        Ok(Ok(()))
     }
 
+    fn boot_devices(&self) -> impl Iterator<Item = (DeviceRef, &Element)> {
+        self.device_refs().filter(|(_, device)| can_boot(device))
+    }
+
+    /// The XML that decides about the boot order: `os`, and the devices that a
+    /// VM can start from. Those are always there, because each can get a place
+    /// in the order.
+    pub fn boot_section(&self) -> String {
+        let mut devices = Element::new("devices");
+        for (_, device) in self.boot_devices() {
+            devices.push(device.clone());
+        }
+        let mut text = self.section(&["os"]);
+        if devices.elements().next().is_some() {
+            text.push('\n');
+            text.push_str(&devices.to_pretty_string());
+        }
+        text
+    }
+
+    /// Replaces what `boot_section` returned.
+    pub fn set_boot_section(&mut self, text: &str) -> Result<(), SectionError> {
+        let new = parse_section(&["os", "devices"], text)?;
+        let devices: Vec<_> = new.all("devices").flat_map(Element::elements).collect();
+        let old: Vec<_> = self.boot_devices().map(|(place, _)| place).collect();
+        // Otherwise it is not clear which is which.
+        let tags = old.iter().map(|place| place.tag.as_str());
+        if !tags.eq(devices.iter().map(|device| device.name())) {
+            return Err(SectionError::OtherDevices);
+        }
+        self.replace_parts(&["os"], &new);
+        for (place, device) in old.iter().zip(devices) {
+            let is_same = self
+                .device(place)
+                .is_some_and(|old| old.to_pretty_string() == device.to_pretty_string());
+            if !is_same {
+                self.replace_device(place, device.clone());
+            }
+        }
+        Ok(())
+    }
+
+    /// What this app stored in the definition.
     pub fn app_data(&self) -> AppData {
         self.metadata(AppData::NAMESPACE)
             .map(AppData::read)
@@ -796,6 +832,30 @@ fn namespace_in<'a>(element: &'a Element, parents: &[&'a Element]) -> Option<&'a
     std::iter::once(element)
         .chain(parents.iter().copied())
         .find_map(|element| element.namespace(prefix))
+}
+
+/// Why a section of the definition cannot be replaced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SectionError {
+    Invalid(XmlError),
+    /// The part with this name belongs somewhere else.
+    Stranger(String),
+    /// Devices were added, removed or moved.
+    OtherDevices,
+}
+
+fn parse_section(names: &[&str], text: &str) -> Result<Element, SectionError> {
+    let new = Element::parse(&format!("<domain>{text}</domain>")).map_err(SectionError::Invalid)?;
+    let stranger = new.elements().find(|part| !names.contains(&part.name()));
+    if let Some(stranger) = stranger {
+        return Err(SectionError::Stranger(stranger.name().into()));
+    }
+    Ok(new)
+}
+
+/// Whether a VM can start from this kind of device.
+pub fn can_boot(device: &Element) -> bool {
+    matches!(device.name(), "disk" | "interface" | "hostdev")
 }
 
 fn boot_class(device: &Element) -> Option<BootClass> {
@@ -962,18 +1022,60 @@ mod tests {
             text.starts_with("<vcpu") && !text.contains("<memory>"),
             "{text}"
         );
-        assert_eq!(domain.set_section(CPU, &text), Ok(Ok(())));
+        assert_eq!(domain.set_section(CPU, &text), Ok(()));
         assert_eq!(domain.xml(), before);
 
         let new = "<vcpu>7</vcpu>\n<cputune>\n  <shares>9</shares>\n</cputune>";
-        assert_eq!(domain.set_section(CPU, new), Ok(Ok(())));
+        assert_eq!(domain.set_section(CPU, new), Ok(()));
         assert_eq!(domain.section(CPU), new);
         assert_eq!(domain.vcpus(), 7);
 
-        let stranger = Ok(Err("memory".to_owned()));
+        let stranger = Err(SectionError::Stranger("memory".into()));
         assert_eq!(domain.set_section(CPU, "<memory>1</memory>"), stranger);
         assert!(domain.set_section(CPU, "<vcpu>7").is_err());
         assert_eq!(domain.section(CPU), new);
+    }
+
+    #[test]
+    fn the_boot_order_can_be_edited_on_its_own() {
+        let mut domain = DomainDef::parse(
+            "<domain>\n  <os>\n    <type>hvm</type>\n  </os>\n  <devices>\n    \
+             <emulator>/qemu</emulator>\n    <disk type='file'>\n      <boot order='1'/>\n    \
+             </disk>\n    <video/>\n    <interface type='user'/>\n  </devices>\n</domain>\n",
+        )
+        .unwrap();
+        let before = domain.xml();
+        let text = domain.boot_section();
+        assert_eq!(
+            text,
+            "<os>\n  <type>hvm</type>\n</os>\n<devices>\n  <disk type='file'>\n    \
+             <boot order='1'/>\n  </disk>\n  <interface type='user'/>\n</devices>"
+        );
+        assert_eq!(domain.set_boot_section(&text), Ok(()));
+        assert_eq!(domain.xml(), before);
+
+        let new = text
+            .replace("<boot order='1'/>", "")
+            .replace(
+                "<interface type='user'/>",
+                "<interface type='user'><boot order='1'/></interface>",
+            )
+            .replace("</os>", "<bootmenu enable='yes'/></os>");
+        assert_eq!(domain.set_boot_section(&new), Ok(()));
+        assert_eq!(domain.boot_order(), [DeviceRef::new("interface", 0)]);
+        assert_eq!(domain.boot_menu(), Some(true));
+        assert!(domain.xml().contains("<emulator>/qemu</emulator>\n"));
+        assert_eq!(
+            domain.element().find("devices").unwrap().elements().count(),
+            4
+        );
+
+        let after = domain.xml();
+        let fewer = Err(SectionError::OtherDevices);
+        assert_eq!(domain.set_boot_section("<os/>"), fewer);
+        let stranger = Err(SectionError::Stranger("cpu".into()));
+        assert_eq!(domain.set_boot_section(&format!("{text}<cpu/>")), stranger);
+        assert_eq!(domain.xml(), after);
     }
 
     #[test]

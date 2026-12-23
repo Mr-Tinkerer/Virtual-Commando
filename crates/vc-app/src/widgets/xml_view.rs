@@ -232,11 +232,8 @@ impl VcXmlView {
         self.imp().scope.active_name().as_deref() == Some("section")
     }
 
-    /// `why_not` says why there is no smaller part to show.
-    pub fn set_can_change_scope(&self, can_change: bool, why_not: Option<&str>) {
-        let scope = &self.imp().scope;
-        scope.set_sensitive(can_change && why_not.is_none());
-        scope.set_tooltip_text(why_not);
+    pub fn set_can_change_scope(&self, can_change: bool) {
+        self.imp().scope.set_sensitive(can_change);
     }
 
     /// Scrolls to a line, counted from 0.
