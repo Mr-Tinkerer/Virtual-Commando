@@ -246,7 +246,7 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 - **The operating system list** is a short one of our own (`os::KNOWN`) until M9 brings libosinfo. **Change Icon** is a dialog and not a popover, and has generic icons but no OS logos.
 - **Only what the host offers is listed,** such as disk buses, CPU models and TPM types. Without an answer from libvirt, everything is.
 - **In a narrow window** the Settings / XML switch, Revert and Apply & Reboot move to a bar at the bottom.
-- **Checked on a real QEMU** with software emulation: the hot-plug matrix in `crates/vc-libvirt/tests/qemu.rs`, and Apply & Reboot with a guest that ignores the request. **Not tested yet:** a guest that lets go of a PCI device, USB passthrough of a real device, and moving files with the administrator's password. The owner checked renaming, the diff, Apply, and Apply & Reboot with its notification on KVM, on KDE Plasma.
+- **Checked on a real QEMU** with software emulation: the hot-plug matrix in `crates/vc-libvirt/tests/qemu.rs`, and Apply & Reboot with a guest that ignores the request. **Not tested yet:** a guest that lets go of a PCI device, USB passthrough of a real device, and undoing a rename that needed the administrator's password. The owner checked renaming, also of a disk with the administrator's password, the diff, Apply, and Apply & Reboot with its notification on KVM, on KDE Plasma.
 
 **Builds:** the libvirt `ProviderUi` settings editor (doc 03 §3.7, doc 04 §3.6) on M3's accessors and apply engine. Mockups: 06, 06b, 06c (row only; the switch itself lands in M12), 06d.
 
