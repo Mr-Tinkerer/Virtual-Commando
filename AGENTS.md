@@ -147,4 +147,4 @@ The [README](README.md#building) has the steps to build and run the app. CI also
 
 ## Keeping this file useful
 
-Update this file when a command or rule in it changes. Keep it short, and put long explanations in the planning docs.
+Update this file when a command or rule in it changes, and make the same change to [CONTRIBUTING.md](CONTRIBUTING.md) in the same commit. It has the same rules in a more casual tone. If the two ever disagree, this file wins. Keep it short, and put long explanations in the planning docs.

@@ -69,7 +69,7 @@ All the mockup images are in [`planning/mockups/`](planning/mockups/).
 
 ## Working on the project
 
-[AGENTS.md](AGENTS.md) has the guidelines for commits, bugs, testing and code. They apply to AI agents and humans alike. If you're contributing from outside the project, read [CONTRIBUTING.md](CONTRIBUTING.md) too.
+[CONTRIBUTING.md](CONTRIBUTING.md) has the guidelines for commits, bugs, design, code and testing. [AGENTS.md](AGENTS.md) has the same rules, written for AI agents.
 
 ## License
 
