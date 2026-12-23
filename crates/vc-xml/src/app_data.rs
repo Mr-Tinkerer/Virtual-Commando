@@ -12,8 +12,10 @@ pub struct AppData {
     pub folder: Option<String>,
     pub favourite: bool,
     pub notes: Option<String>,
-    /// The name it gets at its next shutdown.
+    /// The internal name it gets at its next shutdown.
     pub pending_rename: Option<String>,
+    /// Then all its files get new names, and not only those with its old one.
+    pub rename_all_files: bool,
     /// The console to use instead of the default, such as `spice`.
     pub console: Option<String>,
 }
@@ -23,6 +25,7 @@ impl AppData {
     pub const PREFIX: &str = "vc";
 
     const FAVOURITE: &str = "favourite";
+    const ALL_FILES: &str = "rename-all-files";
 
     fn texts(&self) -> [(&'static str, &Option<String>); 5] {
         [
@@ -47,6 +50,7 @@ impl AppData {
             favourite: find(Self::FAVOURITE).is_some(),
             notes: text("notes"),
             pending_rename: text("pending-rename"),
+            rename_all_files: find(Self::ALL_FILES).is_some(),
             console: text("console"),
         }
     }
@@ -72,10 +76,15 @@ impl AppData {
                 element.push(Element::new(&qualified(name)).with("", new));
             }
         }
-        if self.favourite != old.favourite {
-            element.remove_all(|child| child.local_name() == Self::FAVOURITE);
-            if self.favourite {
-                element.push(Element::new(&qualified(Self::FAVOURITE)));
+        for (name, new, old) in [
+            (Self::FAVOURITE, self.favourite, old.favourite),
+            (Self::ALL_FILES, self.rename_all_files, old.rename_all_files),
+        ] {
+            if new != old {
+                element.remove_all(|child| child.local_name() == name);
+                if new {
+                    element.push(Element::new(&qualified(name)));
+                }
             }
         }
     }

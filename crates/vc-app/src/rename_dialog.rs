@@ -3,16 +3,20 @@
 
 //! Renames a VM (doc 03, section 3.4).
 
+use std::collections::HashSet;
+
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gettextrs::gettext;
 use gtk::{CompositeTemplate, glib};
-use virtual_commando_core::{NameProblem, check_vm_name, real_vm_name};
+use virtual_commando_core::{
+    NameProblem, NewName, check_display_name, free_internal_name, names_match,
+};
 
-use crate::errors;
 use crate::library::{Status, VcVm, items, watch};
 use crate::main_view::VcMainView;
 use crate::vm_actions::is_ready;
+use crate::{errors, settings};
 
 mod imp {
     use std::cell::OnceCell;
@@ -69,53 +73,159 @@ pub fn ask(view: &VcMainView, vm: &VcVm) {
     dialog.present(Some(view));
 }
 
-/// What is wrong with `name` as the new name of `vm`, or nothing.
-pub fn problem(vm: &VcVm, name: &str) -> Option<NameProblem> {
-    if let Err(problem) = check_vm_name(name) {
-        return Some(problem);
-    }
-    let real = real_vm_name(name);
+/// The internal name until now, or the one that waits.
+fn internal_name_of(vm: &VcVm) -> String {
+    vm.with(|vm| vm.pending_rename.clone().unwrap_or_else(|| vm.name.clone()))
+}
+
+/// Whether the internal name follows the display name without a question.
+fn is_in_step(vm: &VcVm) -> bool {
+    names_match(&vm.display_name(), &internal_name_of(vm))
+}
+
+/// The internal name that fits a new display name.
+pub fn new_internal_name(vm: &VcVm, display_name: &str) -> String {
     let others = vm.connection().map(|connection| items(connection.vms()));
-    let is_taken = others.unwrap_or_default().iter().any(|other: &VcVm| {
-        // Two VMs that look the same would be confusing too.
-        other != vm
-            && other.with(|vm| {
-                vm.display_name() == name
-                    || vm.name == real
-                    || vm.pending_rename.as_ref() == Some(&real)
-            })
-    });
-    is_taken.then_some(NameProblem::Taken)
+    let taken: HashSet<String> = others
+        .unwrap_or_default()
+        .iter()
+        .filter(|&other| other != vm)
+        .flat_map(|other: &VcVm| {
+            other.with(|vm| [Some(vm.name.clone()), vm.pending_rename.clone()])
+        })
+        .flatten()
+        .collect();
+    free_internal_name(display_name, |name| taken.contains(name))
 }
 
 /// Whether that would change anything.
-pub fn is_new(vm: &VcVm, name: &str) -> bool {
-    vm.with(|vm| {
-        let real = vm.pending_rename.as_ref().unwrap_or(&vm.name);
-        vm.display_name() != name || (real != name && *real != real_vm_name(name))
-    })
+pub fn is_new(vm: &VcVm, display_name: &str) -> bool {
+    vm.display_name() != display_name || !names_match(display_name, &internal_name_of(vm))
 }
 
-/// Shows the new name at once. The library changes the real one when the VM is
-/// off, see `library::renames`.
-pub fn rename(view: &VcMainView, vm: &VcVm, name: &str) {
+/// What to do with names that did not match the display name before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Others {
+    Rename,
+    Keep,
+}
+
+/// Shows the new name at once. The internal one and those of the files follow
+/// when the VM is off, see `library::renames`. If one of them was different
+/// before, the user decides.
+pub fn rename(view: &VcMainView, vm: &VcVm, display_name: &str) {
     let Some(provider) = vm.connection().and_then(|connection| connection.provider()) else {
         return;
     };
     let failed = gettext("Could Not Rename “{vm}”").replace("{vm}", &vm.display_name());
-    let work = provider.rename(&vm.id(), name);
-    let busy = vm.mark_busy(gettext("Renaming…"));
+    let display_name = display_name.to_owned();
+    let new = new_internal_name(vm, &display_name);
+    let old = internal_name_of(vm);
+    let in_step = is_in_step(vm);
     glib::spawn_future_local(glib::clone!(
         #[weak]
         view,
+        #[strong]
+        vm,
         async move {
-            let result = work.await;
+            let busy = vm.mark_busy(gettext("Renaming…"));
+            let files = provider.rename_plan(&vm.id(), &new).await;
+            drop(busy);
+            let files = files.unwrap_or_else(|error| {
+                // The VM can still get a new name without them.
+                tracing::warn!("Cannot look at the files: {}", error.full_text());
+                Vec::new()
+            });
+            let mut different: Vec<(String, String)> = files
+                .iter()
+                .filter(|file| !in_step || !file.follows)
+                .map(|file| (file_name(&file.from), file_name(&file.to)))
+                .collect();
+            if !in_step && old != new {
+                different.insert(0, (old, new.clone()));
+            }
+            let others = if different.is_empty() {
+                Others::Keep
+            } else {
+                match settings::app().string("rename-others").as_str() {
+                    "always" => Others::Rename,
+                    "never" => Others::Keep,
+                    _ => match ask_about_others(&view, &different).await {
+                        Some(others) => others,
+                        None => return,
+                    },
+                }
+            };
+            let name = (in_step || others == Others::Rename).then_some(NewName {
+                name: new,
+                all_files: others == Others::Rename,
+            });
+            let busy = vm.mark_busy(gettext("Renaming…"));
+            let result = provider.rename(&vm.id(), &display_name, name).await;
             drop(busy);
             if let Err(error) = result {
                 errors::show_with_heading(&view, &failed, &error);
             }
         }
     ));
+}
+
+fn file_name(path: &str) -> String {
+    path.rsplit('/').next().unwrap_or(path).to_owned()
+}
+
+/// `None` if the user does not want to rename anything any more.
+async fn ask_about_others(view: &VcMainView, names: &[(String, String)]) -> Option<Others> {
+    let list = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .css_classes(["boxed-list"])
+        .build();
+    for (old, new) in names {
+        let row = adw::ActionRow::builder()
+            .use_markup(false)
+            .title(old)
+            .subtitle(format!("→ {new}"))
+            .build();
+        list.append(&row);
+    }
+    let scrolled = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(260)
+        .child(&list)
+        .build();
+    let dont_ask = gtk::CheckButton::builder()
+        .label(gettext("Do not _ask again"))
+        .use_underline(true)
+        .halign(gtk::Align::Center)
+        .build();
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 18);
+    content.append(&scrolled);
+    content.append(&dont_ask);
+    let dialog = adw::AlertDialog::builder()
+        .heading(gettext("Rename These Too?"))
+        .body(gettext(
+            "These names don't match the display name of the virtual machine.",
+        ))
+        .extra_child(&content)
+        .close_response("cancel")
+        .default_response("rename")
+        .build();
+    dialog.add_response("cancel", &gettext("_Cancel"));
+    dialog.add_response("keep", &gettext("_Keep Them"));
+    dialog.add_response("rename", &gettext("_Rename Them"));
+    dialog.set_response_appearance("rename", adw::ResponseAppearance::Suggested);
+    let (others, choice) = match dialog.choose_future(Some(view)).await.as_str() {
+        "rename" => (Others::Rename, "always"),
+        "keep" => (Others::Keep, "never"),
+        _ => return None,
+    };
+    if dont_ask.is_active()
+        && let Err(error) = settings::app().set_string("rename-others", choice)
+    {
+        tracing::warn!("Could not save the answer: {error}");
+    }
+    Some(others)
 }
 
 impl VcRenameDialog {
@@ -176,10 +286,10 @@ impl VcRenameDialog {
         let waits = match vm.status() {
             Status::Off | Status::Crashed => None,
             Status::Suspended => Some(gettext(
-                "“{vm}” has a saved state. The new name shows right away, but other tools only see it after you restore the VM and shut it down.",
+                "“{vm}” has a saved state. The new name shows right away, but the internal name and the files only change after you restore the VM and shut it down.",
             )),
             _ => Some(gettext(
-                "“{vm}” is running. The new name shows right away, but other tools only see it after the VM shuts down.",
+                "“{vm}” is running. The new name shows right away, but the internal name and the files only change after the VM shuts down.",
             )),
         };
         if let Some(text) = &waits {
@@ -189,7 +299,7 @@ impl VcRenameDialog {
         imp.waits.set_revealed(waits.is_some());
 
         let name = self.name();
-        let problem = problem(vm, &name);
+        let problem = check_display_name(&name).err();
         if problem.is_some() {
             imp.name_row.add_css_class("error");
             imp.hint.add_css_class("error");
@@ -199,13 +309,12 @@ impl VcRenameDialog {
         }
         imp.hint.set_label(&problem.map_or_else(
             || {
-                if name.contains(' ') && is_new(vm, &name) {
-                    // The name with dashes only matters outside of the app.
-                    gettext("Command-line tools call it “{name}”")
-                        .replace("{name}", &real_vm_name(&name))
+                let internal = if is_in_step(vm) && is_new(vm, &name) {
+                    new_internal_name(vm, &name)
                 } else {
-                    gettext("Letters, numbers, spaces, dots, dashes and underscores")
-                }
+                    internal_name_of(vm)
+                };
+                gettext("Internal name: {name}").replace("{name}", &internal)
             },
             NameProblem::text,
         ));

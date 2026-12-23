@@ -20,7 +20,7 @@ use virtual_commando_core::test_support::{
 };
 use virtual_commando_core::{
     AuthBroker, Connection, ConsoleKind, ConsoleSource, ErrorKind, KeepReason, ModelUpdate,
-    PowerAction, Provider, Uri, VmFileKind, VmId, VmState,
+    NewName, PowerAction, Provider, Uri, VmFileKind, VmId, VmState,
 };
 use virtual_commando_libvirt::{
     ApplyReport, DomainEdit, DomainState, LibvirtConnection, LibvirtProvider, Outcome,
@@ -67,7 +67,9 @@ impl Drop for TestVm {
         // It may already be off.
         let _ = self.0.destroy();
         let _ = self.0.managed_save_remove(0);
-        let flags = sys::VIR_DOMAIN_UNDEFINE_NVRAM | sys::VIR_DOMAIN_UNDEFINE_TPM;
+        let flags = sys::VIR_DOMAIN_UNDEFINE_NVRAM
+            | sys::VIR_DOMAIN_UNDEFINE_TPM
+            | sys::VIR_DOMAIN_UNDEFINE_SNAPSHOTS_METADATA;
         if let Err(error) = self.0.undefine_flags(flags) {
             eprintln!("could not remove {NAME}: {error}");
         }
@@ -619,7 +621,7 @@ fn a_name_waits_for_the_saved_state() {
     let new = format!("{NAME}-new");
     block_on(connection.power(&id, PowerAction::Start)).unwrap();
     model.wait_for_state(&id, VmState::Running);
-    block_on(connection.rename(&id, &new)).unwrap();
+    block_on(connection.rename(&id, &new, new_name(&new, false))).unwrap();
     model.wait_for("the title", |model, _| model.vms[&id].display_name() == new);
     block_on(connection.power(&id, PowerAction::Save)).unwrap();
     model.wait_for("the saved state", |model, _| {
@@ -664,4 +666,128 @@ fn survives_a_restart_of_libvirt() {
     let mut model = model;
     model.sync();
     assert_eq!(before, model.vms.keys().cloned().collect::<Vec<_>>());
+}
+
+fn new_name(name: &str, all_files: bool) -> Option<NewName> {
+    let name = name.into();
+    Some(NewName { name, all_files })
+}
+
+/// Two disks with two snapshots in new files. One disk has the name of its VM.
+#[test]
+#[ignore = "needs QEMU"]
+fn files_get_new_names_with_their_vm() {
+    let folder = std::env::temp_dir().join(format!("{NAME}-rename"));
+    // From a run that failed.
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = |name: &str| folder.join(name).to_str().unwrap().to_owned();
+    let old = format!("{NAME} files");
+    let own = path(&format!("{}.qcow2", old.replace(' ', "_")));
+    let (other, base) = (path("other.qcow2"), path("base.qcow2"));
+    create_image(&[&own, "16M"]);
+    create_image(&[&base, "16M"]);
+    create_image(&["-F", "qcow2", "-b", &base, &other]);
+    // Something else needs the base as well.
+    create_image(&["-F", "qcow2", "-b", &base, &path("stranger.qcow2")]);
+    let disk = |path: &str, target: &str| {
+        format!(
+            "<disk type='file' device='disk'><driver name='qemu' type='qcow2'/>\
+             <source file='{path}'/><target dev='{target}' bus='virtio'/></disk>"
+        )
+    };
+    let xml = format!(
+        "<domain type='qemu'><name>{old}</name><memory unit='MiB'>64</memory>\
+         <os firmware='efi'><type machine='q35'>hvm</type></os><features><acpi/></features>\
+         <devices>{}{}</devices></domain>",
+        disk(&own, "vda"),
+        disk(&other, "vdb")
+    );
+    let connect_directly = Connect::open(Some(uri().as_str())).unwrap();
+    let vm = TestVm(connect_directly.define_domain_xml(&xml).unwrap());
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    let run_once = |model: &mut Model| {
+        // This also creates the file for the firmware settings.
+        block_on(connection.power(&id, PowerAction::Start)).unwrap();
+        model.wait_for_state(&id, VmState::Running);
+        block_on(connection.power(&id, PowerAction::ForceOff)).unwrap();
+        model.wait_for_state(&id, VmState::Off);
+    };
+    run_once(&mut model);
+    let definition = || {
+        let id = vm.0.uuid_string().unwrap();
+        let domain = connect_directly.lookup_domain_by_uuid_string(&id).unwrap();
+        DomainDef::parse(domain.xml_desc(0).unwrap()).unwrap()
+    };
+    let old_nvram = definition().nvram().unwrap().to_owned();
+    for name in ["first", "second"] {
+        let xml = format!("<domainsnapshot><name>{name}</name></domainsnapshot>");
+        let flags = sys::VIR_DOMAIN_SNAPSHOT_CREATE_DISK_ONLY;
+        vm.0.create_snapshot_xml(&xml, flags).unwrap();
+    }
+
+    let new = format!("{NAME}-new");
+    let plan = block_on(connection.rename_plan(&id, &new)).unwrap();
+    let names: Vec<_> = plan
+        .iter()
+        .map(|file| (file.to.rsplit('/').next().unwrap(), file.follows))
+        .collect();
+    let name = |end: &str| format!("{new}{end}");
+    assert_eq!(
+        names,
+        [
+            (name(".second").as_str(), true),
+            (name(".first").as_str(), true),
+            (name(".qcow2").as_str(), true),
+            (name("-2.second").as_str(), false),
+            (name("-2.first").as_str(), false),
+            (name("-2.qcow2").as_str(), false),
+        ],
+        "{plan:#?}"
+    );
+
+    let exists = |path: &str| std::path::Path::new(path).exists();
+    let mut before = NAME;
+    // First only those with the name of the VM, then all.
+    for (now, all) in [(new.as_str(), false), (NAME, true)] {
+        let plan = block_on(connection.rename_plan(&id, now)).unwrap();
+        block_on(connection.rename(&id, "Any / title", new_name(now, all))).unwrap();
+        model.wait_for("the pending name", |model, _| {
+            model.vms[&id].pending_rename.as_deref() == Some(now)
+        });
+        conformance::finish(&connection.finish_rename(&model.vms[&id])).unwrap();
+        model.wait_for("the new name", |model, _| {
+            let vm = &model.vms[&id];
+            vm.name == now && vm.pending_rename.is_none()
+        });
+        for file in &plan {
+            let moved = file.follows || all;
+            assert_eq!((exists(&file.from), exists(&file.to)), (!moved, moved));
+        }
+        for disk in definition().disks() {
+            let Some(DiskSource::File(path)) = disk.source() else {
+                panic!("not a file");
+            };
+            assert!(exists(&path), "{path}");
+        }
+        let nvram = definition().nvram().unwrap().to_owned();
+        assert!(nvram.contains(now) && exists(&nvram), "{nvram}");
+        assert!(exists(&base));
+        run_once(&mut model);
+        before = now;
+    }
+    assert_eq!(before, NAME);
+    assert!(!exists(&old_nvram), "{old_nvram}");
+    assert_eq!(definition().title(), Some("Any / title"));
+
+    // The snapshots know the new files too.
+    let domain = connect_directly.lookup_domain_by_name(NAME).unwrap();
+    for name in ["second", "first"] {
+        let snapshot = Domain::lookup_snapshot_by_name(&domain, name, 0).unwrap();
+        snapshot.revert(0).unwrap();
+        run_once(&mut model);
+    }
+    drop(vm);
+    std::fs::remove_dir_all(&folder).unwrap();
 }

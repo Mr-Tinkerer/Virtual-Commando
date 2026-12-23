@@ -9,14 +9,11 @@ use std::net::IpAddr;
 use virt::connect::Connect;
 use virt::error::{Error, ErrorNumber};
 use virt::sys;
-use virtual_commando_core::{
-    AddressSource, AppMetadata, Autostart, ErrorKind, GuestAddresses, VcError, VmId, check_vm_name,
-    real_vm_name,
-};
+use virtual_commando_core::{AddressSource, AppMetadata, Autostart, GuestAddresses, VcError, VmId};
 use virtual_commando_xml::DomainDef;
 
 use crate::apply::{self, DomainEdit, Outcome};
-use crate::domain::{has_managed_save, lookup};
+use crate::domain::lookup;
 use crate::error::from_virt;
 use crate::raw;
 
@@ -38,7 +35,7 @@ pub fn set_autostart(
 }
 
 /// Changes parts of a definition that apply at once, such as the title.
-fn change(
+pub fn change(
     connect: &Connect,
     id: &VmId,
     change: impl FnOnce(&mut DomainDef),
@@ -75,61 +72,6 @@ pub fn set_app_metadata(connect: &Connect, id: &VmId, new: AppMetadata) -> Resul
         }
         definition.set_app_data(&data);
     })
-}
-
-/// Changes the title, and stores the name for `finish_rename`.
-pub fn rename(connect: &Connect, id: &VmId, title: &str) -> Result<(), VcError> {
-    check_vm_name(title).map_err(|problem| VcError::new(ErrorKind::Failed, problem.text()))?;
-    change(connect, id, |definition| {
-        let name = real_vm_name(title);
-        // Other tools can make names with spaces, and those are fine as well.
-        let is_new = ![Some(title), Some(name.as_str())].contains(&definition.name());
-        definition.set_title(Some(title));
-        let mut data = definition.app_data();
-        data.pending_rename = is_new.then_some(name);
-        definition.set_app_data(&data);
-    })
-}
-
-pub fn finish_rename(connect: &Connect, id: &VmId) -> Result<(), VcError> {
-    let virt = |error: Error| from_virt(&error);
-    let domain = lookup(connect, id).map_err(virt)?;
-    if domain.is_active().map_err(virt)? {
-        // It was started again. The name stays pending.
-        return Err(VcError::cancelled());
-    }
-    if has_managed_save(&domain).map_err(virt)? {
-        // libvirt refuses that, and it is not a reason to give up the name.
-        return Err(VcError::cancelled());
-    }
-    let definition = apply::read_for_edit(connect, id)?;
-    let Some(name) = definition.app_data().pending_rename else {
-        return Ok(());
-    };
-    let forget = |is_renamed: bool| {
-        change(connect, id, |definition| {
-            let mut data = definition.app_data();
-            data.pending_rename = None;
-            definition.set_app_data(&data);
-            let is_ours = |title: &str| real_vm_name(title) == name;
-            if !is_renamed && definition.title().is_some_and(is_ours) {
-                definition.set_title(None);
-            }
-        })
-    };
-    if definition.name() != Some(name.as_str())
-        && let Err(error) = domain.rename(&name, 0)
-    {
-        // Someone may have started it just now.
-        if domain.is_active().is_ok_and(|active| active) {
-            return Err(VcError::cancelled());
-        }
-        if connect.is_alive().is_ok_and(|alive| alive) {
-            forget(false)?;
-        }
-        return Err(virt(error));
-    }
-    forget(true)
 }
 
 /// Asks the sources that know most first.

@@ -120,7 +120,7 @@ fn plan_disk(connect: &Connect, disk: &Disk<&Element>, users: &Users) -> Option<
 }
 
 /// `None` when it is not a path on the host.
-fn source_path(connect: &Connect, source: &DiskSource) -> Option<String> {
+pub fn source_path(connect: &Connect, source: &DiskSource) -> Option<String> {
     match source {
         DiskSource::File(path) | DiskSource::Block(path) => Some(path.clone()),
         DiskSource::Volume { pool, volume } => {
@@ -131,14 +131,22 @@ fn source_path(connect: &Connect, source: &DiskSource) -> Option<String> {
     }
 }
 
+/// Something that stores its differences to a file.
+struct Overlay {
+    /// What to call it.
+    name: String,
+    /// `None` for a VM.
+    path: Option<String>,
+}
+
 /// Who else needs which file.
 #[derive(Default)]
-struct Users {
+pub struct Users {
     is_local: bool,
     /// Paths and the VMs with them.
     vms: HashMap<String, String>,
     /// Paths and what stores its differences to them.
-    overlays: HashMap<String, Vec<String>>,
+    overlays: HashMap<String, Vec<Overlay>>,
     /// Where `look_around` was.
     folders: HashSet<PathBuf>,
     /// A VM with a disk that could not be looked at, so there may be more.
@@ -147,7 +155,7 @@ struct Users {
 
 impl Users {
     /// Looks at every VM except `id`, and at every volume of the host.
-    fn find(connect: &Connect, id: &VmId) -> Result<Self, VcError> {
+    pub fn find(connect: &Connect, id: &VmId) -> Result<Self, VcError> {
         let mut users = Self {
             is_local: connect.uri().is_ok_and(|uri| uri.contains(":///")),
             ..Self::default()
@@ -197,7 +205,7 @@ impl Users {
 
     /// Looks at the other files in the folder of `path`, which may not be in a
     /// pool.
-    fn look_around(&mut self, connect: &Connect, path: &str) -> Result<(), VcError> {
+    pub fn look_around(&mut self, connect: &Connect, path: &str) -> Result<(), VcError> {
         let folder = Path::new(path).parent().map(Path::to_owned);
         if !folder.is_some_and(|folder| self.folders.insert(folder)) {
             return Ok(());
@@ -235,7 +243,10 @@ impl Users {
                 }
                 // While it runs, libvirt lists all its backing files.
                 for path in backing_paths(disk.element()) {
-                    let overlay = name.clone();
+                    let overlay = Overlay {
+                        name: name.clone(),
+                        path: None,
+                    };
                     let path = self.normal(&path);
                     self.overlays.entry(path).or_default().push(overlay);
                 }
@@ -246,14 +257,17 @@ impl Users {
 
     fn add_overlay(&mut self, path: &str, backing: Option<String>) {
         if let Some(backing) = backing {
-            let overlay = path.rsplit('/').next().unwrap_or(path).to_owned();
+            let overlay = Overlay {
+                name: path.rsplit('/').next().unwrap_or(path).to_owned(),
+                path: Some(self.normal(path)),
+            };
             let backing = self.normal(&backing);
             self.overlays.entry(backing).or_default().push(overlay);
         }
     }
 
     /// The same text for the same file, even through a symbolic link.
-    fn normal(&self, path: &str) -> String {
+    pub fn normal(&self, path: &str) -> String {
         if self.is_local
             && let Ok(path) = std::fs::canonicalize(path)
             && let Some(path) = path.to_str()
@@ -269,9 +283,19 @@ impl Users {
             return Some(KeepReason::UsedBy(vm.clone()));
         }
         if let Some(overlay) = self.overlays.get(&path).and_then(|all| all.first()) {
-            return Some(KeepReason::BackingFileOf(overlay.clone()));
+            return Some(KeepReason::BackingFileOf(overlay.name.clone()));
         }
         self.unknown.clone().map(KeepReason::Unchecked)
+    }
+
+    /// Whether anything apart from the VM and its files at `own` may need it.
+    pub fn is_needed_outside(&self, path: &str, own: &HashSet<String>) -> bool {
+        let path = self.normal(path);
+        let is_own = |overlay: &Overlay| overlay.path.as_ref().is_some_and(|it| own.contains(it));
+        let overlays = self.overlays.get(&path);
+        self.unknown.is_some()
+            || self.vms.contains_key(&path)
+            || overlays.is_some_and(|all| !all.iter().all(is_own))
     }
 }
 
@@ -305,7 +329,7 @@ fn read_volume(volume: &StorageVol) -> Result<Option<(String, Option<String>)>, 
 /// Calls `work` with the volume at `path`, or returns `None` if there is no
 /// such file. libvirt only knows volumes in active pools, so this may have to
 /// start a pool for the folder, which is gone again afterwards.
-fn with_volume<T>(
+pub fn with_volume<T>(
     connect: &Connect,
     path: &str,
     work: impl FnOnce(&StorageVol) -> Result<T, Error>,

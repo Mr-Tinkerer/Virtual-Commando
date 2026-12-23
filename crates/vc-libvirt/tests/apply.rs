@@ -111,6 +111,7 @@ fn every_kind_of_edit_comes_back_unchanged() {
             favourite: true,
             notes: Some("<b>not markup</b>\n".into()),
             pending_rename: None,
+            rename_all_files: false,
             console: Some("spice".into()),
         });
         vm.set_vcpus(2, 6);

@@ -59,3 +59,21 @@ pub enum KeepReason {
     /// The provider cannot delete it, such as a network disk.
     OutOfReach,
 }
+
+/// The new internal name of a VM.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewName {
+    pub name: String,
+    /// Also rename the files whose names have nothing to do with the old name.
+    /// The others always change with it.
+    pub all_files: bool,
+}
+
+/// A file that can get a new name together with its VM.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RenameFile {
+    pub from: String,
+    pub to: String,
+    /// It has the name of the VM until now.
+    pub follows: bool,
+}

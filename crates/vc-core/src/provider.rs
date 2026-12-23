@@ -11,7 +11,8 @@ use async_channel::Receiver;
 use crate::job::JobHandle;
 use crate::{
     AppMetadata, AuthBroker, Autostart, Capabilities, ConsoleKind, ConsoleSource, DeletePlan,
-    GuestAddresses, HostInfo, ModelUpdate, PowerAction, Uri, VcError, VmFile, VmId, VmSummary,
+    GuestAddresses, HostInfo, ModelUpdate, NewName, PowerAction, RenameFile, Uri, VcError, VmFile,
+    VmId, VmSummary,
 };
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -82,14 +83,27 @@ pub trait Connection: Send + Sync {
         change: AppMetadata,
     ) -> BoxFuture<'static, Result<(), VcError>>;
 
-    /// Shows a new name at once, and remembers to change the real one, which
-    /// is only possible while the VM is off. Then `VmSummary::pending_rename`
-    /// is set to that, which is `real_vm_name(title)`, and it takes a
-    /// `finish_rename`.
-    fn rename(&self, vm: &VmId, title: &str) -> BoxFuture<'static, Result<(), VcError>>;
+    /// The files that can change with the internal name of a VM. Leaves out
+    /// those that something else needs, and those the app cannot reach.
+    fn rename_plan(
+        &self,
+        vm: &VmId,
+        name: &str,
+    ) -> BoxFuture<'static, Result<Vec<RenameFile>, VcError>>;
 
-    /// Changes the real name to the pending one. If that does not work, the VM
-    /// goes back to its old name.
+    /// Shows a new name at once. `name` is the new internal one. That and the
+    /// files can only change while the VM is off, so it is stored as
+    /// `VmSummary::pending_rename` and takes a `finish_rename`. With `None`,
+    /// the internal name stays, and forgets an older pending one.
+    fn rename(
+        &self,
+        vm: &VmId,
+        display_name: &str,
+        name: Option<NewName>,
+    ) -> BoxFuture<'static, Result<(), VcError>>;
+
+    /// Changes the internal name to the pending one, and then the files. If the
+    /// name does not work, the VM keeps its old one.
     fn finish_rename(&self, vm: &VmSummary) -> JobHandle;
 
     /// What `delete` can remove, and what should better stay.

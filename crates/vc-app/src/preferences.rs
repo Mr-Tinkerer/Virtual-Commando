@@ -29,6 +29,8 @@ mod imp {
         pub ask_discard: TemplateChild<adw::SwitchRow>,
         #[template_child]
         pub ask_close: TemplateChild<adw::SwitchRow>,
+        #[template_child]
+        pub rename_others: TemplateChild<adw::ComboRow>,
     }
 
     #[glib::object_subclass]
@@ -62,6 +64,21 @@ mod imp {
             ] {
                 settings.bind(key, &**row, "active").build();
             }
+            // In the order of the list.
+            const CHOICES: [&str; 3] = ["ask", "always", "never"];
+            settings
+                .bind("rename-others", &*self.rename_others, "selected")
+                .mapping(|value, _| {
+                    let index = CHOICES
+                        .iter()
+                        .position(|choice| value.str() == Some(choice));
+                    Some((index.unwrap_or_default() as u32).to_value())
+                })
+                .set_mapping(|value, _| {
+                    let index = value.get::<u32>().ok()? as usize;
+                    Some(CHOICES.get(index)?.to_variant())
+                })
+                .build();
         }
     }
 

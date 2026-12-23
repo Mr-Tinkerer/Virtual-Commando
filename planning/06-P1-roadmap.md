@@ -195,7 +195,7 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 - **Greyed-out menu entries have no tooltip,** because GTK menus can't show one. Only the first power button names the provider.
 - **The power menu has no icons,** unlike mockup 02b, because GTK menus don't show them next to text.
 - **Checked on a real libvirt** with software emulation: every power action, renaming with a saved state, and deleting disks, UEFI settings and TPM state. The owner checked it on KVM, on KDE Plasma: the power actions with a Linux guest, IP addresses from the guest agent, renaming and deleting. **Not tested yet:** IP addresses from DHCP and ARP, a guest that ignores Shut Down, and `autostartOnce` over a real reboot.
-- **Names can have spaces.** `real_vm_name` turns them into dashes for libvirt. The wizard (M9) and cloning (M11) need the same.
+- **Display names can be anything.** `internal_name` in `vc-core` makes a libvirt name and file names from them, and `free_internal_name` one that is not taken. The wizard (M9) and cloning (M11) need the same.
 - **GTK can log "Duplicate call to gdk_frame_timings_presented()".** It comes from GTK, and other GTK apps have it too.
 
 **Builds:** everything in doc 02 §3 marked P1, plus the Jobs UI the later milestones rely on. Mockups: 02b, 03c (without the file list), 03d.
@@ -206,7 +206,7 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 - Guest agent indicator (agent lifecycle event) and guest IP addresses from DHCP leases, ARP and the agent, shown in Details and the list view.
 - **Jobs card and Jobs popover** in the sidebar, bound to the `VcJob` store, with progress, step list and cancel. Needed by rename here and by Apply & Reboot, clone, import and export later. Desktop notification when a job ends and the window isn't focused.
 - **Delete VM** (flow 4.5): `AdwAlertDialog` listing disks, NVRAM and TPM state with checkboxes and total size, shared and backing-file disks unticked and flagged, destructive button naming the action. Running VMs must be forced off first.
-- **Rename** (doc 02 §3, P1 part): title changes at once; for a running VM the pending rename is stored in `<vc:app>` and `virDomainRename` runs as a job at the next shutdown, with rollback on failure. Name rules checked as you type, including uniqueness against other VMs' names and pending titles. The "rename related files" list is P2 and hidden.
+- **Rename** (doc 02 §3): the display name changes at once; for a running VM the pending rename is stored in `<vc:app>` and runs as a job at the next shutdown. Renaming related files was P2 and came right after M7, because the owner asked for it.
 - VM context menu (doc 03 §4.6) with the P1 entries; P2/P3 entries are not shown.
 
 **Tests:** power and rename paths on `test:///`; managed save, agent and IPs on the KVM suite.
@@ -246,7 +246,7 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 - **The operating system list** is a short one of our own (`os::KNOWN`) until M9 brings libosinfo. **Change Icon** is a dialog and not a popover, and has generic icons but no OS logos.
 - **Only what the host offers is listed,** such as disk buses, CPU models and TPM types. Without an answer from libvirt, everything is.
 - **In a narrow window** the Settings / XML switch, Revert and Apply & Reboot move to a bar at the bottom.
-- **Checked on a real QEMU** with software emulation: the hot-plug matrix in `crates/vc-libvirt/tests/qemu.rs`, and Apply & Reboot with a guest that ignores the request. **Not tested yet:** a guest that lets go of a PCI device, USB passthrough of a real device, a guest that shuts down by itself for Apply & Reboot, and anything on real KVM.
+- **Checked on a real QEMU** with software emulation: the hot-plug matrix in `crates/vc-libvirt/tests/qemu.rs`, and Apply & Reboot with a guest that ignores the request. **Not tested yet:** a guest that lets go of a PCI device, USB passthrough of a real device, and moving files with the administrator's password. The owner checked renaming, the diff, Apply, and Apply & Reboot with its notification on KVM, on KDE Plasma.
 
 **Builds:** the libvirt `ProviderUi` settings editor (doc 03 §3.7, doc 04 §3.6) on M3's accessors and apply engine. Mockups: 06, 06b, 06c (row only; the switch itself lands in M12), 06d.
 
@@ -399,6 +399,7 @@ Every P1 row in doc 02 and the milestone that delivers it.
 | §3 | Clone VM (full copy) | M11 |
 | §3 | Delete VM with optional storage removal | M5 |
 | §3 | Rename VM, including while it runs | M5 |
+| §3 | Rename related files with the VM | M7 |
 | §4 | Install from local ISO | M9 |
 | §4 | Import existing disk image | M9 (wizard source), M11 (import wizard) |
 | §4 | OS detection with libosinfo | M9 |

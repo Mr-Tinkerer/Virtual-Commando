@@ -1,0 +1,695 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+//! Changes the names of a VM, and those of its files (doc 03, section 3.4).
+//! libvirt cannot rename files, so the app moves them itself and then tells
+//! libvirt. Every step can be undone, and a file that something else may need
+//! is left alone.
+
+use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, PoisonError};
+
+use gettextrs::gettext;
+use virt::connect::Connect;
+use virt::domain::Domain;
+use virt::error::Error;
+use virt::sys;
+use virtual_commando_core::job::{JobContext, JobStep};
+use virtual_commando_core::{
+    ErrorDetail, ErrorKind, NewName, RenameFile, VcError, VmId, check_display_name,
+    is_internal_name, renamed_file,
+};
+use virtual_commando_xml::{Disk, DiskSource, DomainDef, Element, SnapshotDef, VolumeDef};
+
+use crate::apply::read_for_edit;
+use crate::delete::{Users, source_path, with_volume};
+use crate::domain::{has_managed_save, lookup};
+use crate::error::from_virt;
+use crate::manage::change;
+use crate::raw;
+
+fn virt(error: Error) -> VcError {
+    from_virt(&error)
+}
+
+/// Changes the display name, and stores the rest for `finish`.
+pub fn rename(
+    connect: &Connect,
+    id: &VmId,
+    display_name: &str,
+    new: Option<NewName>,
+) -> Result<(), VcError> {
+    check_display_name(display_name)
+        .map_err(|problem| VcError::new(ErrorKind::Failed, problem.text()))?;
+    if new.as_ref().is_some_and(|new| !is_internal_name(&new.name)) {
+        return Err(VcError::internal("not an internal name"));
+    }
+    change(connect, id, |definition| {
+        let new = new.filter(|new| new.all_files || definition.name() != Some(new.name.as_str()));
+        definition.set_title(Some(display_name));
+        let mut data = definition.app_data();
+        data.rename_all_files = new.as_ref().is_some_and(|new| new.all_files);
+        data.pending_rename = new.map(|new| new.name);
+        definition.set_app_data(&data);
+    })
+}
+
+/// The VMs that get their new names just now, by UUID. Two connections can lead
+/// to the same VM, and both see the pending name.
+static RUNNING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+struct Running(String);
+
+impl Running {
+    fn start(uuid: String) -> Option<Self> {
+        let mut running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+        if running.contains(&uuid) {
+            return None;
+        }
+        running.push(uuid.clone());
+        Some(Self(uuid))
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let mut running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+        running.retain(|uuid| *uuid != self.0);
+    }
+}
+
+pub fn finish(connect: &Connect, id: &VmId, job: &mut JobContext) -> Result<(), VcError> {
+    let domain = lookup(connect, id).map_err(virt)?;
+    let uuid = domain.uuid_string().map_err(virt)?;
+    let _running = Running::start(uuid).ok_or_else(VcError::cancelled)?;
+    // It was started again, or libvirt refuses because of a saved state. The
+    // name stays pending.
+    if domain.is_active().map_err(virt)? || has_managed_save(&domain).map_err(virt)? {
+        return Err(VcError::cancelled());
+    }
+    let definition = read_for_edit(connect, id)?;
+    let data = definition.app_data();
+    // Another connection was faster.
+    let Some(name) = data.pending_rename else {
+        return Err(VcError::cancelled());
+    };
+    let forget = || {
+        change(connect, id, |definition| {
+            let mut data = definition.app_data();
+            data.pending_rename = None;
+            data.rename_all_files = false;
+            definition.set_app_data(&data);
+        })
+    };
+
+    let files = Files::find(connect, &domain, &definition, id);
+    let moves = files.map(|files| files.moves(connect, &definition, &name, data.rename_all_files));
+    let (moves, mut files_error) = match moves {
+        Ok(moves) => (moves, None),
+        Err(error) => (Vec::new(), Some(error)),
+    };
+    let mut steps = vec![JobStep {
+        title: gettext("Virtual machine"),
+        detail: name.clone(),
+    }];
+    let files = moves.iter().filter(|file| file.from != file.to);
+    steps.extend(files.map(|file| JobStep {
+        title: file_name(&file.from).into(),
+        detail: file_name(&file.to).into(),
+    }));
+    job.plan(steps);
+
+    let mut mover = None;
+    if !moves.is_empty() {
+        match Mover::start(&moves) {
+            Ok(started) => mover = Some(started),
+            Err(error) => files_error = Some(error),
+        }
+    }
+    // That may have waited for a password.
+    if domain.is_active().map_err(virt)? {
+        return Err(VcError::cancelled());
+    }
+    if definition.name() != Some(name.as_str())
+        && let Err(error) = domain.rename(&name, 0)
+    {
+        drop(mover);
+        // Someone may have started it just now.
+        if domain.is_active().is_ok_and(|active| active) {
+            return Err(VcError::cancelled());
+        }
+        // Another copy of the app was faster.
+        if read_for_edit(connect, id).is_ok_and(|now| now.name() == Some(name.as_str())) {
+            return Err(VcError::cancelled());
+        }
+        if connect.is_alive().is_ok_and(|alive| alive) {
+            forget()?;
+        }
+        return Err(virt(error));
+    }
+    if let Some(mover) = mover {
+        job.step(1);
+        let paths = moves
+            .iter()
+            .map(|file| (file.from.clone(), file.to.clone()));
+        let paths: HashMap<_, _> = paths.collect();
+        match use_paths(connect, id, &paths) {
+            Ok(()) => mover.keep()?,
+            Err(error) => {
+                drop(mover);
+                files_error = Some(error);
+            }
+        }
+        refresh_pools(connect, &moves);
+    }
+    forget()?;
+    match files_error {
+        None => Ok(()),
+        Some(error) => {
+            let text = gettext(
+                "The virtual machine has its new name, but its files keep the old ones. {reason}",
+            );
+            let detail = error.detail().cloned();
+            let error = VcError::new(ErrorKind::Failed, text.replace("{reason}", error.summary()));
+            Err(match detail {
+                Some(detail) => error.with_detail(detail),
+                None => error,
+            })
+        }
+    }
+}
+
+pub fn plan(connect: &Connect, id: &VmId, name: &str) -> Result<Vec<RenameFile>, VcError> {
+    let domain = lookup(connect, id).map_err(virt)?;
+    let definition = read_for_edit(connect, id)?;
+    let files = Files::find(connect, &domain, &definition, id)?;
+    Ok(files.new_names(connect, &definition, name))
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// Those of `domain`, with everything that is needed to restore them.
+fn snapshots(domain: &Domain) -> Result<Vec<(SnapshotDef, bool)>, VcError> {
+    let order = sys::VIR_DOMAIN_SNAPSHOT_LIST_TOPOLOGICAL;
+    // The test driver may not know the flag, and has no files either.
+    let list = domain.list_all_snapshots(order).map_err(virt)?;
+    list.iter()
+        .map(|snapshot| {
+            let xml = snapshot
+                .xml_desc(sys::VIR_DOMAIN_SNAPSHOT_XML_SECURE)
+                .map_err(virt)?;
+            let parsed =
+                SnapshotDef::parse(xml).map_err(|error| VcError::internal(error.to_string()))?;
+            Ok((parsed, snapshot.is_current(0).map_err(virt)?))
+        })
+        .collect()
+}
+
+struct OwnFile {
+    path: String,
+    format: String,
+    backing: Option<(String, String)>,
+    /// Something else needs it as well.
+    is_shared: bool,
+}
+
+/// The disk images of a VM, with those of its snapshots.
+#[derive(Default)]
+struct Files {
+    own: Vec<OwnFile>,
+}
+
+impl Files {
+    fn find(
+        connect: &Connect,
+        domain: &Domain,
+        definition: &DomainDef,
+        id: &VmId,
+    ) -> Result<Self, VcError> {
+        // The files of another computer are out of reach.
+        if !connect.uri().is_ok_and(|uri| uri.contains(":///")) {
+            return Ok(Self::default());
+        }
+        let mut shared = HashSet::new();
+        let mut disks_of = |definition: &DomainDef| {
+            let mut paths = Vec::new();
+            for disk in definition.disks().filter(|disk| !disk.is_removable()) {
+                let source = disk.source();
+                if matches!(source, Some(DiskSource::Block(_))) {
+                    continue;
+                }
+                if let Some(path) = source.and_then(|source| source_path(connect, &source)) {
+                    if disk.shareable() {
+                        shared.insert(path.clone());
+                    }
+                    paths.push(path);
+                }
+            }
+            paths
+        };
+        let mut waiting = disks_of(definition);
+        if waiting.is_empty() {
+            return Ok(Self::default());
+        }
+        for (snapshot, _) in snapshots(domain)? {
+            if let Some(definition) = snapshot.domain() {
+                waiting.extend(disks_of(&definition));
+            }
+            let new_files = snapshot.disks().filter_map(|disk| {
+                let path = disk.file()?;
+                Some(path.to_owned())
+            });
+            waiting.extend(new_files);
+        }
+
+        // In the order of the disks, and each before its backing file.
+        let from_vm: HashSet<_> = waiting.iter().cloned().collect();
+        waiting.reverse();
+        let mut own: Vec<OwnFile> = Vec::new();
+        while let Some(path) = waiting.pop() {
+            if own.iter().any(|file| file.path == path) {
+                continue;
+            }
+            let volume = with_volume(connect, &path, |volume| volume.xml_desc(0))?;
+            let Some(volume) = volume.and_then(|xml| VolumeDef::parse(xml).ok()) else {
+                continue;
+            };
+            let backing = volume.backing_path().map(|path| {
+                let format = volume.backing_format();
+                let format = format.map_or_else(String::new, |format| format.as_str().to_owned());
+                (path.to_owned(), format)
+            });
+            waiting.extend(backing.iter().map(|(path, _)| path.clone()));
+            own.push(OwnFile {
+                // A base image is there for other VMs too.
+                is_shared: shared.contains(&path) || !from_vm.contains(&path),
+                path,
+                format: volume
+                    .format()
+                    .map_or_else(String::new, |format| format.as_str().to_owned()),
+                backing,
+            });
+        }
+
+        let mut users = Users::find(connect, id)?;
+        for file in &own {
+            users.look_around(connect, &file.path)?;
+        }
+        let paths: HashSet<_> = own.iter().map(|file| users.normal(&file.path)).collect();
+        for file in &mut own {
+            file.is_shared |= users.is_needed_outside(&file.path, &paths);
+        }
+        // Without its format, nobody could tell an overlay where it is now.
+        let unclear: HashSet<_> = own
+            .iter()
+            .filter_map(|file| file.backing.as_ref())
+            .filter(|(_, format)| format.is_empty())
+            .map(|(path, _)| path.clone())
+            .collect();
+        for file in &mut own {
+            file.is_shared |= unclear.contains(&file.path);
+        }
+        Ok(Self { own })
+    }
+
+    fn new_names(&self, connect: &Connect, definition: &DomainDef, name: &str) -> Vec<RenameFile> {
+        let old = definition.name().unwrap_or_default();
+        let mut taken = HashSet::new();
+        let mut files = Vec::new();
+        for file in self.own.iter().filter(|file| !file.is_shared) {
+            let Some((folder, old_file)) = file.path.rsplit_once('/') else {
+                continue;
+            };
+            let follows = renamed_file(old_file, old, name);
+            let (stem, end) = match &follows {
+                Some(new) => split_end(new),
+                None => (name, split_end(old_file).1),
+            };
+            let new = (1..).map(|number| match number {
+                1 => format!("{folder}/{stem}{end}"),
+                _ => format!("{folder}/{stem}-{number}{end}"),
+            });
+            let mut is_free = |path: &String| {
+                *path == file.path
+                    || (!Path::new(path).exists()
+                        && !matches!(with_volume(connect, path, |_| Ok(())), Ok(Some(())))
+                        && taken.insert(path.clone()))
+            };
+            let to = new.take(100).find(|path| is_free(path));
+            files.extend(to.map(|to| RenameFile {
+                from: file.path.clone(),
+                to,
+                follows: follows.is_some(),
+            }));
+        }
+        files.retain(|file| file.from != file.to);
+        files
+    }
+
+    fn moves(&self, connect: &Connect, definition: &DomainDef, name: &str, all: bool) -> Vec<Move> {
+        let mut new = self.new_names(connect, definition, name);
+        new.retain(|file| file.follows || all);
+        let new_path = |path: &str| {
+            let file = new.iter().find(|file| file.from == path);
+            file.map(|file| file.to.clone())
+        };
+        let mut moves: Vec<Move> =
+            self.own
+                .iter()
+                .filter_map(|file| {
+                    let to = new_path(&file.path);
+                    let backing = file.backing.as_ref().and_then(|(old, format)| {
+                        Some((new_path(old)?, old.clone(), format.clone()))
+                    });
+                    (to.is_some() || backing.is_some()).then(|| Move {
+                        from: file.path.clone(),
+                        to: to.unwrap_or_else(|| file.path.clone()),
+                        is_optional: false,
+                        format: file.format.clone(),
+                        backing,
+                    })
+                })
+                .collect();
+        // A new VM with the old name would get the same file for its firmware
+        // settings.
+        let old = definition.name().unwrap_or_default();
+        if connect.uri().is_ok_and(|uri| uri.contains(":///"))
+            && let Some(path) = definition.nvram()
+            && let Some((folder, file)) = path.rsplit_once('/')
+            && let Some(new) = renamed_file(file, old, name)
+            && new != file
+        {
+            let nvram = Move {
+                from: path.into(),
+                to: format!("{folder}/{new}"),
+                is_optional: true,
+                format: String::new(),
+                backing: None,
+            };
+            // It is not worth a password on its own.
+            if nvram.can_do() || !moves.iter().all(Move::can_do) {
+                moves.push(nvram);
+            }
+        }
+        moves
+    }
+}
+
+/// Splits "web.qcow2" before the dot. Not every dot starts an ending, such as
+/// that in "rhel-8.10".
+fn split_end(file: &str) -> (&str, &str) {
+    match file.rfind('.') {
+        Some(at) if at > 0 && file[at + 1..].starts_with(|c: char| c.is_alphabetic()) => {
+            file.split_at(at)
+        }
+        _ => (file, ""),
+    }
+}
+
+#[derive(Debug)]
+struct Move {
+    from: String,
+    /// The same if only its backing file moves.
+    to: String,
+    is_optional: bool,
+    format: String,
+    /// The new path, the old one and the format.
+    backing: Option<(String, String, String)>,
+}
+
+impl Move {
+    fn arguments(&self) -> [&str; 7] {
+        let (new, old, format) = match &self.backing {
+            Some((new, old, format)) => (new.as_str(), old.as_str(), format.as_str()),
+            None => ("", "", ""),
+        };
+        let optional = if self.is_optional { "optional" } else { "" };
+        [
+            &self.from,
+            &self.to,
+            optional,
+            &self.format,
+            new,
+            old,
+            format,
+        ]
+    }
+
+    /// Whether this user may do it, without the administrator's password.
+    fn can_do(&self) -> bool {
+        let folder = Path::new(&self.from).parent().unwrap_or(Path::new("/"));
+        (self.from == self.to || raw::is_writable(folder))
+            && (self.backing.is_none() || raw::is_writable(Path::new(&self.from)))
+    }
+}
+
+/// Has moved the files, and moves them back when it is dropped.
+struct Mover {
+    process: Child,
+}
+
+impl Mover {
+    fn start(moves: &[Move]) -> Result<Self, VcError> {
+        let script = include_str!("rename_files.sh");
+        let mut command = if moves.iter().all(Move::can_do) {
+            Command::new("/bin/sh")
+        } else {
+            let mut command = Command::new("pkexec");
+            command.arg("/bin/sh");
+            command
+        };
+        let program = command.get_program().to_string_lossy().into_owned();
+        let failed = |message: String| {
+            let text = gettext("Moving the files did not work.");
+            VcError::new(ErrorKind::Failed, text).with_detail(ErrorDetail {
+                message,
+                source: program.clone(),
+                code: "rename".into(),
+            })
+        };
+        command.args(["-c", script, "rename-files"]);
+        command.args(moves.iter().flat_map(Move::arguments));
+        let mut process = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| failed(error.to_string()))?;
+        let mut line = String::new();
+        if let Some(output) = &mut process.stdout {
+            // An error reads like an early end.
+            let _ = BufReader::new(output).read_line(&mut line);
+        }
+        if line.trim() == "moved" {
+            return Ok(Self { process });
+        }
+        let mut message = String::new();
+        if let Some(mut errors) = process.stderr.take() {
+            let _ = errors.read_to_string(&mut message);
+        }
+        match process.wait().ok().and_then(|status| status.code()) {
+            // The user closed the password dialog.
+            Some(126) if program == "pkexec" => Err(VcError::new(
+                ErrorKind::Failed,
+                gettext("Moving them needs the administrator's password."),
+            )),
+            _ => Err(failed(message.trim().into())),
+        }
+    }
+
+    fn answer(&mut self, text: &str) -> std::io::Result<bool> {
+        if let Some(mut input) = self.process.stdin.take() {
+            input.write_all(text.as_bytes())?;
+        }
+        Ok(self.process.wait()?.success())
+    }
+
+    /// The new names stay.
+    fn keep(mut self) -> Result<(), VcError> {
+        match self.answer("keep\n") {
+            Ok(true) => Ok(()),
+            result => Err(VcError::internal(format!(
+                "The files were moved back: {result:?}"
+            ))),
+        }
+    }
+}
+
+impl Drop for Mover {
+    fn drop(&mut self) {
+        // After `keep`, there is nothing left to answer.
+        if self.process.stdin.is_some()
+            && let Err(error) = self.answer("undo\n")
+        {
+            tracing::warn!("Could not move the files back: {error}");
+        }
+    }
+}
+
+/// Writes the new paths into the definition of the VM and its snapshots.
+fn use_paths(connect: &Connect, id: &VmId, paths: &HashMap<String, String>) -> Result<(), VcError> {
+    let domain = lookup(connect, id).map_err(virt)?;
+    let old = read_for_edit(connect, id)?;
+    let mut new = old.clone();
+    let volumes: Vec<_> = new
+        .disks()
+        .map(|disk| match disk.source()? {
+            source @ DiskSource::Volume { .. } => {
+                let new = paths.get(&source_path(connect, &source)?)?;
+                Some(file_name(new).to_owned())
+            }
+            _ => None,
+        })
+        .collect();
+    for (mut disk, name) in new.disks_mut().zip(volumes) {
+        if let (Some(DiskSource::Volume { pool, .. }), Some(volume)) = (disk.source(), name) {
+            Disk::set_source(&mut disk, Some(&DiskSource::Volume { pool, volume }));
+        }
+    }
+    replace_paths(new.element_mut(), paths);
+
+    let old_snapshots = snapshots(&domain)?;
+    let write = |snapshot: &SnapshotDef, is_current: bool| {
+        let mut flags = sys::VIR_DOMAIN_SNAPSHOT_CREATE_REDEFINE;
+        if is_current {
+            flags |= sys::VIR_DOMAIN_SNAPSHOT_CREATE_CURRENT;
+        }
+        domain
+            .create_snapshot_xml(&snapshot.xml(), flags)
+            .map(drop)
+            .map_err(virt)
+    };
+    let result = connect
+        .define_domain_xml(&new.xml())
+        .map_err(virt)
+        .and_then(|_| {
+            old_snapshots.iter().try_for_each(|(snapshot, is_current)| {
+                let mut new = snapshot.clone();
+                replace_paths(new.element_mut(), paths);
+                if new.xml() == snapshot.xml() {
+                    return Ok(());
+                }
+                write(&new, *is_current)
+            })
+        });
+    if result.is_err() {
+        if let Err(error) = connect.define_domain_xml(&old.xml()) {
+            tracing::warn!("Could not restore a definition: {error}");
+        }
+        for (snapshot, is_current) in &old_snapshots {
+            if let Err(error) = write(snapshot, *is_current) {
+                tracing::warn!("Could not restore a snapshot: {}", error.full_text());
+            }
+        }
+    }
+    result
+}
+
+/// Wherever they are: disks, their backing files, firmware settings, and the
+/// copies of all that in snapshots.
+fn replace_paths(element: &mut Element, paths: &HashMap<String, String>) {
+    let changes: Vec<_> = element
+        .attributes()
+        .filter_map(|(name, value)| Some((name.to_owned(), paths.get(value)?)))
+        .collect();
+    for (name, path) in changes {
+        element.set_attribute(&name, path);
+    }
+    if let Some(path) = paths.get(element.text()) {
+        element.set_text(path);
+    }
+    for child in element.elements_mut() {
+        replace_paths(child, paths);
+    }
+}
+
+/// libvirt does not notice by itself that files have other names.
+fn refresh_pools(connect: &Connect, moves: &[Move]) {
+    let folders = moves.iter().filter_map(|file| file.to.rsplit_once('/'));
+    let folders: HashSet<_> = folders.map(|(folder, _)| folder).collect();
+    for folder in folders {
+        if let Ok(pool) = connect.lookup_storage_pool_by_target_path(folder)
+            && pool.is_active().is_ok_and(|active| active)
+            && let Err(error) = pool.refresh(0)
+        {
+            tracing::warn!("Could not refresh a storage pool: {error}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_vm_is_renamed_once_at_a_time() {
+        let first = Running::start("a".into());
+        assert!(first.is_some());
+        assert!(Running::start("a".into()).is_none());
+        assert!(Running::start("b".into()).is_some());
+        drop(first);
+        assert!(Running::start("a".into()).is_some());
+    }
+
+    #[test]
+    fn endings_are_not_versions() {
+        assert_eq!(split_end("web.qcow2"), ("web", ".qcow2"));
+        assert_eq!(split_end("rhel-8.10"), ("rhel-8.10", ""));
+        assert_eq!(split_end("web.snap1"), ("web", ".snap1"));
+        assert_eq!(split_end(".hidden"), (".hidden", ""));
+    }
+
+    fn a_move(folder: &Path, from: &str, to: &str) -> Move {
+        let path = |name: &str| folder.join(name).to_str().unwrap().to_owned();
+        Move {
+            from: path(from),
+            to: path(to),
+            is_optional: false,
+            format: String::new(),
+            backing: None,
+        }
+    }
+
+    #[test]
+    fn moved_files_come_back() {
+        let folder = std::env::temp_dir().join(format!("vc-rename-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let write = |name: &str| std::fs::write(folder.join(name), name).unwrap();
+        let read = |name: &str| std::fs::read_to_string(folder.join(name)).ok();
+        write("a 'b'.img");
+        write("c");
+        let mut gone = a_move(&folder, "gone", "also gone");
+        gone.is_optional = true;
+        let mut moves = vec![
+            a_move(&folder, "a 'b'.img", "$(new).img"),
+            a_move(&folder, "c", "-d"),
+            gone,
+        ];
+
+        let mover = Mover::start(&moves).unwrap();
+        assert_eq!(read("$(new).img").as_deref(), Some("a 'b'.img"));
+        drop(mover);
+        assert_eq!(read("a 'b'.img").as_deref(), Some("a 'b'.img"));
+        assert_eq!(read("$(new).img"), None);
+
+        Mover::start(&moves).unwrap().keep().unwrap();
+        assert_eq!(read("-d").as_deref(), Some("c"));
+        assert_eq!(read("c"), None);
+
+        // Nothing is overwritten, and nothing moves if one cannot.
+        write("a 'b'.img");
+        write("c");
+        moves[2].is_optional = false;
+        assert!(Mover::start(&moves).is_err());
+        moves.pop();
+        std::fs::remove_file(folder.join("$(new).img")).unwrap();
+        assert!(Mover::start(&moves).is_err());
+        assert_eq!(read("a 'b'.img").as_deref(), Some("a 'b'.img"));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+}

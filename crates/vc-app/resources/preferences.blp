@@ -74,6 +74,23 @@ template $VcPreferences: Adw.PreferencesDialog {
         title: _("Closing the window while jobs are running");
       }
     }
+
+    Adw.PreferencesGroup {
+      title: _("Renaming");
+
+      Adw.ComboRow rename_others {
+        title: _("Names that did not match before");
+        subtitle: _("When a virtual machine gets a new display name, but its internal name or its files don't match the old one");
+
+        model: StringList {
+          strings [
+            _("Ask"),
+            _("Rename"),
+            _("Keep"),
+          ]
+        };
+      }
+    }
   }
 
   Adw.PreferencesPage {

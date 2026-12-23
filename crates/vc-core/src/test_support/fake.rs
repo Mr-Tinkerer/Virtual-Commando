@@ -11,9 +11,9 @@ use async_channel::{Receiver, Sender};
 use crate::job::{self, JobHandle, JobSpec};
 use crate::{
     AppMetadata, AuthBroker, Autostart, BoxFuture, Capabilities, Connection, ConsoleKind,
-    ConsoleSource, DeletePlan, ErrorKind, GuestAddresses, HostInfo, ModelUpdate, PowerAction,
-    Provider, ProviderData, ProviderId, Uri, VcError, VmFile, VmId, VmState, VmSummary,
-    real_vm_name,
+    ConsoleSource, DeletePlan, ErrorKind, GuestAddresses, HostInfo, ModelUpdate, NewName,
+    PowerAction, Provider, ProviderData, ProviderId, RenameFile, Uri, VcError, VmFile, VmId,
+    VmState, VmSummary, renamed_file,
 };
 
 /// A provider without a hypervisor. Tests choose what it can do and change its
@@ -126,6 +126,7 @@ struct HostState {
     addresses: BTreeMap<VmId, GuestAddresses>,
     deleted: Vec<VmFile>,
     ignores_shut_down: bool,
+    renames: Vec<Option<NewName>>,
 }
 
 struct Host {
@@ -251,12 +252,12 @@ impl FakeConnection {
         let Some(name) = vm.pending_rename else {
             return Ok(());
         };
-        let taken = self.host.lock().vms.values().any(|vm| vm.name == name);
+        let mut others = self.host.lock().vms.clone();
+        others.remove(id);
+        let taken = others.values().any(|vm| vm.name == name);
         self.host.change(id, |vm| {
             vm.pending_rename = None;
-            if taken {
-                vm.title = None;
-            } else {
+            if !taken {
                 vm.name = name;
             }
         });
@@ -283,6 +284,11 @@ impl FakeConnection {
     /// Like a guest without ACPI.
     pub fn ignore_shut_down(&self, ignore: bool) {
         self.host.lock().ignores_shut_down = ignore;
+    }
+
+    /// What `rename` was called with, oldest first.
+    pub fn renames(&self) -> Vec<Option<NewName>> {
+        self.host.lock().renames.clone()
     }
 
     pub fn lose_connection(&self) {
@@ -380,11 +386,44 @@ impl Connection for FakeConnection {
         })
     }
 
-    fn rename(&self, vm: &VmId, title: &str) -> BoxFuture<'static, Result<(), VcError>> {
+    fn rename_plan(
+        &self,
+        vm: &VmId,
+        name: &str,
+    ) -> BoxFuture<'static, Result<Vec<RenameFile>, VcError>> {
+        let result = self.check_vm(vm).map(|vm| {
+            let files = self.host.lock().files.get(&vm.id).cloned();
+            let files = files.unwrap_or_default().files.into_iter();
+            files
+                .filter(|file| file.keep.is_none() && !file.path.is_empty())
+                .map(|file| {
+                    let (folder, old) = file.path.rsplit_once('/').unwrap_or_default();
+                    let new = renamed_file(old, &vm.name, name);
+                    let follows = new.is_some();
+                    let new = new.unwrap_or_else(|| format!("{name}.qcow2"));
+                    RenameFile {
+                        to: format!("{folder}/{new}"),
+                        from: file.path,
+                        follows,
+                    }
+                })
+                .collect()
+        });
+        Box::pin(ready(result))
+    }
+
+    fn rename(
+        &self,
+        vm: &VmId,
+        display_name: &str,
+        name: Option<NewName>,
+    ) -> BoxFuture<'static, Result<(), VcError>> {
+        self.host.lock().renames.push(name.clone());
         self.change_now(vm, self.capabilities().rename, |vm| {
-            let real = real_vm_name(title);
-            vm.pending_rename = (vm.name != title && vm.name != real).then_some(real);
-            vm.title = Some(title.into());
+            vm.title = Some(display_name.into());
+            vm.pending_rename = name
+                .filter(|new| new.name != vm.name || new.all_files)
+                .map(|new| new.name);
         })
     }
 

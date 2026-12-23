@@ -985,6 +985,7 @@ mod tests {
             favourite: true,
             notes: Some("line 1\nline 2".into()),
             pending_rename: Some("new".into()),
+            rename_all_files: true,
             console: None,
         };
         domain.set_app_data(&data);

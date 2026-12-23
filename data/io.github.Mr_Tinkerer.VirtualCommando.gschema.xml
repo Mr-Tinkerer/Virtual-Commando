@@ -72,6 +72,15 @@
       <default>true</default>
       <summary>Whether to ask before discarding a saved state</summary>
     </key>
+    <key name="rename-others" type="s">
+      <choices>
+        <choice value="ask"/>
+        <choice value="always"/>
+        <choice value="never"/>
+      </choices>
+      <default>"ask"</default>
+      <summary>Whether a new display name also changes an internal name and files that did not match the old one</summary>
+    </key>
     <key name="xml-scope" type="s">
       <choices>
         <choice value="section"/>

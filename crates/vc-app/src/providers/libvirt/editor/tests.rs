@@ -363,7 +363,9 @@ fn every_kind_of_device_can_be_added() {
 #[gtk::test]
 fn applied_changes_reach_the_vm() {
     let setup = Setup::new(None);
-    setup.row::<adw::EntryRow>("Title").set_text("Web & more");
+    setup
+        .editor
+        .change(|edit| edit.definition.set_title(Some("Web & more")));
     let context = glib::MainContext::default();
     assert!(context.block_on(setup.editor.apply()));
     settle();

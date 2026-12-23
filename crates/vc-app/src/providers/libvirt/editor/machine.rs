@@ -17,27 +17,30 @@ use crate::{os, rename_dialog};
 
 pub fn overview(form: &Rc<Form>, editor: &VcHardwareEditor) {
     form.group("", "");
-    let name = form.info(&gettext("Name"), Key::None, |editor| {
-        editor.vm().with(|vm| match &vm.pending_rename {
-            Some(new) => gettext("{old}, “{new}” after it shuts down")
-                .replace("{old}", &vm.name)
-                .replace("{new}", new),
-            None => vm.name.clone(),
-        })
-    });
+    let name = form.info(
+        &gettext("Display Name (title)"),
+        Key::Setting("title", &[""]),
+        |editor| {
+            let title = editor.read(|edit| edit.definition.title().map(str::to_owned));
+            title
+                .flatten()
+                .unwrap_or_else(|| editor.vm().with(|vm| vm.name.clone()))
+        },
+    );
     // Renaming is not part of the settings, and happens right away.
     form.button(&name, &gettext("_Rename…"), |editor| {
         if let Some(view) = editor.main_view() {
             rename_dialog::ask(&view, editor.vm());
         }
     });
-    form.text(
-        &gettext("Title"),
-        Key::Setting("title", &[""]),
-        form::anything,
-        |edit| edit.definition.title().unwrap_or_default().into(),
-        |edit, text| edit.definition.set_title(form::non_empty(text)),
-    );
+    form.info(&gettext("Internal Name (name)"), Key::None, |editor| {
+        editor.vm().with(|vm| match &vm.pending_rename {
+            Some(new) if *new != vm.name => gettext("{old}, “{new}” after it shuts down")
+                .replace("{old}", &vm.name)
+                .replace("{new}", new),
+            _ => vm.name.clone(),
+        })
+    });
     form.text(
         &gettext("Description"),
         Key::Setting("description", &[""]),

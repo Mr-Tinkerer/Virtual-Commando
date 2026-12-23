@@ -4,14 +4,14 @@
 //! What the user can do with a VM.
 
 use virtual_commando_core::{
-    AddressSource, Autostart, DeletePlan, GuestAddresses, KeepReason, PowerAction, VmFile,
+    AddressSource, Autostart, DeletePlan, GuestAddresses, KeepReason, NewName, PowerAction, VmFile,
     VmFileKind,
 };
 
 use super::*;
 use crate::library::{Status, VcVm};
 use crate::rename_dialog::VcRenameDialog;
-use crate::{restart, vm_actions};
+use crate::{rename_dialog, restart, settings, vm_actions};
 
 /// An app with one VM, whose tab is open.
 fn app_with_vm(state: VmState, capabilities: Capabilities) -> (App, VcVm) {
@@ -202,19 +202,14 @@ fn a_new_name_is_checked_and_waits_for_the_vm() {
     let imp = dialog.imp();
     assert!(imp.waits.is_revealed());
     for (name, hint, is_good) in [
-        (
-            "web",
-            "Letters, numbers, spaces, dots, dashes and underscores",
-            false,
-        ),
-        ("post", "Another virtual machine has this name", false),
-        ("web/2", "“/” is not possible", false),
-        (" web 2 ", "Command-line tools call it “web-2”", true),
-        (
-            "web-2",
-            "Letters, numbers, spaces, dots, dashes and underscores",
-            true,
-        ),
+        ("web", "Internal name: web", false),
+        (" ", "Enter a name", false),
+        // Another VM has the internal name, but may have the same display name.
+        ("post", "Internal name: post_2", true),
+        ("web/2", "Internal name: web_2", true),
+        ("Wéb & 2", "Internal name: W_b_2", true),
+        ("2", "Internal name: vm_2", true),
+        (" web 2 ", "Internal name: web_2", true),
     ] {
         imp.name_row.set_text(name);
         assert_eq!(imp.hint.label(), hint, "{name}");
@@ -229,8 +224,8 @@ fn a_new_name_is_checked_and_waits_for_the_vm() {
     assert!(row.subtitle().unwrap().contains("Still called “web”"));
 
     app.vm_action("shut-down").activate(None);
-    wait_until(|| vm.with(|vm| vm.name == "web-2" && vm.pending_rename.is_none()));
-    // The dash stays out of sight.
+    wait_until(|| vm.with(|vm| vm.name == "web_2" && vm.pending_rename.is_none()));
+    // The internal name says nothing new.
     assert_eq!(row.subtitle().unwrap(), "web 2");
 }
 
@@ -462,4 +457,65 @@ fn shortcuts_do_not_reach_a_vm_behind_the_welcome_page() {
     assert!(!has_vm());
     app.view.imp().root.set_visible_child_name("library");
     assert!(has_vm());
+}
+
+#[gtk::test]
+fn other_names_only_change_after_a_question() {
+    let (app, vm) = app_with_vm(VmState::Off, FakeProvider::full_capabilities());
+    let disk = |path: &str| VmFile {
+        kind: VmFileKind::Disk("vda".into()),
+        path: path.into(),
+        size: None,
+        keep: None,
+    };
+    let rename = |name: &str| rename_dialog::rename(&app.view, &vm, name);
+    let last = || app.host.renames().last().cloned().flatten();
+    let is_done = |name: &str| vm.display_name() == name && vm.busy().is_none();
+    let new = |name: &str, all_files| {
+        let name = name.into();
+        Some(NewName { name, all_files })
+    };
+
+    // The disk has the name of the VM, so there is nothing to ask.
+    let plan = DeletePlan {
+        files: vec![disk("/images/web.qcow2")],
+        snapshots: 0,
+    };
+    app.host.set_files(&vm.id(), plan);
+    rename("mail 1");
+    wait_until(|| is_done("mail 1") && vm.with(|vm| vm.name == "mail_1"));
+    assert_eq!(last(), new("mail_1", false));
+
+    // The disk still has the old one here, because nothing moves it.
+    rename("mail 2");
+    wait_until(|| app.dialog().is_some());
+    wait_until(|| has_text(&app.dialog().unwrap(), "→ mail_2.qcow2"));
+    answer(&app, "cancel");
+    assert_eq!(vm.display_name(), "mail 1");
+    rename("mail 2");
+    wait_until(|| app.dialog().is_some());
+    answer(&app, "rename");
+    wait_until(|| is_done("mail 2"));
+    assert_eq!(last(), new("mail_2", true));
+
+    // Now the internal name is different.
+    app.host
+        .change_vm(&vm.id(), |vm| vm.title = Some("Other".into()));
+    wait_until(|| is_done("Other"));
+    let choose = |response: &str| {
+        wait_until(|| app.dialog().is_some());
+        answer(&app, response);
+    };
+    rename("Next");
+    choose("keep");
+    wait_until(|| is_done("Next"));
+    assert_eq!(last(), None);
+    assert_eq!(vm.with(|vm| vm.name.clone()), "mail_2");
+    settings::app()
+        .set_string("rename-others", "always")
+        .unwrap();
+    rename("Last");
+    wait_until(|| is_done("Last") && vm.with(|vm| vm.name == "Last"));
+    assert_eq!(last(), new("Last", true));
+    settings::app().reset("rename-others");
 }

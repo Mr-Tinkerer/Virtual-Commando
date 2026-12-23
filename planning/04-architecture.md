@@ -155,7 +155,8 @@ pub trait Connection: Send + Sync {
     fn power(&self, vm: &VmId, action: PowerAction) -> BoxFuture<'static, Result<(), VcError>>;
     fn set_autostart(&self, vm: &VmId, autostart: Autostart) -> BoxFuture<'static, Result<(), VcError>>;
     fn set_app_metadata(&self, vm: &VmId, change: AppMetadata) -> BoxFuture<'static, Result<(), VcError>>;
-    fn rename(&self, vm: &VmId, name: &str) -> BoxFuture<'static, Result<(), VcError>>;
+    fn rename_plan(&self, vm: &VmId, name: &str) -> BoxFuture<'static, Result<Vec<RenameFile>, VcError>>;
+    fn rename(&self, vm: &VmId, display_name: &str, name: Option<NewName>) -> BoxFuture<'static, Result<(), VcError>>;
     fn finish_rename(&self, vm: &VmSummary) -> JobHandle;       // once the VM is off
     fn delete_plan(&self, vm: &VmId) -> BoxFuture<'static, Result<DeletePlan, VcError>>;
     fn delete(&self, vm: &VmSummary, files: Vec<VmFile>) -> JobHandle;
@@ -282,6 +283,9 @@ This section is the first implementation of the section 3 contract. `LibvirtConn
 - **There are no events for autostart and IP addresses.** After changing autostart, the provider reads the VM again. IP addresses are read every few seconds while they are on the screen.
 - **`virDomainUndefineFlags` has to be told whether to keep or delete the NVRAM and TPM state,** and it can't delete disks at all. Those go through their storage pool, or through a temporary pool for files outside of one.
 
+- **libvirt can't rename files, but it accepts new paths.** `rename.rs` moves the files with a small shell script (through `pkexec` if the folder needs it), fixes the backing files with `qemu-img rebase -u`, and then defines the VM and its snapshots again. The script waits for the result and moves everything back if the app fails or is gone. Reverting to internal and external snapshots still works afterwards.
+- **libvirt doesn't know every overlay.** A file can be the base of another one that no VM and no pool lists. Before the app deletes or renames a file, it also looks at the images next to it.
+
 **Learned in M4 (2026-12-22):**
 
 - **Don't use libvirt's default event loop (`virEventRunDefaultImpl`) in a GTK app.** It runs GLib's default main context, which is GTK's. GTK's thread then runs libvirt's callbacks, and sometimes the event thread runs the app's, which crashes it. `vc-libvirt` has its own small event loop instead, and libvirt's thread must never touch GLib's default context.
@@ -387,7 +391,7 @@ Each provider connection keeps its own cache and sends generic `VmSummary` updat
 
 | Data | Where | Why |
 |---|---|---|
-| Per-VM: icon, folder, favourite, notes, pending rename, console backend override | libvirt: the domain's `<metadata>` under our namespace `https://github.com/Mr-Tinkerer/virtual-commando/xmlns/1` (one `<vc:app>` element), written with `virDomainSetMetadata` | Follows the VM between machines, survives reinstalling the app, and other instances see changes through metadata-change events. Other providers store it where they can, or locally (3.3). |
+| Per-VM: icon, folder, favourite, notes, pending rename (and whether it includes all files), console backend override | libvirt: the domain's `<metadata>` under our namespace `https://github.com/Mr-Tinkerer/virtual-commando/xmlns/1` (one `<vc:app>` element), written with `virDomainSetMetadata` | Follows the VM between machines, survives reinstalling the app, and other instances see changes through metadata-change events. Other providers store it where they can, or locally (3.3). |
 | App preferences | GSettings schema `io.github.Mr_Tinkerer.VirtualCommando` | GSettings is part of GLib, not the GNOME desktop, so it works on KDE, Xfce, tiling WMs and so on. It stores values through dconf, so our packages depend on the dconf backend (Fedora `dconf`, Debian/Ubuntu `dconf-gsettings-backend`, Arch `dconf`). Without dconf, GLib falls back to a key file (`~/.config/glib-2.0/settings/keyfile`), which still keeps settings (checked in M1 with GLib 2.88). If GLib ends up on its in-memory store, settings are lost on exit, so the app checks for that at startup and warns. |
 | Saved connections | GSettings | Same. |
 | Caches (virtio-win ISO, thumbnails, OS images) | `$XDG_CACHE_HOME/virtual-commando/` | Can be deleted safely. |

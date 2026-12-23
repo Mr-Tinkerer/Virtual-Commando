@@ -13,8 +13,8 @@ use virt::error::Error;
 use virtual_commando_core::job::{self, JobContext, JobHandle, JobSpec};
 use virtual_commando_core::{
     AppMetadata, AuthBroker, Autostart, BoxFuture, Capabilities, Connection, ConsoleKind,
-    ConsoleSource, DeletePlan, ErrorKind, GuestAddresses, HostInfo, ModelUpdate, PowerAction,
-    ProviderId, Uri, VcError, VmFile, VmId, VmSummary,
+    ConsoleSource, DeletePlan, ErrorKind, GuestAddresses, HostInfo, ModelUpdate, NewName,
+    PowerAction, ProviderId, RenameFile, Uri, VcError, VmFile, VmId, VmSummary,
 };
 use virtual_commando_xml::{DomainDef, VolumeDef};
 
@@ -23,6 +23,7 @@ use crate::domain::{lookup, power};
 use crate::error::from_virt;
 use crate::options::{self, DiskSize, HostOptions};
 use crate::provider::PROVIDER_ID;
+use crate::rename;
 use crate::sync::{Message, Shared, Sync};
 use crate::workers::WorkerPool;
 use crate::{console, delete, host, manage, open};
@@ -271,24 +272,36 @@ impl Connection for LibvirtConnection {
         })
     }
 
-    fn rename(&self, vm: &VmId, title: &str) -> BoxFuture<'static, Result<(), VcError>> {
-        let title = title.to_owned();
-        self.change(vm, move |connect, id| manage::rename(connect, id, &title))
+    fn rename_plan(
+        &self,
+        vm: &VmId,
+        name: &str,
+    ) -> BoxFuture<'static, Result<Vec<RenameFile>, VcError>> {
+        let (id, name) = (vm.clone(), name.to_owned());
+        self.call(move |connect| rename::plan(connect, &id, &name))
+    }
+
+    fn rename(
+        &self,
+        vm: &VmId,
+        display_name: &str,
+        name: Option<NewName>,
+    ) -> BoxFuture<'static, Result<(), VcError>> {
+        let title = display_name.to_owned();
+        self.change(vm, move |connect, id| {
+            rename::rename(connect, id, &title, name)
+        })
     }
 
     fn finish_rename(&self, vm: &VmSummary) -> JobHandle {
-        let text = |text: String| {
-            text.replace("{old}", &vm.name)
-                .replace("{new}", vm.display_name())
-        };
+        let new = vm.pending_rename.as_deref().unwrap_or(&vm.name);
+        let text = |text: String| text.replace("{old}", &vm.name).replace("{new}", new);
         let spec = JobSpec {
             title: text(gettext("Renaming {old} to {new}")),
             done: text(gettext("{old} is now called {new}")),
             can_cancel: false,
         };
-        self.job(spec, &vm.id, |connect, id, _| {
-            manage::finish_rename(connect, id)
-        })
+        self.job(spec, &vm.id, rename::finish)
     }
 
     fn delete_plan(&self, vm: &VmId) -> BoxFuture<'static, Result<DeletePlan, VcError>> {

@@ -10,7 +10,7 @@ use adw::subclass::prelude::*;
 use gettextrs::gettext;
 use gtk::{CompositeTemplate, glib};
 
-use virtual_commando_core::{Autostart, real_vm_name};
+use virtual_commando_core::{Autostart, names_match};
 
 use crate::library::{VcVm, watch};
 use crate::providers::{self, HardwareRow};
@@ -140,16 +140,19 @@ impl VcVmDetails {
         // The title is what the app shows everywhere, but other tools use the
         // name.
         let title = summary.display_name();
-        imp.name_row.set_subtitle(
-            &if title == summary.name || real_vm_name(title) == summary.name {
+        imp.name_row
+            .set_subtitle(&if names_match(title, &summary.name) {
                 title.to_owned()
-            } else if summary.pending_rename.is_some() {
+            } else if summary
+                .pending_rename
+                .as_ref()
+                .is_some_and(|new| *new != summary.name)
+            {
                 let waits = gettext("Still called “{name}” in other tools until it shuts down");
                 format!("{title}\n{}", waits.replace("{name}", &summary.name))
             } else {
                 format!("{title} ({})", summary.name)
-            },
-        );
+            });
         imp.rename.set_visible(connection.capabilities().rename);
         imp.os_row.set_subtitle(&vm.os_name());
         imp.agent_row

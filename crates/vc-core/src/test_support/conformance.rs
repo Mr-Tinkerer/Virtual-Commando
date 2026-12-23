@@ -12,8 +12,8 @@ use async_channel::Receiver;
 use super::{TIMEOUT, block_on, recv_within};
 use crate::job::{JobHandle, JobUpdate};
 use crate::{
-    AppMetadata, AuthBroker, Autostart, Connection, ConsoleKind, ErrorKind, ModelUpdate,
-    PowerAction, Provider, Uri, VmId, VmState, VmSummary,
+    AppMetadata, AuthBroker, Autostart, Connection, ConsoleKind, ErrorKind, ModelUpdate, NewName,
+    PowerAction, Provider, Uri, VmId, VmState, VmSummary, internal_name,
 };
 
 /// Runs every check. It starts, stops and pauses the VM called `vm_name`, and
@@ -218,20 +218,26 @@ pub fn finish(job: &JobHandle) -> Result<(), crate::VcError> {
     }
 }
 
-/// Renames it and back. The title is `None` or its name afterwards.
+/// Renames it and back. The title is its name afterwards.
 fn check_rename(connection: &Arc<dyn Connection>, model: &mut Model, vm: &VmId) {
     let capabilities = connection.capabilities();
     let old = model.vms[vm].name.clone();
     let new = format!("{old} renamed");
-    // Other tools get dashes.
-    let real = format!("{old}-renamed");
+    let real = internal_name(&new);
+    let name = |name: &str| {
+        Some(NewName {
+            name: name.into(),
+            all_files: false,
+        })
+    };
     if !capabilities.rename {
-        let error = block_on(connection.rename(vm, &new)).expect_err("not in capabilities");
+        let error =
+            block_on(connection.rename(vm, &new, name(&real))).expect_err("not in capabilities");
         assert_eq!(error.kind(), ErrorKind::Unsupported);
         return;
     }
     if model.vms[vm].state.is_active() {
-        block_on(connection.rename(vm, &new)).expect("could not rename");
+        block_on(connection.rename(vm, &new, name(&real))).expect("could not rename");
         model.wait_for("the new title", |model, _| {
             let vm = &model.vms[vm];
             vm.display_name() == new && vm.pending_rename.as_ref() == Some(&real)
@@ -251,7 +257,7 @@ fn check_rename(connection: &Arc<dyn Connection>, model: &mut Model, vm: &VmId) 
             vm.name == real && vm.pending_rename.is_none() && vm.display_name() == new
         });
     }
-    block_on(connection.rename(vm, &old)).expect("could not rename back");
+    block_on(connection.rename(vm, &old, name(&old))).expect("could not rename back");
     if model.vms[vm].name != old {
         model.wait_for("the old title", |model, _| {
             model.vms[vm].pending_rename.as_ref() == Some(&old)

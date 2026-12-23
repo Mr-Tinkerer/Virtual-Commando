@@ -67,3 +67,13 @@ pub fn addresses(
     unsafe { libc::free(interfaces.cast()) };
     Ok(found)
 }
+
+/// Whether this process may write to a file or folder.
+pub fn is_writable(path: &std::path::Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: the text ends with a zero, and `access` only reads it.
+    unsafe { libc::access(path.as_ptr(), libc::W_OK) == 0 }
+}

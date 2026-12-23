@@ -20,6 +20,7 @@ mod open;
 mod options;
 mod provider;
 mod raw;
+mod rename;
 pub mod setup;
 mod stats;
 mod sync;

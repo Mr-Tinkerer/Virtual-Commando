@@ -25,6 +25,7 @@ BuildRequires:  pkgconfig(libvirt) >= 11.3
 Requires:       adwaita-icon-theme
 Requires:       dconf
 Requires:       hicolor-icon-theme
+Recommends:     /usr/bin/qemu-img
 Recommends:     /usr/bin/xmllint
 
 %description

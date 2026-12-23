@@ -27,7 +27,7 @@ Depends:
  dconf-gsettings-backend | gsettings-backend,
  ${misc:Depends},
  ${shlibs:Depends},
-Recommends: libxml2-utils
+Recommends: libxml2-utils, qemu-utils
 Description: Manage QEMU/KVM virtual machines through libvirt
  Virtual Commando is a desktop app for managing QEMU/KVM virtual machines.
  .
