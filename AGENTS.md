@@ -20,6 +20,8 @@ The planning docs are the source of truth. Read the ones your task touches:
 
 If the code has to differ from a doc, update the doc in the same commit. If that would change a decision the doc marks as decided, ask the owner first.
 
+Keep the planning docs technical. They are written for the humans and agents who build the app, so don't simplify them or leave out details to make them easier to read.
+
 ## Privacy: this repo is public
 
 **Never put private information in anything that reaches GitHub.** That covers files, commit messages, branch names, pull requests, issues, comments, logs and screenshots. Only include information that is already public on GitHub.
@@ -77,6 +79,8 @@ The README should always tell a visitor the true state of the project. Update it
 - the steps to build, install or run the app change
 - a listed limitation is added or fixed
 
+The README must always say that the entire project is vibe coded. Don't remove or water down that note.
+
 Keep the **Status** section short: the current milestone, what works now, and what comes next. Only list something as working if you have seen it work. Replace mockups with real screenshots once the screens exist, and always label mockups as mockups.
 
 ## Code rules
@@ -95,6 +99,29 @@ These are the rules that are easiest to break by accident. Doc 04 has the full r
 - **UI works in light and dark**, and every icon-only button has a tooltip and an accessible label.
 - Always write "libmks (Beta)" in the UI, including the "(Beta)".
 - Every source file starts with `SPDX-License-Identifier: GPL-3.0-or-later` and the copyright line from [CONTRIBUTING.md](CONTRIBUTING.md#license). If you copy code from virt-manager, keep its copyright notices.
+
+## Design rules
+
+[Doc 03](planning/03-ux-design.md) has the details.
+
+### The whole app
+
+- **Work well on every desktop.** Nothing may depend on GNOME or any other desktop. Keep libadwaita's own look, and don't spend effort on matching desktop themes. Put it into making the UI useful.
+- **Use everything libvirt offers.** The end goal is an easy-to-use UI for every setting in libvirt's XML, so that nobody has to edit XML by hand.
+- **Show which VM API a settings page belongs to**, such as libvirt or, later, Proxmox VE. The user must never have to guess.
+
+### Settings editor
+
+- **Grey out what can't be used.** That covers values that can't be edited and options that aren't available, such as a network type the host has no network for.
+- **Keep a row's description when its value changes.** Don't replace it with a note about the change. In a dropdown, the description explains the chosen option.
+
+### Renaming VMs
+
+- **Label the names "Display Name (title)" and "Internal Name (name)"**, with the display name on top.
+- **If both names match, they change together.** If they don't, ask before changing the internal name, and offer "Do not ask again".
+- **Internal names follow the rules for portable Unix file names.** Spaces and other characters that aren't allowed become `_`.
+- **The same rules apply to the VM's files**, such as its disks and snapshots. When the app asks, the user picks which ones to rename. Don't list files that won't be renamed.
+- **Renaming runs as a background job** in the Jobs card. Until it ends, the VM is greyed out and shows a spinning gear.
 
 ## Testing
 
