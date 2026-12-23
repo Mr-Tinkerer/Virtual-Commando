@@ -987,3 +987,47 @@ fn a_controller_with_disks_stays() {
     assert!(!can_remove());
     assert!(texts(&setup.editor).iter().any(|text| text.contains("sdz")));
 }
+
+#[gtk::test]
+fn the_add_menu_has_categories_and_no_plus_for_grey_devices() {
+    fn all<T: IsA<gtk::Widget>>(widget: &gtk::Widget, found: &mut Vec<T>) {
+        if let Some(widget) = widget.downcast_ref::<T>() {
+            found.push(widget.clone());
+        }
+        let mut child = widget.first_child();
+        while let Some(widget) = child {
+            all(&widget, found);
+            child = widget.next_sibling();
+        }
+    }
+    let setup = Setup::new(None);
+    add::open(&setup.editor);
+    settle();
+    let mut dialogs: Vec<adw::Dialog> = Vec::new();
+    for window in gtk::Window::list_toplevels() {
+        all(&window, &mut dialogs);
+    }
+    let dialog = dialogs
+        .into_iter()
+        .find(|dialog| dialog.title() == "Add Device")
+        .unwrap();
+    let mut categories: Vec<adw::ExpanderRow> = Vec::new();
+    all(dialog.upcast_ref(), &mut categories);
+    assert!(categories.len() > 6);
+    assert!(categories.iter().all(|category| category.is_expanded()));
+    let mut rows: Vec<adw::ActionRow> = Vec::new();
+    all(dialog.upcast_ref(), &mut rows);
+    // Without the ones inside of the categories' own headers.
+    rows.retain(|row| row.is_activatable() && !row.subtitle().unwrap_or_default().is_empty());
+    let is_grey = |row: &adw::ActionRow| !row.get_sensitive();
+    assert!(rows.iter().any(is_grey) && !rows.iter().all(is_grey));
+    for row in &rows {
+        let mut images: Vec<gtk::Image> = Vec::new();
+        all(row.upcast_ref(), &mut images);
+        let has_plus = images
+            .iter()
+            .any(|image| image.icon_name().as_deref() == Some("list-add-symbolic"));
+        assert_eq!(has_plus, !is_grey(row), "{}", row.title());
+    }
+    dialog.force_close();
+}

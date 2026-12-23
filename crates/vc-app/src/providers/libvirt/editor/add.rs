@@ -179,7 +179,7 @@ fn groups(editor: &VcHardwareEditor, domain: &DomainDef) -> Vec<(String, Vec<Ent
             ],
         ),
         (
-            gettext("Other"),
+            gettext("Input and USB"),
             vec![
                 entry(
                     Kind::InputDevice,
@@ -189,6 +189,11 @@ fn groups(editor: &VcHardwareEditor, domain: &DomainDef) -> Vec<(String, Vec<Ent
                 ),
                 usb,
                 redirection,
+            ],
+        ),
+        (
+            gettext("Serial Ports and Consoles"),
+            vec![
                 entry(
                     Kind::SerialPort,
                     "utilities-terminal-symbolic",
@@ -201,6 +206,11 @@ fn groups(editor: &VcHardwareEditor, domain: &DomainDef) -> Vec<(String, Vec<Ent
                     gettext("Text Console"),
                     gettext("Like a serial port, but faster. Needs a VirtIO driver."),
                 ),
+            ],
+        ),
+        (
+            gettext("System"),
+            vec![
                 once(tpm, has("tpm")),
                 entry(
                     Kind::RandomNumbers,
@@ -220,6 +230,11 @@ fn groups(editor: &VcHardwareEditor, domain: &DomainDef) -> Vec<(String, Vec<Ent
                         .watchdogs()
                         .any(|watchdog| watchdog.model() != Some(WatchdogModel::Itco)),
                 ),
+            ],
+        ),
+        (
+            gettext("Guest Agents"),
+            vec![
                 once(
                     entry(
                         Kind::GuestAgent,
@@ -256,18 +271,26 @@ pub fn open(editor: &VcHardwareEditor) {
         .content_height(640)
         .child(&view)
         .build();
+    let list = adw::PreferencesGroup::new();
     for (title, entries) in groups(editor, &domain) {
-        let group = adw::PreferencesGroup::builder().title(title).build();
+        let category = adw::ExpanderRow::builder()
+            .title(title)
+            .use_markup(false)
+            .expanded(true)
+            .build();
         for entry in entries {
+            let can_add = entry.problem.is_none();
             let row = adw::ActionRow::builder()
                 .use_markup(false)
                 .title(entry.title)
-                .sensitive(entry.problem.is_none())
+                .sensitive(can_add)
                 .subtitle(entry.problem.unwrap_or(entry.text))
                 .activatable(true)
                 .build();
             row.add_prefix(&gtk::Image::from_icon_name(entry.icon));
-            row.add_suffix(&gtk::Image::from_icon_name("list-add-symbolic"));
+            if can_add {
+                row.add_suffix(&gtk::Image::from_icon_name("list-add-symbolic"));
+            }
             let kind = entry.kind;
             row.connect_activated(glib::clone!(
                 #[weak]
@@ -279,10 +302,11 @@ pub fn open(editor: &VcHardwareEditor) {
                     glib::spawn_future_local(async move { add(&editor, kind).await });
                 }
             ));
-            group.add(&row);
+            category.add_row(&row);
         }
-        page.add(&group);
+        list.add(&category);
     }
+    page.add(&list);
     dialog.present(Some(editor));
 }
 
