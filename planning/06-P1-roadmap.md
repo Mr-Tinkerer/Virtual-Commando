@@ -91,7 +91,7 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 - Cargo workspace with `vc-xml`, `vc-core`, `vc-libvirt`, `vc-console`, `vc-app`; `bindings/` placeholders for `libmks(-sys)` and `libosinfo(-sys)`.
 - Meson top level that drives Cargo, compiles Blueprint files and GResources, installs the `.desktop` file, metainfo, icons, MIME types and the GSettings schema `io.github.Mr_Tinkerer.VirtualCommando`.
 - `adw::Application` with the app ID, single-instance D-Bus activation, an empty `AdwApplicationWindow`.
-- Licensing from doc 05: `LICENSE` (GPL-3.0), `license = "GPL-3.0-or-later"` in every `Cargo.toml`, REUSE layout with SPDX headers and `LICENSES/`, `deny.toml` allow-list, DCO note in `CONTRIBUTING`, metainfo `<project_license>` and `<metadata_license>CC0-1.0</metadata_license>`.
+- Licensing from doc 05: `LICENSE` (GPL-3.0), `license = "GPL-3.0-or-later"` in every `Cargo.toml`, REUSE layout with SPDX headers and `LICENSES/`, `deny.toml` allow-list, note on the license of contributions in `CONTRIBUTING`, metainfo `<project_license>` and `<metadata_license>CC0-1.0</metadata_license>`.
 - `tracing` setup (journal when launched from the desktop, stderr in a terminal), `gettext-rs` and an empty `po/`.
 - dconf check at startup: warn if GSettings fell back to the memory backend (doc 04 §5.3).
 - CI: the gates from §1, plus a job that builds the three native package formats (RPM spec, Debian packaging, PKGBUILD) from a `cargo vendor` tarball, offline. No Flatpak.
