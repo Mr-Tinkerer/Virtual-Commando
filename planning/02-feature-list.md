@@ -206,26 +206,29 @@ The settings dialog looks like Workstation's: a device list on the left, a form 
 | Feature | Phase | Source |
 |---|---|---|
 | Video: virtio-gpu, QXL, VGA, bochs, ramfb, none; VRAM, heads | P1 | VIRT |
-| Sound: ich9, ich6, ac97, usb-audio | P2 | VIRT |
-| Input: tablet, keyboard, mouse (USB/PS2/virtio), evdev passthrough | P2 | VIRT |
+| Sound: ich9, ich6, ac97, usb-audio, VirtIO; the output on the host | P1 | VIRT |
+| Input: tablet, keyboard, mouse (USB/PS2/virtio), evdev passthrough | P1 | VIRT |
 | USB host device passthrough (by vendor/product or bus/address) | P1 | VIRT/WS |
 | PCI passthrough (VFIO), including GPUs, with ROM and managed options | P2 | VIRT |
 | mdev / vGPU assignment | P3 | LV |
 | USB controller model (USB 3, USB 2) and ports | P1 | VIRT |
-| USB redir channels | P2 | VIRT |
-| Serial, parallel, console, channel devices (pty, file, TCP, UDP, Unix socket) | P2 | VIRT |
+| USB redir channels in the settings (using them from the built-in console is P2) | P1 | VIRT |
+| Filter for USB redirection | P3 | LV |
+| Serial and parallel ports and text consoles (pty, file, TCP, Unix socket, host port) | P1 | VIRT |
+| The same over UDP, and other channel devices | P2 | VIRT |
 | QEMU guest agent channel (added by default) | P1 | VIRT |
 | SPICE vdagent channel | P1 | VIRT |
 | TPM: emulated (1.2 / 2.0), passthrough, external swtpm; CRB vs TIS | P1 | VIRT/WS |
 | RNG: virtio-rng with /dev/urandom, EGD, builtin | P1 | VIRT |
-| Watchdog: i6300esb, itco, diag288; action | P3 | VIRT |
+| Watchdog: i6300esb, itco, diag288; action | P1 | VIRT |
 | Filesystem sharing: virtiofs (with UI to pick host folder) and 9p | P1 | VIRT/WS |
 | Smartcard (host, passthrough) | P3 | VIRT |
 | Panic notifier (isa, hyperv, pvpanic) | P3 | LV |
 | Shared memory (ivshmem), e.g. Looking Glass | P3 | LV |
 | vsock | P2 | LV |
 | IOMMU device (intel, smmuv3, virtio) | P3 | LV |
-| Controllers: PCI(e) root ports, SCSI, virtio-serial, USB, IDE, SATA | P2 | VIRT |
+| Controllers: SCSI, virtio-serial, IDE, SATA, NVMe | P1 | VIRT |
+| PCI(e) root ports | P2 | VIRT |
 | Crypto device, pstore, hub devices | P3 | LV |
 
 ### 6.7 Resource tuning and security
