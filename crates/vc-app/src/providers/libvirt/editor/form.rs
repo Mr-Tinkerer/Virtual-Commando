@@ -278,6 +278,12 @@ impl Form {
                 known.borrow().len() - 1
             });
             row.set_selected(position as u32);
+            // There is nothing else to choose.
+            if known.borrow().len() < 2 {
+                row.add_css_class("read-only");
+            } else {
+                row.remove_css_class("read-only");
+            }
         });
         let form = Rc::downgrade(self);
         let set = Rc::new(set);
@@ -531,8 +537,8 @@ impl Form {
         row
     }
 
-    /// Something that is only there to read, or that a button at its end
-    /// changes.
+    /// Something that is only there to read, which is grey, or that a button
+    /// at its end changes. The text can always be copied.
     pub fn info(
         &self,
         title: &str,
@@ -543,7 +549,7 @@ impl Form {
             .title(title)
             .use_markup(false)
             .subtitle_selectable(true)
-            .css_classes(["property"])
+            .css_classes(["property", "read-only"])
             .build();
         let dot = dot();
         row.add_prefix(&dot);
@@ -577,6 +583,7 @@ impl Form {
             }
         });
         if let Some(row) = row.dynamic_cast_ref::<adw::ActionRow>() {
+            row.remove_css_class("read-only");
             row.add_suffix(&button);
         } else if let Some(row) = row.dynamic_cast_ref::<adw::EntryRow>() {
             row.add_suffix(&button);

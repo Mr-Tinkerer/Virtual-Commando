@@ -48,6 +48,13 @@ row.current-image {
   background: alpha(var(--accent-bg-color), 0.15);
 }
 
+/* A value that cannot be changed. It still works for copying. */
+row.read-only.property .subtitle,
+row.read-only:not(.property) .title,
+row.read-only .suffixes {
+  opacity: var(--disabled-opacity, 0.5);
+}
+
 /* The slider below belongs to the same setting. */
 .boxed-list > row.has-slider {
   border-bottom: none;
