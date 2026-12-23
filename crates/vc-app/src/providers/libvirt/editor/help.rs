@@ -1,0 +1,297 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+//! What the options of the lists mean. A row shows the text of the option that
+//! is chosen. A value that this version does not know has none.
+
+use gettextrs::gettext;
+use virtual_commando_xml::{
+    AccessMode, CacheMode, CpuModel, DiscardMode, DiskBus, DiskFormat, FilesystemDriver, Firmware,
+    GraphicsType, IoMode, NicModel, NicSource, RngBackend, TpmModel, TpmVersion, UserBackend,
+    VideoModel,
+};
+
+/// For a list whose options need no explanation.
+pub fn none<T>(_: &T) -> String {
+    String::new()
+}
+
+fn default() -> String {
+    gettext("The hypervisor decides")
+}
+
+pub fn processor(model: &CpuModel) -> String {
+    match model {
+        CpuModel::Default => {
+            gettext("The hypervisor decides. That is often an old model with few features.")
+        }
+        CpuModel::HostPassthrough => gettext(
+            "The fastest. The virtual machine can only move to hosts with the same processor.",
+        ),
+        CpuModel::HostModel => {
+            gettext("Nearly as fast, and can move to hosts with a similar processor")
+        }
+        CpuModel::Maximum => {
+            gettext("Every feature that is possible on this host. It should not move to others.")
+        }
+        CpuModel::Custom(_) => {
+            gettext("Can move to every host whose processor has the features of the model")
+        }
+    }
+}
+
+pub fn firmware(firmware: &Option<Firmware>) -> String {
+    let about = match firmware {
+        Some(Firmware::Bios) => gettext("For old systems."),
+        Some(Firmware::Uefi { secure_boot: false }) => gettext("For current systems."),
+        Some(Firmware::Uefi { secure_boot: true }) => {
+            gettext("Only starts systems with a trusted signature, such as Windows 11.")
+        }
+        None => return gettext("Set in the XML"),
+    };
+    let warning =
+        gettext("An installed guest usually only starts with the firmware it was installed with.");
+    format!("{about} {warning}")
+}
+
+pub fn bus(bus: &Option<DiskBus>) -> String {
+    match bus {
+        Some(DiskBus::Virtio) => gettext("The fastest, if the guest has a driver for it"),
+        Some(DiskBus::Scsi) => {
+            gettext("Fast, and good for many disks. The guest needs a driver for it.")
+        }
+        Some(DiskBus::Sata) => gettext("Slower, but nearly every guest has a driver for it"),
+        Some(DiskBus::Ide) => gettext("Slow. Only for very old guests."),
+        Some(DiskBus::Usb) => gettext("Looks like a USB drive to the guest"),
+        Some(DiskBus::Nvme) => {
+            gettext("Looks like an NVMe SSD to the guest. Current systems have a driver for it.")
+        }
+        Some(_) => String::new(),
+        None => default(),
+    }
+}
+
+fn format_text(format: &DiskFormat) -> String {
+    match format {
+        DiskFormat::Qcow2 => gettext("Grows as it fills up, and can have snapshots."),
+        DiskFormat::Raw => gettext("A plain copy of the disk. Fast, but without snapshots."),
+        DiskFormat::Vmdk => gettext("The format of VMware."),
+        DiskFormat::Vdi => gettext("The format of VirtualBox."),
+        DiskFormat::Vhdx => gettext("The format of Hyper-V."),
+        DiskFormat::Vpc => gettext("The old format of Hyper-V."),
+        _ => String::new(),
+    }
+}
+
+pub fn new_format(format: &DiskFormat) -> String {
+    format_text(format)
+}
+
+/// For an image that exists.
+pub fn format(format: &Option<DiskFormat>) -> String {
+    let about = format.as_ref().map_or_else(String::new, format_text);
+    let warning = gettext("Another choice does not convert the image.");
+    format!("{about} {warning}").trim_start().to_owned()
+}
+
+pub fn cache(cache: &Option<CacheMode>) -> String {
+    match cache {
+        None | Some(CacheMode::Default) => {
+            gettext("The hypervisor decides. That is usually “writeback”.")
+        }
+        Some(CacheMode::None) => {
+            gettext("Skips the memory of the host. Good for fast drives, and for “native” I/O.")
+        }
+        Some(CacheMode::WriteThrough) => {
+            gettext("Very safe, but slow, because every write waits for the drive")
+        }
+        Some(CacheMode::WriteBack) => {
+            gettext("Fast. The host keeps writes in memory until the guest asks to save them.")
+        }
+        Some(CacheMode::DirectSync) => {
+            gettext("Skips the memory of the host, and every write waits for the drive. Slow.")
+        }
+        Some(CacheMode::Unsafe) => {
+            gettext("The fastest, but the data can be lost when the host crashes")
+        }
+        Some(CacheMode::Other(_)) => String::new(),
+    }
+}
+
+pub fn io_mode(mode: &Option<IoMode>) -> String {
+    match mode {
+        None => gettext("The hypervisor decides. That is usually “threads”."),
+        Some(IoMode::Threads) => gettext("Works with every cache mode"),
+        Some(IoMode::Native) => gettext("Fast, but needs a cache of “none” or “directsync”"),
+        Some(IoMode::IoUring) => gettext("The newest way, and fast with every cache mode"),
+        Some(IoMode::Other(_)) => String::new(),
+    }
+}
+
+pub fn discard(mode: &Option<DiscardMode>, is_on_ssd: bool) -> String {
+    let is_unmap = *mode == Some(DiscardMode::Unmap);
+    let about = match mode {
+        None => gettext(
+            "The hypervisor decides. Usually, space that the guest frees stays in use on the host.",
+        ),
+        Some(DiscardMode::Unmap) => gettext("Space that the guest frees goes back to the host."),
+        Some(DiscardMode::Ignore) => {
+            gettext("Space that the guest frees stays in use on the host.")
+        }
+        Some(DiscardMode::Other(_)) => String::new(),
+    };
+    let ssd = match (is_on_ssd, is_unmap) {
+        (false, _) => return about,
+        (true, true) => gettext("Good for this image, because it is on an SSD."),
+        (true, false) => gettext("This image is on an SSD, where “unmap” is better."),
+    };
+    format!("{about} {ssd}").trim_start().to_owned()
+}
+
+pub fn nic(model: &Option<NicModel>) -> String {
+    match model {
+        Some(NicModel::Virtio) => gettext("The fastest, if the guest has a driver for it"),
+        Some(NicModel::E1000e) => gettext(
+            "Looks like an Intel card. Windows and most other systems have a driver for it.",
+        ),
+        Some(NicModel::E1000) => gettext("Looks like an older Intel card. For older systems."),
+        Some(NicModel::Rtl8139) => {
+            gettext("Looks like an old Realtek card. Slow, and only for very old systems.")
+        }
+        Some(NicModel::Igb) => gettext("Looks like an Intel card for servers"),
+        Some(NicModel::Vmxnet3) => {
+            gettext("The card of VMware. For guests that came from there and have its driver.")
+        }
+        Some(_) => String::new(),
+        None => default(),
+    }
+}
+
+pub fn network(source: &Option<NicSource>) -> String {
+    match source {
+        Some(NicSource::User(UserBackend::Passt)) => {
+            gettext("Fast. A program of its own on the host.")
+        }
+        Some(NicSource::User(UserBackend::Slirp)) => gettext("Slower. A part of QEMU."),
+        _ => String::new(),
+    }
+}
+
+pub fn graphics(kind: &Option<GraphicsType>) -> String {
+    match kind {
+        Some(GraphicsType::Spice) => gettext("Can also carry sound, the clipboard and USB devices"),
+        Some(GraphicsType::Vnc) => gettext("Works with many viewers, but only has the picture"),
+        Some(GraphicsType::DBus) => gettext("The fastest, but only on this computer"),
+        _ => String::new(),
+    }
+}
+
+pub fn video(model: &Option<VideoModel>) -> String {
+    match model {
+        Some(VideoModel::Virtio) => gettext("The best choice for most guests"),
+        Some(VideoModel::Qxl) => gettext("Made for SPICE. Good for older guests with its driver."),
+        Some(VideoModel::Vga) => gettext("Works in every guest, but is slow"),
+        Some(VideoModel::Bochs) => gettext("Simple. For guests that start with UEFI."),
+        Some(VideoModel::Ramfb) => {
+            gettext("Very simple. Shows a picture until a real card takes over.")
+        }
+        Some(VideoModel::Cirrus) => gettext("Only for very old guests"),
+        Some(VideoModel::None) => gettext("No graphics card, so the console has no picture"),
+        Some(VideoModel::Other(_)) => String::new(),
+        None => default(),
+    }
+}
+
+pub fn tpm_version(version: &Option<TpmVersion>) -> String {
+    match version {
+        Some(TpmVersion::V2) => gettext("Windows 11 needs this one"),
+        Some(TpmVersion::V1) => gettext("Only for old systems"),
+        Some(_) => String::new(),
+        None => default(),
+    }
+}
+
+pub fn tpm_model(model: &Option<TpmModel>) -> String {
+    match model {
+        Some(TpmModel::Crb) => gettext("The newer interface. Only for version 2.0."),
+        Some(TpmModel::Tis) => gettext("The older interface. Works with every version."),
+        Some(_) => String::new(),
+        None => default(),
+    }
+}
+
+pub fn rng(backend: &Option<RngBackend>) -> String {
+    match backend {
+        Some(RngBackend::Random(path)) if path == "/dev/random" => {
+            gettext("Random numbers of the host. Old hosts can make the guest wait for them.")
+        }
+        Some(RngBackend::Random(_)) => gettext("Random numbers of the host, without waiting"),
+        Some(RngBackend::Builtin) => gettext("QEMU makes the random numbers by itself"),
+        Some(RngBackend::Egd { .. }) => gettext("Gets random numbers over the network"),
+        _ => String::new(),
+    }
+}
+
+pub fn folder_driver(driver: &Option<FilesystemDriver>) -> String {
+    match driver {
+        Some(FilesystemDriver::Virtiofs) => {
+            gettext("Fast. Shares the memory of the virtual machine with the host.")
+        }
+        Some(FilesystemDriver::Path) => gettext("Slower, but does not need shared memory"),
+        _ => String::new(),
+    }
+}
+
+pub fn access(mode: &Option<AccessMode>) -> String {
+    match mode {
+        Some(AccessMode::Mapped) => gettext(
+            "Owners and permissions that the guest sets are only stored next to the files, and do not apply on the host",
+        ),
+        Some(AccessMode::Passthrough) => gettext(
+            "Owners and permissions that the guest sets also apply on the host. QEMU has to run as root for that.",
+        ),
+        Some(AccessMode::Squash) => {
+            gettext("Like “passthrough”, but ignores owners that cannot be set on the host")
+        }
+        Some(AccessMode::Other(_)) => String::new(),
+        None => default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every known option has its own text.
+    fn check<T: Clone>(known: &[T], help: impl Fn(&Option<T>) -> String) {
+        let texts: Vec<_> = known
+            .iter()
+            .map(|option| help(&Some(option.clone())))
+            .collect();
+        for (index, text) in texts.iter().enumerate() {
+            assert!(!text.is_empty(), "option {index} has none");
+            assert!(!texts[..index].contains(text), "twice: {text}");
+        }
+    }
+
+    #[test]
+    fn every_option_is_explained() {
+        check(&DiskBus::KNOWN[..6], bus);
+        check(&CacheMode::KNOWN[1..], cache);
+        check(IoMode::KNOWN, io_mode);
+        for is_on_ssd in [false, true] {
+            check(DiscardMode::KNOWN, |mode| discard(mode, is_on_ssd));
+        }
+        check(&NicModel::KNOWN[..6], nic);
+        check(VideoModel::KNOWN, video);
+        check(FilesystemDriver::KNOWN, folder_driver);
+        check(AccessMode::KNOWN, access);
+    }
+
+    #[test]
+    fn the_ssd_is_part_of_the_help() {
+        let is_named = |mode, is_on_ssd| discard(&mode, is_on_ssd).contains("SSD");
+        assert!(is_named(None, true) && is_named(Some(DiscardMode::Unmap), true));
+        assert!(!is_named(None, false));
+    }
+}

@@ -9,6 +9,7 @@ mod add;
 mod changes;
 mod cpu_memory;
 mod form;
+mod help;
 mod images;
 mod machine;
 mod network;

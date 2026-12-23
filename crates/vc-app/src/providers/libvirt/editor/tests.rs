@@ -521,6 +521,17 @@ fn the_advanced_row_stays_open() {
 }
 
 #[gtk::test]
+fn the_help_is_about_the_chosen_option() {
+    let setup = Setup::new(None);
+    setup.show(Page::Device(DeviceRef::new("disk", 0)));
+    let row: adw::ComboRow = setup.row("Cache");
+    let before = row.subtitle();
+    row.set_selected(0);
+    settle();
+    assert_ne!(row.subtitle(), before);
+}
+
+#[gtk::test]
 fn the_boot_order_has_its_own_xml() {
     let setup = Setup::new(None);
     setup.show(Page::Boot);

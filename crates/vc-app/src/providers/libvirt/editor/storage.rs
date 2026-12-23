@@ -3,6 +3,7 @@
 
 //! The page of a disk or drive.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -17,6 +18,7 @@ use virtual_commando_xml::{
 
 use super::super::devices;
 use super::form::{self, Form, Key, get, or_default, set, set_to};
+use super::help;
 use super::{VcHardwareEditor, images};
 use crate::format;
 
@@ -256,7 +258,7 @@ fn new_image(form: &Rc<Form>, editor: &VcHardwareEditor, volume: NewVolume) {
         let labels = pools.clone();
         form.choice(
             &gettext("Storage pool"),
-            "",
+            help::none,
             Key::None,
             pools.iter().map(|pool| pool.name.clone()).collect(),
             move |name| {
@@ -305,7 +307,7 @@ fn new_image(form: &Rc<Form>, editor: &VcHardwareEditor, volume: NewVolume) {
     );
     form.choice(
         &gettext("Format"),
-        &gettext("Snapshots need qcow2"),
+        help::new_format,
         Key::None,
         vec![DiskFormat::Qcow2, DiskFormat::Raw],
         DiskFormat::to_string,
@@ -448,11 +450,7 @@ fn bus(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef, removable:
     let target = place.clone();
     form.choice(
         &gettext("Bus"),
-        &if removable {
-            String::new()
-        } else {
-            gettext("VirtIO is the fastest, if the guest has a driver for it")
-        },
+        help::bus,
         Key::Device(place.clone(), &["target@bus"]),
         buses,
         |bus| {
@@ -514,7 +512,7 @@ fn advanced(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef, remov
     });
     let format = form.choice_with_warning(
         &gettext("Image format"),
-        &gettext("This has to match what is in the image. Changing it does not convert the image."),
+        help::format,
         key(&["driver@type"]),
         vec![
             Some(DiskFormat::Qcow2),
@@ -542,7 +540,7 @@ fn advanced(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef, remov
     if !removable {
         form.choice(
             &gettext("Cache"),
-            "",
+            help::cache,
             key(&["driver@cache"]),
             options(&CacheMode::KNOWN[1..]),
             or_default,
@@ -553,7 +551,7 @@ fn advanced(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef, remov
         );
         form.choice(
             &gettext("I/O mode"),
-            &gettext("“native” needs a cache of “none” or “directsync”"),
+            help::io_mode,
             key(&["driver@io"]),
             options(IoMode::KNOWN),
             or_default,
@@ -562,10 +560,13 @@ fn advanced(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef, remov
                 Disk(disk).set_io_mode(mode.clone());
             }),
         );
-        let help = gettext("With “unmap”, space that the guest frees goes back to the host");
-        let discard = form.choice(
+        let is_on_ssd = Rc::new(Cell::new(false));
+        form.choice(
             &gettext("Discard"),
-            &help,
+            {
+                let is_on_ssd = Rc::clone(&is_on_ssd);
+                move |mode| help::discard(mode, is_on_ssd.get())
+            },
             key(&["driver@discard"]),
             options(DiscardMode::KNOWN),
             or_default,
@@ -580,11 +581,11 @@ fn advanced(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef, remov
                 #[weak]
                 editor,
                 #[weak]
-                discard,
+                form,
                 async move {
                     if editor.is_on_ssd(&source).await {
-                        let more = gettext("This image is on an SSD, where that is a good choice.");
-                        discard.set_subtitle(&format!("{help}. {more}"));
+                        is_on_ssd.set(true);
+                        form.sync(&editor);
                     }
                 }
             ));

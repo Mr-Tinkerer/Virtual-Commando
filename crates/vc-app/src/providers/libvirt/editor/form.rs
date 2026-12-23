@@ -217,12 +217,13 @@ impl Form {
         self.on_update(move |editor| set_dot(&dot, editor.mark(&key)));
     }
 
-    /// One of `options`. A current value that is not among them is added.
+    /// One of `options`. A current value that is not among them is added. `help`
+    /// explains the chosen one.
     #[expect(clippy::too_many_arguments, reason = "every row needs all of them")]
     pub fn choice<T: Clone + PartialEq + 'static>(
         self: &Rc<Self>,
         title: &str,
-        help: &str,
+        help: impl Fn(&T) -> String + 'static,
         key: Key,
         options: Vec<T>,
         label: impl Fn(&T) -> String + 'static,
@@ -238,7 +239,7 @@ impl Form {
     pub fn choice_with_warning<T: Clone + PartialEq + 'static>(
         self: &Rc<Self>,
         title: &str,
-        help: &str,
+        help: impl Fn(&T) -> String + 'static,
         key: Key,
         options: Vec<T>,
         label: impl Fn(&T) -> String + 'static,
@@ -261,7 +262,7 @@ impl Form {
             row.set_search_match_mode(gtk::StringFilterMatchMode::Substring);
             row.set_enable_search(true);
         }
-        self.track(&row, help, key);
+        self.track(&row, "", key);
         let options = Rc::new(RefCell::new(options));
         let weak = row.downgrade();
         let known = Rc::clone(&options);
@@ -269,6 +270,7 @@ impl Form {
             let (Some(row), Some(value)) = (weak.upgrade(), editor.read(&get)) else {
                 return;
             };
+            row.set_subtitle(&help(&value));
             let position = known.borrow().iter().position(|option| *option == value);
             let position = position.unwrap_or_else(|| {
                 model.append(&label(&value));

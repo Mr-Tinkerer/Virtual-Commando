@@ -17,6 +17,7 @@ use virtual_commando_xml::{
 use super::super::devices;
 use super::VcHardwareEditor;
 use super::form::{Form, Key, get, or_default, set, set_to};
+use super::help;
 
 /// The connections that most people want, as in other apps for VMs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,7 +132,7 @@ pub fn interface(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) 
     .filter(|&preset| preset == Preset::Custom || !preset.sources(&host).is_empty())
     .collect();
     let no_bridge = !presets.contains(&Preset::Bridged);
-    let group = form.group(
+    form.group(
         "",
         &if no_bridge {
             gettext("To be a computer of its own in the host's network, a virtual machine needs a network bridge on the host. This host has none.")
@@ -139,9 +140,9 @@ pub fn interface(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) 
             String::new()
         },
     );
-    let row = form.choice(
+    form.choice(
         &gettext("Connection"),
-        "",
+        |preset| preset.help(),
         key(&["@type"]),
         presets.clone(),
         |preset| preset.name(),
@@ -165,22 +166,6 @@ pub fn interface(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) 
             }
         },
     );
-    {
-        let (group, preset) = (group.downgrade(), preset.clone());
-        let row = row.downgrade();
-        form.on_update(move |editor| {
-            let (Some(group), Some(row)) = (group.upgrade(), row.upgrade()) else {
-                return;
-            };
-            if let Some(preset) = editor.read(&preset) {
-                row.set_tooltip_text(Some(&preset.help()));
-                if !no_bridge {
-                    group.set_description(Some(&preset.help()));
-                }
-            }
-        });
-    }
-
     for which in presets {
         let sources = which.sources(&host);
         if which != Preset::Custom && sources.len() < 2 {
@@ -192,7 +177,7 @@ pub fn interface(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) 
                 Preset::User => gettext("Program"),
                 _ => gettext("Network"),
             },
-            "",
+            help::network,
             key(SOURCE),
             sources.into_iter().map(Some).collect(),
             move |source: &Option<NicSource>| {
@@ -255,7 +240,7 @@ pub fn interface(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) 
     form.group("", "");
     form.choice(
         &gettext("Model"),
-        &gettext("VirtIO is the fastest, if the guest has a driver for it"),
+        help::nic,
         key(&["model"]),
         [
             NicModel::Virtio,

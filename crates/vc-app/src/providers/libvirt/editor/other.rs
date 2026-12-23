@@ -17,6 +17,7 @@ use virtual_commando_xml::{
 use super::super::devices;
 use super::VcHardwareEditor;
 use super::form::{self, Form, Key, get, or_default, set, set_to};
+use super::help;
 
 pub fn device(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
     form.group("", "");
@@ -45,7 +46,7 @@ fn graphics(form: &Rc<Form>, place: &DeviceRef) {
     let key = |paths| Key::Device(place.clone(), paths);
     form.choice(
         &gettext("Console type"),
-        &gettext("How the console gets the picture"),
+        help::graphics,
         key(&["@type"]),
         vec![Some(GraphicsType::Spice)],
         |kind| {
@@ -102,7 +103,7 @@ fn video(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
     ];
     form.choice(
         &gettext("Model"),
-        &gettext("VirtIO fits most guests. Old ones may need VGA."),
+        help::video,
         key(&["model@type"]),
         models
             .into_iter()
@@ -183,6 +184,17 @@ impl TpmKind {
             Self::Other => gettext("Set by hand"),
         }
     }
+
+    fn help(self) -> String {
+        match self {
+            Self::Emulated => gettext("Every virtual machine has its own, which QEMU emulates"),
+            Self::Passthrough => {
+                gettext("The real chip. Only one virtual machine can use it at a time.")
+            }
+            Self::External => gettext("A program on the host that you start yourself"),
+            Self::Other => gettext("Set in the XML"),
+        }
+    }
 }
 
 fn tpm(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
@@ -203,7 +215,7 @@ fn tpm(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
     let kind = |place| get(place, |tpm| Some(TpmKind::of(&Tpm(tpm).backend())));
     form.choice(
         &gettext("Type"),
-        "",
+        |kind| kind.map_or_else(String::new, TpmKind::help),
         key(&["backend@type"]),
         kinds
             .into_iter()
@@ -232,7 +244,7 @@ fn tpm(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
     }
     let version = form.choice(
         &gettext("Version"),
-        &gettext("Windows 11 needs 2.0"),
+        help::tpm_version,
         key(&["backend@version"]),
         versions.into_iter().map(Some).collect(),
         or_default,
@@ -289,7 +301,7 @@ fn tpm(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
     }
     form.choice(
         &gettext("Model"),
-        &gettext("CRB is for version 2.0 only"),
+        help::tpm_model,
         key(&["@model"]),
         models.into_iter().map(Some).collect(),
         |model| match model {
@@ -329,7 +341,7 @@ fn rng(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
     });
     form.choice(
         &gettext("Source"),
-        "",
+        help::rng,
         key(&["backend"]),
         choices
             .into_iter()
@@ -541,7 +553,7 @@ fn filesystem(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
     }
     form.choice(
         &gettext("Method"),
-        &gettext("virtiofs is faster, and shares the memory of the virtual machine with the host"),
+        help::folder_driver,
         key(&["driver"]),
         drivers.into_iter().map(Some).collect(),
         |driver| match driver {
@@ -564,7 +576,7 @@ fn filesystem(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
     );
     let access = form.choice(
         &gettext("Permissions"),
-        &gettext("Whose permissions apply to the files on the host"),
+        help::access,
         key(&["@accessmode"]),
         vec![
             Some(AccessMode::Mapped),
@@ -634,7 +646,7 @@ fn usb(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
         let replace = replace(place);
         let row = form.choice(
             &gettext("Device"),
-            "",
+            help::none,
             key.clone(),
             options,
             move |usb: &Option<UsbDevice>| {

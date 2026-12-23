@@ -13,6 +13,7 @@ use virtual_commando_xml::{CpuModel, Topology};
 
 use super::VcHardwareEditor;
 use super::form::{Form, Key};
+use super::help;
 use crate::format;
 
 const MIB: u64 = 1 << 20;
@@ -124,7 +125,7 @@ fn model(form: &Rc<Form>, editor: &VcHardwareEditor) {
     let first = models.first().cloned().unwrap_or_default();
     form.choice(
         &gettext("Processor"),
-        &gettext("The same as the host is the fastest. A model lets it move to other hosts."),
+        help::processor,
         Key::Setting("cpu", &["@mode", "model"]),
         modes,
         mode_name,
@@ -146,7 +147,7 @@ fn model(form: &Rc<Form>, editor: &VcHardwareEditor) {
     );
     let row = form.choice(
         &gettext("Model"),
-        "",
+        help::none,
         Key::Setting("cpu", &["model"]),
         models,
         String::clone,

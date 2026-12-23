@@ -13,6 +13,7 @@ use virtual_commando_xml::{DeviceRef, DomainDef, Firmware, can_boot};
 use super::super::devices;
 use super::VcHardwareEditor;
 use super::form::{self, Form, Key};
+use super::help;
 use crate::{os, rename_dialog};
 
 pub fn overview(form: &Rc<Form>, editor: &VcHardwareEditor) {
@@ -50,7 +51,7 @@ pub fn overview(form: &Rc<Form>, editor: &VcHardwareEditor) {
     );
     form.choice(
         &gettext("Operating system"),
-        &gettext("Only for the icon and for good defaults"),
+        |_| gettext("Only for the icon and for good defaults"),
         Key::None,
         [None]
             .into_iter()
@@ -108,11 +109,9 @@ fn firmware(form: &Rc<Form>, editor: &VcHardwareEditor) {
             choices.push(Some(Firmware::Uefi { secure_boot: true }));
         }
     }
-    let help =
-        gettext("An installed guest usually only starts with the firmware it was installed with");
     form.choice_with_warning(
         &gettext("Firmware"),
-        &help,
+        help::firmware,
         Key::Setting("os", PATHS),
         choices,
         |firmware| firmware.map_or_else(|| gettext("Set by hand"), devices::firmware_name),
