@@ -43,6 +43,11 @@
   border: 2px solid alpha(currentColor, 0.5);
 }
 
+/* The one that the disk or drive uses now. */
+row.current-image {
+  background: alpha(var(--accent-bg-color), 0.15);
+}
+
 /* The slider below belongs to the same setting. */
 .boxed-list > row.has-slider {
   border-bottom: none;

@@ -30,7 +30,7 @@ use gtk::{CompositeTemplate, glib};
 use virtual_commando_core::{PowerAction, VcError};
 use virtual_commando_libvirt::{
     ApplyReport, DiskSize, DomainEdit, DomainState, HostOptions, LibvirtConnection, Outcome,
-    can_hot_plug,
+    PoolOption, can_hot_plug,
 };
 use virtual_commando_xml::{
     Change, DeviceRef, DiskSource, DomainDef, VolumeDef, match_devices, undo, undo_all,
@@ -459,15 +459,20 @@ impl VcHardwareEditor {
 
     /// What is in a storage pool.
     pub async fn volumes(&self, pool: &str) -> Result<Vec<VolumeDef>, VcError> {
-        if !self.imp().volumes.borrow().contains_key(pool) {
-            let volumes = self.libvirt(|libvirt| libvirt.volumes(pool))?.await?;
-            let mut known = self.imp().volumes.borrow_mut();
-            known.insert(pool.into(), volumes);
-        }
-        Ok(self.known_volumes(pool))
+        let volumes = self.libvirt(|libvirt| libvirt.volumes(pool))?.await?;
+        let mut known = self.imp().volumes.borrow_mut();
+        known.insert(pool.into(), volumes.clone());
+        Ok(volumes)
     }
 
-    /// The same, but empty when nothing asked for it before.
+    /// The storage pools that are running now.
+    pub async fn read_pools(&self) -> Result<Vec<PoolOption>, VcError> {
+        let pools = self.libvirt(LibvirtConnection::pools)?.await?;
+        self.imp().options.borrow_mut().pools.clone_from(&pools);
+        Ok(pools)
+    }
+
+    /// What `volumes` found the last time, or nothing.
     pub fn known_volumes(&self, pool: &str) -> Vec<VolumeDef> {
         let volumes = self.imp().volumes.borrow();
         volumes.get(pool).cloned().unwrap_or_default()

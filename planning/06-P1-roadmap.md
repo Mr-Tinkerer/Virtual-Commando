@@ -273,7 +273,7 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 
 **Builds:** the two libvirt-only pages (doc 03 §3.8, §3.9), shown only when `Capabilities` has storage and networks. Mockups: 08, 09.
 
-- **Storage tab:** pools with capacity bars (amber > 60 %, red > 85 %); P1 pool type is directory; create, start, stop, refresh, delete, autostart. Volumes: create (qcow2, raw), resize, delete, wipe, clone (`virStorageVolCreateXMLFrom` as a job). Volume Type classification from VM, snapshot and backing-chain references, "Used by" and the "Not used by any VM" pill. Refresh button (pools have no content events). Clean Up Unused and Upload are P2 and hidden.
+- **Storage tab:** pools with capacity bars (amber > 60 %, red > 85 %); P1 pool type is directory; create, start, stop, refresh, delete, autostart. Volumes: create (qcow2, raw), resize, delete, wipe, clone (`virStorageVolCreateXMLFrom` as a job). Volume Type classification from VM, snapshot and backing-chain references, "Used by" and the "Not used by any VM" pill. Pools have no content events, so the tab reads them again every few seconds while it is visible, like the image list of the hardware editor, and has a Refresh button as a fallback. Clean Up Unused and Upload are P2 and hidden.
 - **Networks tab:** table of all networks (mode, bridge, subnet, DHCP, autostart, start/stop); P1 modes NAT and isolated; Add Network dialog from presets with the next free `192.168.x.0/24`; sub-views Overview, IPv4, IPv6, DHCP (range, static leases, live lease table matched to VM names), XML. DNS and port forwarding are later phases and hidden.
 - XML views for network, pool and volume.
 - Provider badge in both page headers.

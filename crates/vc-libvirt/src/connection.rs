@@ -23,7 +23,7 @@ use crate::apply::{self, ApplyReport, DomainEdit};
 use crate::delete::source_path;
 use crate::domain::{lookup, power};
 use crate::error::from_virt;
-use crate::options::{self, DiskSize, HostOptions};
+use crate::options::{self, DiskSize, HostOptions, PoolOption};
 use crate::provider::PROVIDER_ID;
 use crate::rename;
 use crate::sync::{Message, Shared, Sync};
@@ -136,6 +136,11 @@ impl LibvirtConnection {
     pub fn host_options(&self, vm: &VmId) -> BoxFuture<'static, Result<HostOptions, VcError>> {
         let id = vm.clone();
         self.call(move |connect| options::read(connect, &id))
+    }
+
+    /// The storage pools that are running.
+    pub fn pools(&self) -> BoxFuture<'static, Result<Vec<PoolOption>, VcError>> {
+        self.call(|connect| options::pools(connect).map_err(|error| from_virt(&error)))
     }
 
     /// The disk images and other files in a storage pool.

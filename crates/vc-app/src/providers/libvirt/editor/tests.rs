@@ -521,6 +521,22 @@ fn the_advanced_row_stays_open() {
 }
 
 #[gtk::test]
+fn the_image_list_marks_the_current_one_and_stays_up_to_date() {
+    let setup = Setup::new(None);
+    let source = Disk(&setup.device("disk")).source();
+    let list = images::choose(&setup.editor, false, source, |_, _| {});
+    wait_until(|| list.is_loaded());
+    assert_eq!(list.names(), [""; 0]);
+    list.show_files(&["web.qcow2"]);
+    assert_eq!(list.names(), ["web.qcow2 *"]);
+    // ISO files are for drives.
+    list.show_files(&["a.qcow2", "debian.iso", "web.qcow2"]);
+    assert_eq!(list.names(), ["a.qcow2", "web.qcow2 *"]);
+    list.show_files(&["a.qcow2"]);
+    assert_eq!(list.names(), ["a.qcow2"]);
+}
+
+#[gtk::test]
 fn the_help_is_about_the_chosen_option() {
     let setup = Setup::new(None);
     setup.show(Page::Device(DeviceRef::new("disk", 0)));

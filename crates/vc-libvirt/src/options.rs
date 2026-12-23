@@ -151,7 +151,7 @@ fn bridges(connect: &Connect) -> Result<Vec<String>, Error> {
     Ok(names)
 }
 
-fn pools(connect: &Connect) -> Result<Vec<PoolOption>, Error> {
+pub fn pools(connect: &Connect) -> Result<Vec<PoolOption>, Error> {
     let mut found = Vec::new();
     for pool in connect.list_all_storage_pools(sys::VIR_CONNECT_LIST_STORAGE_POOLS_ACTIVE)? {
         let Ok(definition) = PoolDef::parse(pool.xml_desc(0)?) else {

@@ -91,7 +91,8 @@ fn image(form: &Rc<Form>, place: &DeviceRef, removable: bool) {
     };
     form.button(&row, &label, move |editor| {
         let place = place.clone();
-        images::choose(editor, removable, move |editor, image| {
+        let source = editor.read(|edit| Disk(edit.definition.device(&place)?).source());
+        images::choose(editor, removable, source.flatten(), move |editor, image| {
             editor.change(|edit| {
                 if let Some(disk) = edit.definition.device_mut(&place) {
                     let mut disk = Disk(disk);
