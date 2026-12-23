@@ -120,7 +120,8 @@ To track this we'll keep a coverage checklist generated from libvirt's RelaxNG s
 | Screenshot to file | P2 | VIRT | |
 | Serial and text consoles in a terminal widget | P2 | VIRT | `virDomainOpenConsole` into VTE (GTK4). Covers headless VMs. |
 | Unity-style seamless mode | — | WS | In VMware Workstation, Unity hides the guest's desktop and shows each guest app as its own window on the host desktop, with its own taskbar entry, next to your normal Linux apps. VMware Tools inside the guest tracks every window and sends each one separately. QEMU, SPICE and libvirt have no such protocol, because they only send the whole screen, so we can't build it on the console. A possible later alternative: for Windows guests, launch single apps through RDP RemoteApp with FreeRDP (the approach WinApps uses), and for Linux guests, use Waypipe or X forwarding over SSH. |
-| VNC and SPICE server settings (listen address, port, password, TLS) | P2 | VIRT | In the hardware editor under "Display". |
+| VNC and SPICE server settings (listen address, port, password, OpenGL) | P1 | VIRT | In the hardware editor under "Display". |
+| TLS for VNC and SPICE servers | P2 | VIRT | |
 | Graphics types: SPICE, VNC, D-Bus, egl-headless, RDP (libvirt 10+), none | P3 | LV | |
 | 3D acceleration (virgl, venus) | P2 | VIRT | Checkbox on virtio-gpu, needs local display. |
 

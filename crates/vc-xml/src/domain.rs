@@ -6,7 +6,7 @@ use std::fmt;
 use crate::app_data::AppData;
 use crate::device::{
     Channel, Controller, ControllerType, DEVICE_ORDER, Disk, DiskBus, DiskDevice, Filesystem,
-    Graphics, HostDevice, Interface, Rng, Tpm, Video, random_serial,
+    Graphics, GraphicsType, HostDevice, Interface, Rng, Tpm, VNC_PASSWORD, Video, random_serial,
 };
 use crate::fields::document;
 use crate::tree::{Element, XmlError};
@@ -316,6 +316,74 @@ impl DomainDef {
         }
         self.free_usb_ports(&place);
         place
+    }
+
+    /// Keeps who can connect and how, and removes what the new kind cannot have.
+    pub fn set_graphics_kind(&mut self, place: &DeviceRef, kind: &GraphicsType) {
+        let Some(old) = self.device(place).map(Graphics) else {
+            return;
+        };
+        if old.kind().as_ref() == Some(kind) {
+            return;
+        }
+        let mut new = Graphics(Element::new("graphics").with("@type", kind.as_str()));
+        let had_server = matches!(old.kind(), Some(GraphicsType::Spice | GraphicsType::Vnc));
+        if had_server && old.listen_kind() == "address" {
+            new.set_address(old.address());
+            // VNC counts from there.
+            new.set_fixed_port(old.fixed_port().filter(|port| *port >= 5900));
+        } else {
+            new.set_listen_type(Some("none"));
+        }
+        let password = old.password().filter(|password| {
+            had_server && (*kind != GraphicsType::Vnc || password.len() <= VNC_PASSWORD)
+        });
+        new.set_password(password);
+        self.replace_device(place, new.0);
+        if *kind == GraphicsType::Spice {
+            self.add_spice_parts();
+        } else {
+            self.remove_spice_parts();
+        }
+    }
+
+    /// The clipboard and the sound, which `remove_spice_parts` took away.
+    fn add_spice_parts(&mut self) {
+        if !self
+            .channels()
+            .any(|channel| channel.name() == Some(Channel::SPICE_AGENT))
+        {
+            self.add_device(Channel::spice_agent().0);
+        }
+        for device in self.devices_element().elements_mut() {
+            if device.name() == "audio" && device.attribute("type") == Some("none") {
+                device.set("@type", Some("spice"));
+            }
+        }
+    }
+
+    pub fn remove_graphics(&mut self, place: &DeviceRef) {
+        self.remove_device(place);
+        self.remove_spice_parts();
+    }
+
+    /// Without a SPICE display, a VM with one of these does not start.
+    fn remove_spice_parts(&mut self) {
+        if self.graphics_types().contains(&"spice") {
+            return;
+        }
+        let devices = self.devices_element();
+        devices.remove_all(|device| {
+            let kind = device.attribute("type").unwrap_or_default();
+            matches!(device.name(), "channel" | "redirdev" | "smartcard")
+                && matches!(kind, "spicevmc" | "spiceport")
+        });
+        for device in devices.elements_mut() {
+            if device.name() == "audio" && device.attribute("type") == Some("spice") {
+                // Sound cards may point at it.
+                device.set("@type", Some("none"));
+            }
+        }
     }
 
     pub fn set_usb_ports(&mut self, controller: &DeviceRef, ports: u32) {
@@ -1348,6 +1416,51 @@ mod tests {
         );
         domain.remove_usb_controller(&place);
         assert_eq!(models(&domain), ["ich9-uhci1"]);
+    }
+
+    #[test]
+    fn another_kind_of_display_keeps_who_can_connect() {
+        let mut domain = domain(
+            "<devices><graphics type='spice' port='5905' autoport='no' listen='0.0.0.0' passwd='secret'>\
+             <listen type='address' address='0.0.0.0'/><image compression='off'/></graphics>\
+             <channel type='spicevmc'><target type='virtio' name='com.redhat.spice.0'/></channel>\
+             <channel type='unix'><target type='virtio' name='org.qemu.guest_agent.0'/></channel>\
+             <redirdev bus='usb' type='spicevmc'/><audio id='1' type='spice'/></devices>",
+        );
+        let place = DeviceRef::new("graphics", 0);
+        domain.set_graphics_kind(&place, &GraphicsType::Vnc);
+        let get = |domain: &DomainDef| Graphics(domain.device(&place).unwrap().clone());
+        let vnc = get(&domain);
+        assert_eq!(vnc.kind(), Some(GraphicsType::Vnc));
+        assert_eq!(vnc.address(), Some("0.0.0.0"));
+        assert_eq!(vnc.fixed_port(), Some(5905));
+        assert_eq!(vnc.password(), Some("secret"));
+        assert!(vnc.element().find("image").is_none());
+        assert_eq!(domain.channels().count(), 1);
+        assert!(domain.devices().all(|device| device.name() != "redirdev"));
+        let audio = domain.device(&DeviceRef::new("audio", 0)).unwrap();
+        assert_eq!(audio.attribute("type"), Some("none"));
+
+        domain.set_graphics_kind(&place, &GraphicsType::Spice);
+        assert_eq!(domain.channels().count(), 2);
+        let audio = domain.device(&DeviceRef::new("audio", 0)).unwrap();
+        assert_eq!(audio.attribute("type"), Some("spice"));
+        let change = |domain: &mut DomainDef, change: fn(&mut Graphics<&mut Element>)| {
+            change(&mut Graphics(domain.device_mut(&place).unwrap()));
+        };
+        change(&mut domain, |spice| {
+            spice.set_password(Some("longer than eight"));
+            spice.set_listen_kind("none");
+            spice.set_gl(Some(true));
+        });
+        let spice = get(&domain);
+        assert_eq!((spice.address(), spice.fixed_port()), (None, None));
+        assert_eq!(spice.auto_port(), None);
+        change(&mut domain, |spice| spice.set_listen_kind("address"));
+        let spice = get(&domain);
+        assert_eq!((spice.gl(), spice.auto_port()), (None, Some(true)));
+        domain.set_graphics_kind(&place, &GraphicsType::Vnc);
+        assert_eq!(get(&domain).password(), None);
     }
 
     #[test]

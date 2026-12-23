@@ -487,6 +487,30 @@ impl Form {
         set: impl Fn(&mut DomainEdit, &str) + 'static,
     ) -> adw::EntryRow {
         let row = adw::EntryRow::builder().title(title).build();
+        self.entry(row, key, check, get, set)
+    }
+
+    /// Like `text`, but hidden until the user wants to see it.
+    pub fn password(
+        self: &Rc<Self>,
+        title: &str,
+        key: Key,
+        check: impl Fn(&DomainEdit, &str) -> Option<String> + 'static,
+        get: impl Fn(&DomainEdit) -> String + 'static,
+        set: impl Fn(&mut DomainEdit, &str) + 'static,
+    ) -> adw::EntryRow {
+        let row = adw::PasswordEntryRow::builder().title(title).build();
+        self.entry(row.upcast(), key, check, get, set)
+    }
+
+    fn entry(
+        self: &Rc<Self>,
+        row: adw::EntryRow,
+        key: Key,
+        check: impl Fn(&DomainEdit, &str) -> Option<String> + 'static,
+        get: impl Fn(&DomainEdit) -> String + 'static,
+        set: impl Fn(&mut DomainEdit, &str) + 'static,
+    ) -> adw::EntryRow {
         let id = self.updates.borrow().len();
         let dot = dot();
         row.add_prefix(&dot);

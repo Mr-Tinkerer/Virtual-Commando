@@ -589,6 +589,65 @@ fn a_network_card_offers_every_connection() {
 }
 
 #[gtk::test]
+fn a_display_has_its_server_settings() {
+    let setup = Setup::new(Some("graphics 0"));
+    let choose = |title: &str, position: u32| {
+        setup.row::<adw::ComboRow>(title).set_selected(position);
+        settle();
+    };
+    let is_visible =
+        |title: &str| texts(&setup.editor.imp().form.child().unwrap()).contains(&title.to_owned());
+    assert_eq!(setup.row::<adw::ComboRow>("Address").selected(), 1);
+    assert!(!is_visible("OpenGL") && !is_visible("Port"));
+
+    let password = setup.row::<adw::EntryRow>("Password (empty for none)");
+    password.set_text("longer than eight");
+    assert!(password.has_css_class("error"));
+    password.set_text("secret");
+    choose("Address", 2);
+    setup
+        .row::<adw::SwitchRow>("Automatic port")
+        .set_active(false);
+    settle();
+    setup.row::<adw::SpinRow>("Port").set_value(5907.0);
+    choose("Console type", 0);
+    let graphics = setup.device("graphics");
+    assert_eq!(graphics.attribute("type"), Some("spice"));
+    assert_eq!(graphics.get("listen@address"), Some("0.0.0.0"));
+    assert_eq!(graphics.attribute("port"), Some("5907"));
+    assert_eq!(graphics.attribute("passwd"), Some("secret"));
+
+    // OpenGL does not work over a network.
+    assert!(is_visible("OpenGL"));
+    let gl = setup.row::<adw::SwitchRow>("OpenGL");
+    assert!(!gl.is_sensitive());
+    choose("Listen type", 1);
+    assert!(!is_visible("Address") && !is_visible("Automatic port") && !is_visible("Port"));
+    assert!(gl.is_sensitive());
+    gl.set_active(true);
+    settle();
+    let graphics = setup.device("graphics");
+    assert_eq!(graphics.get("gl@enable"), Some("yes"));
+    assert_eq!(graphics.attribute("port"), None);
+
+    // A password that VNC cannot have needs a yes.
+    let password = setup.row::<adw::EntryRow>("Password (empty for none)");
+    password.set_text("longer than eight");
+    choose("Console type", 1);
+    let kind = || {
+        setup
+            .device("graphics")
+            .attribute("type")
+            .map(str::to_owned)
+    };
+    assert_eq!(kind().as_deref(), Some("spice"));
+    answer(&open_dialog().unwrap(), "change");
+    settle();
+    assert_eq!(kind().as_deref(), Some("vnc"));
+    assert_eq!(setup.device("graphics").attribute("passwd"), None);
+}
+
+#[gtk::test]
 fn the_help_is_about_the_chosen_option() {
     let setup = Setup::new(None);
     setup.show(Page::Device(DeviceRef::new("disk", 0)));

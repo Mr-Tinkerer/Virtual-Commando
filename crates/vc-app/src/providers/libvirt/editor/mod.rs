@@ -895,6 +895,8 @@ impl VcHardwareEditor {
             let is_usb = |device| Controller(device).is_usb();
             if device.tag == "controller" && edit.definition.device(device).is_some_and(is_usb) {
                 edit.definition.remove_usb_controller(device);
+            } else if device.tag == "graphics" {
+                edit.definition.remove_graphics(device);
             } else {
                 edit.definition.remove_device(device);
             }

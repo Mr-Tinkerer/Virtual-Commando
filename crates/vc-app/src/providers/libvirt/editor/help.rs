@@ -194,9 +194,30 @@ pub fn usb_model(model: &Option<String>) -> String {
 pub fn graphics(kind: &Option<GraphicsType>) -> String {
     match kind {
         Some(GraphicsType::Spice) => gettext("Can also carry sound, the clipboard and USB devices"),
-        Some(GraphicsType::Vnc) => gettext("Works with many viewers, but only has the picture"),
+        Some(GraphicsType::Vnc) => {
+            gettext("Works with many viewers, but not in this app, and only has the picture")
+        }
         Some(GraphicsType::DBus) => gettext("The fastest, but only on this computer"),
         _ => String::new(),
+    }
+}
+
+pub fn listen(kind: &str) -> String {
+    match kind {
+        "address" => gettext("Other apps can connect to an address and a port of the host"),
+        "none" => gettext("Only apps that connect through libvirt, such as this one"),
+        _ => gettext("Set in the XML"),
+    }
+}
+
+pub fn listen_address(address: &Option<String>) -> String {
+    match address.as_deref() {
+        None => gettext("The host's configuration decides. That is usually only the host itself."),
+        Some("127.0.0.1") => gettext("Only apps on the host itself can connect"),
+        Some("0.0.0.0") => {
+            gettext("Every computer that reaches the host can connect. Set a password.")
+        }
+        Some(_) => String::new(),
     }
 }
 

@@ -503,6 +503,64 @@ element! {
     gl_device / set_gl_device: str "gl@rendernode";
 }
 
+/// The longest password that QEMU takes for VNC.
+pub const VNC_PASSWORD: usize = 8;
+
+impl<E: Borrow<Element>> Graphics<E> {
+    /// `address` when nothing else is set.
+    pub fn listen_kind(&self) -> &str {
+        self.listen_type().unwrap_or("address")
+    }
+
+    /// `None` when the host's configuration decides.
+    pub fn address(&self) -> Option<&str> {
+        self.listen_address()
+            .or_else(|| self.element().attribute("listen"))
+    }
+
+    /// `None` when libvirt picks one.
+    pub fn fixed_port(&self) -> Option<u16> {
+        let port = self.port().filter(|_| self.auto_port() != Some(true))?;
+        u16::try_from(port).ok().filter(|port| *port > 0)
+    }
+}
+
+impl<E: BorrowMut<Element>> Graphics<E> {
+    /// `address` or `none`, which has no port. Everything about the old one is
+    /// gone.
+    pub fn set_listen_kind(&mut self, kind: &str) {
+        if self.listen_kind() == kind {
+            return;
+        }
+        let element = self.element_mut();
+        element.remove_all(|child| child.name() == "listen");
+        for name in ["@listen", "@port", "@tlsPort", "@autoport", "@socket"] {
+            element.set(name, None);
+        }
+        self.set_listen_type(Some(kind));
+        if kind != "none" {
+            self.set_auto_port(Some(true));
+            // QEMU only has OpenGL without a network.
+            self.element_mut().remove("gl");
+        }
+    }
+
+    pub fn set_address(&mut self, address: Option<&str>) {
+        // libvirt wants both to be the same, and adds this one by itself.
+        self.element_mut().set("@listen", None);
+        self.set_listen_type(Some("address"));
+        self.set_listen_address(address);
+    }
+
+    pub fn set_fixed_port(&mut self, port: Option<u16>) {
+        self.set_auto_port(Some(port.is_none()));
+        self.set_port(port.map(Into::into));
+        if port.is_none() {
+            self.set_tls_port(None);
+        }
+    }
+}
+
 impl Graphics<Element> {
     /// A SPICE display that is not reachable from the network.
     pub fn spice() -> Self {

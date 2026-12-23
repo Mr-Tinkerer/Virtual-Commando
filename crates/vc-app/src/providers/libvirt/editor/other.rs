@@ -12,7 +12,7 @@ use virtual_commando_libvirt::DomainEdit;
 use virtual_commando_xml::{
     AccessMode, Channel, Controller, DeviceRef, Filesystem, FilesystemDriver, Graphics,
     GraphicsType, HostDevice, HostUsbDevice, Rng, RngBackend, Tpm, TpmBackend, TpmModel,
-    TpmVersion, USB3_PORTS, UsbDevice, Video, VideoModel,
+    TpmVersion, USB3_PORTS, UsbDevice, VNC_PASSWORD, Video, VideoModel,
 };
 
 use super::super::devices;
@@ -23,7 +23,7 @@ use super::{Page, VcHardwareEditor};
 pub fn device(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
     form.group("", "");
     match place.tag.as_str() {
-        "graphics" => graphics(form, place),
+        "graphics" => graphics(form, editor, place),
         "video" => video(form, editor, place),
         "tpm" => tpm(form, editor, place),
         "rng" => rng(form, editor, place),
@@ -108,47 +108,182 @@ fn is_usb(editor: &VcHardwareEditor, place: &DeviceRef) -> bool {
         .unwrap_or(false)
 }
 
-fn graphics(form: &Rc<Form>, place: &DeviceRef) {
+fn graphics(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
     let key = |paths| Key::Device(place.clone(), paths);
-    form.choice(
+    let options = editor.options();
+    let host = options.capabilities.as_ref();
+    let has = |kind: &GraphicsType| {
+        host.is_none_or(|host| {
+            let types = host.graphics_types();
+            types.is_empty() || types.contains(&kind.as_str())
+        })
+    };
+    let kind = || get(place, |graphics| Graphics(graphics).kind());
+    form.choice_with_warning(
         &gettext("Console type"),
         help::graphics,
         key(&["@type"]),
-        vec![Some(GraphicsType::Spice)],
+        [GraphicsType::Spice, GraphicsType::Vnc]
+            .into_iter()
+            .filter(has)
+            .map(Some)
+            .collect(),
         |kind| {
             kind.as_ref()
                 .map_or_else(|| gettext("Default"), devices::graphics_name)
         },
-        get(place, |graphics| Graphics(graphics).kind()),
+        kind(),
         {
             let place = place.clone();
             move |edit, kind| {
-                // The others have different options.
-                if *kind == Some(GraphicsType::Spice) {
-                    edit.definition.replace_device(&place, Graphics::spice().0);
+                if let Some(kind) = kind {
+                    edit.definition.set_graphics_kind(&place, kind);
                 }
             }
         },
-    );
-    let place = place.clone();
-    form.info(
-        &gettext("Reachable from"),
-        key(&["listen"]),
-        move |editor| {
-            let address = editor.read(|edit| {
+        {
+            let place = place.clone();
+            move |edit, kind| {
                 let graphics = Graphics(edit.definition.device(&place)?);
-                let is_private = graphics.listen_type() == Some("none")
-                    || graphics.kind() == Some(GraphicsType::DBus);
-                (!is_private).then(|| {
-                    let address = graphics.listen_address();
-                    address.unwrap_or("127.0.0.1").to_owned()
+                let is_too_long = *kind == Some(GraphicsType::Vnc)
+                    && graphics
+                        .password()
+                        .is_some_and(|password| password.len() > VNC_PASSWORD);
+                is_too_long.then(|| {
+                    form::warning(
+                        &gettext("Remove the Password?"),
+                        &gettext("A VNC password can only have 8 characters, and this one is longer. You can set a new one afterwards."),
+                        &gettext("_Remove and Change"),
+                    )
                 })
-            });
-            address
-                .flatten()
-                .unwrap_or_else(|| gettext("Only this app, through libvirt"))
+            }
         },
     );
+
+    let is_server =
+        |kind: &Option<GraphicsType>| matches!(kind, Some(GraphicsType::Spice | GraphicsType::Vnc));
+    let listen = || {
+        get(place, |graphics| {
+            Graphics(graphics).listen_kind().to_owned()
+        })
+    };
+    let listen_type = form.choice(
+        &gettext("Listen type"),
+        |kind: &String| help::listen(kind),
+        key(&["listen@type"]),
+        vec!["address".to_owned(), "none".to_owned()],
+        |kind| match kind.as_str() {
+            "address" => gettext("Address"),
+            "none" => gettext("None"),
+            other => other.to_owned(),
+        },
+        listen(),
+        set_to(place, |graphics, kind: &String| {
+            Graphics(graphics).set_listen_kind(kind);
+        }),
+    );
+    let current = kind();
+    form.show_if(&listen_type, move |edit| is_server(&current(edit)));
+
+    let has_address = || {
+        let (kind, listen) = (kind(), listen());
+        move |edit: &DomainEdit| is_server(&kind(edit)) && listen(edit) == "address"
+    };
+    let address = form.choice(
+        &gettext("Address"),
+        help::listen_address,
+        key(&["@listen", "listen@address"]),
+        vec![None, Some("127.0.0.1".to_owned()), Some("0.0.0.0".into())],
+        |address: &Option<String>| match address.as_deref() {
+            None => gettext("Hypervisor default"),
+            Some("127.0.0.1") => gettext("Localhost only"),
+            Some("0.0.0.0") => gettext("All interfaces"),
+            Some(other) => other.to_owned(),
+        },
+        get(place, |graphics| {
+            Graphics(graphics).address().map(str::to_owned)
+        }),
+        set_to(place, |graphics, address: &Option<String>| {
+            Graphics(graphics).set_address(address.as_deref());
+        }),
+    );
+    form.show_if(&address, has_address());
+    let auto = form.switch(
+        &gettext("Automatic port"),
+        &gettext("The first free one from 5900 on"),
+        key(&["@autoport"]),
+        get(place, |graphics| Graphics(graphics).fixed_port().is_none()),
+        set(place, |graphics, is_auto: bool| {
+            Graphics(graphics).set_fixed_port((!is_auto).then_some(5900));
+        }),
+    );
+    form.show_if(&auto, has_address());
+    let port = form.number(
+        &gettext("Port"),
+        &gettext("Every virtual machine needs its own"),
+        key(&["@port"]),
+        (5900, u16::MAX.into(), 1),
+        get(place, |graphics| {
+            Graphics(graphics).fixed_port().unwrap_or(5900).into()
+        }),
+        set(place, |graphics, port: u64| {
+            Graphics(graphics).set_fixed_port(Some(port as u16));
+        }),
+    );
+    let has_fixed = get(place, |graphics| Graphics(graphics).fixed_port().is_some());
+    let address = has_address();
+    form.show_if(&port, move |edit| address(edit) && has_fixed(edit));
+
+    let password = form.password(
+        &gettext("Password (empty for none)"),
+        key(&["@passwd"]),
+        {
+            let kind = kind();
+            move |edit, text| {
+                // SPICE has a limit too.
+                let max = match kind(edit) {
+                    Some(GraphicsType::Vnc) => VNC_PASSWORD,
+                    _ => 60,
+                };
+                (text.len() > max).then(|| {
+                    gettext("It can have at most {n} characters").replace("{n}", &max.to_string())
+                })
+            }
+        },
+        get(place, |graphics| {
+            Graphics(graphics).password().unwrap_or_default().to_owned()
+        }),
+        set_to(place, |graphics, password: &str| {
+            let password = (!password.is_empty()).then_some(password);
+            Graphics(graphics).set_password(password);
+        }),
+    );
+    let current = kind();
+    form.show_if(&password, move |edit| is_server(&current(edit)));
+
+    let gl = form.switch(
+        "OpenGL",
+        &gettext("Draws with the host's graphics card. Needs the listen type “None”."),
+        key(&["gl"]),
+        get(place, |graphics| Graphics(graphics).gl() == Some(true)),
+        set(place, |graphics, on| {
+            if on {
+                Graphics(graphics).set_gl(Some(true));
+            } else {
+                graphics.remove("gl");
+            }
+        }),
+    );
+    let current = kind();
+    form.show_if(&gl, move |edit| current(edit) == Some(GraphicsType::Spice));
+    let (weak, listen) = (gl.downgrade(), listen());
+    form.on_update(move |editor| {
+        if let Some(gl) = weak.upgrade() {
+            // Turning it off always works.
+            let is_local = editor.read(&listen).as_deref() == Some("none");
+            gl.set_sensitive(is_local || gl.is_active());
+        }
+    });
 }
 
 fn video(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {

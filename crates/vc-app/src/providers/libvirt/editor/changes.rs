@@ -7,8 +7,8 @@ use adw::prelude::*;
 use gettextrs::{gettext, ngettext};
 use gtk::glib;
 use virtual_commando_xml::{
-    Change, Controller, Disk, DomainDef, Element, Filesystem, HostDevice, Interface, Item, Rng,
-    Tpm, Video,
+    Change, Controller, Disk, DomainDef, Element, Filesystem, Graphics, HostDevice, Interface,
+    Item, Rng, Tpm, Video,
 };
 
 use super::super::devices;
@@ -581,6 +581,43 @@ fn device_rules(tag: &str) -> Vec<Rule> {
                 devices::join(vec![Some(model), ports])
             },
         )],
+        "graphics" => vec![
+            rule(gettext("Console type"), &["@type"], |graphics| {
+                let kind = Graphics(graphics).kind();
+                kind.map_or_else(String::new, |kind| devices::graphics_name(&kind))
+            }),
+            // Never the password itself.
+            rule(
+                gettext("Password"),
+                &["@passwd"],
+                |graphics| match Graphics(graphics).password() {
+                    Some(_) => gettext("Set"),
+                    None => gettext("None"),
+                },
+            ),
+            rule(
+                gettext("Address"),
+                &["@listen", "listen", "@port", "@tlsPort", "@autoport"],
+                |graphics| {
+                    let graphics = Graphics(graphics);
+                    match graphics.listen_kind() {
+                        "address" => {}
+                        "none" => return gettext("None"),
+                        other => return other.to_owned(),
+                    }
+                    let address = graphics
+                        .address()
+                        .map_or_else(|| gettext("Hypervisor default"), str::to_owned);
+                    let port = graphics.fixed_port();
+                    let port =
+                        port.map_or_else(|| gettext("automatic port"), |port| port.to_string());
+                    devices::join(vec![Some(address), Some(port)])
+                },
+            ),
+            rule("OpenGL".into(), &["gl"], |graphics| {
+                on_off(graphics.get("gl@enable"))
+            }),
+        ],
         "video" => vec![rule(gettext("Model"), &["model@type"], |video| {
             Video(video)
                 .model()
