@@ -60,6 +60,7 @@ custom_target(
 
 meson.add_devenv({'VIRTUAL_COMMANDO_RESOURCES': app_resources.full_path()})
 meson.add_dist_script('build-aux/dist-vendor.sh')
+meson.add_install_script('build-aux/reload-polkit.sh', skip_if_destdir: true)
 
 gnome.post_install(
   glib_compile_schemas: true,
