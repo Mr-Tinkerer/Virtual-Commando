@@ -345,7 +345,7 @@ Each part is useful alone and gets its own commits.
 
 ### Rules for later milestones
 
-They go into AGENTS.md with part 7:
+AGENTS.md already says that every new or changed feature is part of the logs. Part 7 adds the names of the helpers. The rules:
 
 - A new action of the user is a step. If one click performs several actions, they are side steps.
 - Work goes through `WorkerPool::run`, `job` or the subprocess helper, which log it. Give it a name.

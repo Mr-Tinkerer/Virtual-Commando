@@ -99,6 +99,7 @@ These are the rules that are easiest to break by accident. Doc 04 has the full r
 - **No Tokio.** Use threads and `async-channel`.
 - **Make every user-visible string translatable.**
 - **Error messages are in plain words.** A `VcError` summary says what is wrong, and a `FixIt` what to do about it, if possible with a button that leads there. Never put the text of libvirt, QEMU or another program into them. It belongs in the `ErrorDetail`, which the dialog shows in a closed Details section and copies with Copy Details. When you see an error whose summary does not explain it, add a better one (doc 03, section 5).
+- **Every new or changed feature is part of the logs,** in the same commit. Its actions are steps, what one click performs at once are side steps, and its errors, results and state changes are logged. When you change a feature, check that its log lines still say what it does. Never log passwords, whole XML definitions or what is typed into a VM. [Doc 07](planning/07-logging.md) has the details. Until M5.5 has built the steps, use plain `tracing`.
 - **UI works in light and dark**, and every icon-only button has a tooltip and an accessible label.
 - Always write "libmks (Beta)" in the UI, including the "(Beta)".
 - Every source file starts with `SPDX-License-Identifier: GPL-3.0-or-later` and the copyright line from [CONTRIBUTING.md](CONTRIBUTING.md#license). If you copy code from virt-manager, keep its copyright notices.

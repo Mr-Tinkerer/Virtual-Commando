@@ -53,6 +53,7 @@ Give each fix its own commit, with a test that fails without it where that's pra
 - There is no Tokio. Use threads and `async-channel`.
 - Text that users see is translatable.
 - Error messages are in plain words. The `VcError` summary says what is wrong, and a `FixIt` says what to do about it. Raw text from libvirt, QEMU or other programs goes in the `ErrorDetail`, which the dialog shows in a closed Details section.
+- New and changed features are part of the logs: what the user did, what came of it, and what went wrong. Passwords, whole XML definitions and what is typed into a VM are never logged. [Doc 07](planning/07-logging.md) has the details.
 
 ## Design
 
