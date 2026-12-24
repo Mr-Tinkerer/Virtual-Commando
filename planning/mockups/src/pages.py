@@ -875,6 +875,89 @@ def preferences(dark=False, page_="general"):
     dlg = f'{hdr}{body}'
     return with_dialog(dlg, 330, 50, 780, 800, dark)
 
+# ------------------------------------------------------------------ 14 logs
+def _log_step(time, n, icon, text, result="", kind="", kids=None, vm=None):
+    """One step of the user, or something that happened by itself (n is None)."""
+    colors = {"error": "var(--error-text)", "warn": "var(--warning-text)", "ok": "var(--success-text)"}
+    col = colors.get(kind, "inherit")
+    num = f'<span class="dim mono" style="width:30px;flex:none;text-align:right">{"#" + str(n) if n else ""}</span>'
+    arrow = ic("pan-down" if kids else "pan-end", 14, "dim") if n or kids else '<span style="width:14px;flex:none"></span>'
+    tag = f'<span class="pill">{vm}</span>' if vm else ""
+    bg = "background:rgba(224,27,36,.07);" if kind == "error" else ""
+    out = (f'<div style="display:flex;align-items:center;gap:12px;min-height:40px;padding:0 14px;{bg}box-shadow:inset 0 1px var(--border)">'
+           f'<span class="mono dim" style="flex:none">{time}</span>{num}{arrow}<span style="color:{col};display:flex">{ic(icon, 16)}</span>'
+           f'<span style="{"font-weight:600" if n else ""}">{text}</span>{tag}<span class="spacer"></span>'
+           f'<span class="caption" style="color:{col};{"" if kind else "opacity:.55"}">{result}</span></div>')
+    for t, level, line in kids or []:
+        c = "color:var(--error-text)" if level == "ERROR" else "opacity:.7"
+        out += (f'<div class="mono" style="display:flex;gap:12px;padding:3px 14px 3px 154px;font-size:12px;line-height:18px;{bg}{c}">'
+                f'<span style="flex:none">{t}</span><span style="flex:none;width:42px">{level}</span><span>{line}</span></div>')
+    if kids:
+        out += f'<div style="height:8px;{bg}"></div>'
+    return out
+
+def logs(dark=False):
+    hdr = f'''<div class="headerbar">{dropdown("This session · since 21:02")}<span class="htitle">Logs</span><span class="spacer"></span>{btn("Save Report…", "document-save")}{btn(icon="view-more", cls="flat")}{window_controls()}</div>'''
+    views = "".join(f'<span class="{"on" if v == "Steps" else ""}">{v}</span>' for v in ["Steps", "Problems", "Everything"])
+    bar = f'''<div style="display:flex;align-items:center;gap:10px;margin-bottom:14px"><span class="toggle-group">{views}</span>
+      {dropdown("All VMs")}<span class="spacer"></span>{entry(placeholder="Search the log", icon="system-search", style="width:260px")}</div>'''
+    lines = [
+        _log_step("21:02:11", None, "computer", "Virtual Commando 0.1.0 started", "Arch Linux · KDE · Wayland"),
+        _log_step("21:02:11", None, "network-transmit-receive", "Connected to This Computer", "libvirt 12.0.0 · 6 VMs · 0.1 s"),
+        _log_step("21:04:37", 1, "tab-new", "Opened the tab", "", vm="win11-dev"),
+        _log_step("21:04:52", 2, "preferences-system", "Opened the settings", "", vm="win11-dev"),
+        _log_step("21:05:30", 3, "object-select", "Applied 2 changes", "Done · 0.2 s", "ok", [
+            ("21:05:30.114", "INFO", "Network card 1: network lan-bridge → default"),
+            ("21:05:30.114", "INFO", "Memory: 8 GiB → 12 GiB"),
+            ("21:05:30.301", "DEBUG", "virDomainDefineXMLFlags took 187 ms"),
+        ], vm="win11-dev"),
+        _log_step("21:05:41", 4, "media-playback-start", "Start", "Failed · 0.4 s", "error", [
+            ("21:05:41.020", "DEBUG", "virDomainCreateWithFlags flags=0"),
+            ("21:05:41.433", "ERROR", "Failed: The virtual network “default” is turned off."),
+            ("21:05:41.433", "ERROR", "libvirt: Network Driver, 55 VIR_ERR_OPERATION_INVALID<br>Requested operation is not valid: network 'default' is not active"),
+        ], vm="win11-dev"),
+        _log_step("21:05:41", None, "dialog-error", "Showed the error “Could Not Start win11-dev”", "after step #4", "error"),
+        _log_step("21:06:20", 5, "media-playback-start", "Start", "Done · 1.1 s", "ok", vm="fedora-43-ws"),
+        _log_step("21:06:21", None, "media-playback-start", "Shut off → Running", "reported by libvirt", vm="fedora-43-ws"),
+    ]
+    lst = f'<div class="card" style="overflow:hidden">{"".join(lines)}</div>'
+    foot = f'''<div style="display:flex;align-items:center;gap:8px;margin-top:14px" class="caption"><span class="dim">Logs stay on this computer. Passwords and what you type into a VM are never logged.</span></div>'''
+    body = f'<div style="flex:1;overflow:hidden;padding:20px 32px;background:var(--window-bg)">{bar}{lst}{foot}</div>'
+    return shell(sidebar("logs"), hdr + net_tabs("Logs", "text-x-generic") + body, dark)
+
+def log_error(dark=False):
+    def st(n, t, text, bad=False):
+        return (f'<div style="display:flex;gap:10px;padding:5px 12px;font-size:13px;{"color:var(--error-text);font-weight:600" if bad else ""}">'
+                f'<span class="mono dim" style="width:24px">#{n}</span><span style="flex:1">{text}</span><span class="mono dim">{t}</span></div>')
+    d = f'''<div style="padding:28px 24px 20px;display:flex;flex-direction:column;gap:12px">
+      <div class="title-4" style="text-align:center">Could Not Start “win11-dev”</div>
+      <div style="text-align:center;line-height:1.45">The virtual network “default” is turned off.<br><br>Turn it on, or choose another network for this VM.</div>
+      <div style="display:flex;align-items:center;gap:6px;font-weight:600;margin-top:4px">{ic("pan-down",14)}Details</div>
+      <div class="card mono" style="padding:10px 12px;font-size:12px;line-height:18px">Requested operation is not valid: network 'default' is not active</div>
+      <div style="font-size:13px;font-weight:700;margin-top:2px">What happened before</div>
+      <div class="card" style="padding:5px 0">{st(2,"21:04:52","Opened the settings of win11-dev")}{st(3,"21:05:30","Applied 2 changes to win11-dev")}{st(4,"21:05:41","Start win11-dev", True)}</div>
+      <div style="display:flex;gap:10px">{btn("Copy Details", style="flex:1")}{btn("Show in Logs", style="flex:1")}</div>
+      <div style="height:1px;background:var(--border);margin:4px 0"></div>
+      <div style="display:flex;gap:10px">{btn("Close", style="flex:1;height:40px")}{btn("Open Settings", cls="suggested", style="flex:1;height:40px")}</div>
+    </div>'''
+    return with_dialog(d, 490, 165, 460, 510, dark)
+
+def log_report(dark=False):
+    lines = ["Virtual Commando report", "Version    0.1.0 (Arch package)", "System     Arch Linux, Linux 6.18, KDE Plasma, Wayland",
+             "Libraries  GTK 4.22, libadwaita 1.9, libvirt 12.0.0, QEMU 10.2", "", "Steps before the last problem",
+             "  #2  21:04:52  Opened the settings of vm-1", "  #3  21:05:30  Applied 2 changes to vm-1",
+             "        Network card 1: network net-2 → net-1", "        Memory: 8 GiB → 12 GiB",
+             "  #4  21:05:41  Start vm-1", "        FAILED  network 'net-1' is not active", "", "Full log", "  21:02:11.402  INFO   started pid=4121"]
+    prev = "<br>".join(l.replace(" ", "&nbsp;") for l in lines)
+    d = f'''<div class="headerbar" style="height:50px">{btn("Cancel")}<span class="htitle">Save Report</span><span class="spacer"></span>{btn("Copy")}{btn("Save…", cls="suggested")}</div>
+      <div style="padding:14px 24px;overflow:hidden">
+      {group("", [row("What to include", "The session and everything that led up to the problem", "", dropdown("This session")),
+                  row("Hide private details", "Replaces names of VMs, users, hosts and files, and IP and MAC addresses, with stand-ins such as vm-1", "", switch(True))], style="margin-bottom:16px")}
+      <div class="ghead"><div class="gtitle">Preview</div><div class="dim caption">report.txt · 38 KB</div></div>
+      <div class="card mono" style="padding:12px 14px;font-size:12px;line-height:19px;height:318px;overflow:hidden">{prev}</div>
+      <div class="dim caption" style="margin-top:12px">Read it before you share it. A name inside a message of another program can be missed.</div></div>'''
+    return with_dialog(d, 400, 120, 640, 620, dark, logs)
+
 PAGES = {
     "01-home": (home, False),
     "01-home-dark": (home, True),
@@ -910,4 +993,8 @@ PAGES = {
     "13c-preferences-new-vms": (lambda d: preferences(d, "newvm"), False),
     "13d-preferences-monitoring": (lambda d: preferences(d, "monitor"), False),
     "13e-preferences-console-dark": (lambda d: preferences(d, "console"), True),
+    "14-logs": (logs, False),
+    "14-logs-dark": (logs, True),
+    "14b-error-with-steps": (log_error, False),
+    "14c-save-report": (log_report, False),
 }

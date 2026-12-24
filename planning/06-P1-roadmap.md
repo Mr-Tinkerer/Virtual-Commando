@@ -6,7 +6,7 @@
 
 This document turns the **P1 (Phase 1)** rows of doc 02 into an ordered list of milestones. Each milestone says what it builds, which crates it touches, which mockups it implements, how it is tested, and when it counts as done. The last section maps every P1 row in doc 02 to its milestone, so nothing falls through.
 
-**M0, M1 and M2 (2026-12-21) and M3 (2026-12-22) are done.** M4 is next.
+**M0 to M5 and M7 are done (2026-12-22).** M5.5 is next, then M6.
 
 ---
 
@@ -20,6 +20,7 @@ This document turns the **P1 (Phase 1)** rows of doc 02 into an ordered list of 
 | **M3** ✓ | XML model and apply engine | `vc-xml`, `vc-libvirt` | L | Edits round-trip and apply as hot-plug or pending change, headless |
 | **M4** ✓ | App shell and library | `vc-app` | L | Sidebar, Home, tabs, Details (read-only), first-run checks |
 | **M5** ✓ | Lifecycle, power and jobs | `vc-core`, `vc-libvirt`, `vc-app` | M | Start/stop/suspend/delete/rename from the UI, Jobs card |
+| **M5.5** | Logging and reports | all | L | Every error shows the steps that led to it, and a report can be saved |
 | **M6** | SPICE console | `vc-console`, `vc-app` | XL | VMs run in a tab, fullscreen, input capture |
 | **M7** ✓ | Hardware editor and XML editor | `vc-xml`, `vc-libvirt`, `vc-app` | XL | Every P1 device editable, live vs. pending shown |
 | **M8** | Storage pools and virtual networks | `vc-xml`, `vc-libvirt`, `vc-app` | L | Networks and Storage tabs |
@@ -32,11 +33,11 @@ This document turns the **P1 (Phase 1)** rows of doc 02 into an ordered list of 
 Sizes are relative (S < M < L < XL), not calendar estimates. The order follows dependencies: headless layers first (testable on `test:///` in CI), then the UI that sits on them, then the features that need the most layers underneath.
 
 ```
-M0 ─► M1 ─► M2 ─┬─► M4 ─► M5 ─► M6 ─────────────────────► M12 ─► M13
+M0 ─► M1 ─► M2 ─┬─► M4 ─► M5 ─► M5.5 ─► M6 ─────────────► M12 ─► M13
                 └─► M3 ───────────► M7 ─► M8 ─► M9 ─► M10 ─► M11 ─┘
 ```
 
-M3 can run alongside M4 and M5. M6 (console) needs only M5. Everything from M7 on needs both branches.
+M3 can run alongside M4 and M5. M6 (console) needs only M5. M5.5 (logging) was added after M7 and comes before M6 and M8, so that everything from here on is built with it. Everything from M7 on needs both branches.
 
 ---
 
@@ -49,6 +50,7 @@ These come from docs 01, 04 and 05 and apply to all milestones, so they are not 
 - **Events drive state.** Actions never set view-model state, apart from `busy`. Only stats are polled (doc 04 §5.2).
 - **Capabilities, not provider checks.** Any feature the UI shows or hides is gated on `Capabilities` (doc 04 §3.4), even though libvirt is the only provider.
 - **Strings are translatable** from the first commit (`gettext-rs`), even though translations are P2.
+- **From M5.5 on, everything new is logged** by the rules in doc 07 §9.
 - **Every new P1 screen ships light and dark**, follows the doc 03 §7.1 any-desktop rules, and gets a tooltip and accessible label on every icon-only button. The full accessibility pass is P2.
 - **CI gates:** `cargo fmt --check`, `clippy -D warnings`, `cargo deny` (license allow-list from doc 05), `cargo audit`, `reuse lint`, unit tests, `test:///` integration tests, and the provider conformance suite once it exists.
 - **Manual KVM suite.** Things `test:///` can't do (consoles, hot-plug, real snapshots with memory, `qemu-img` jobs) get a scripted manual checklist on a KVM machine using a small Alpine guest on `qemu:///session` and `qemu:///system`. Each milestone adds its checks to that list (doc 04 §8).
@@ -213,6 +215,19 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 
 **Exit:** every P1 lifecycle row in doc 02 §3 works from the header, the menu, the context menu and the keyboard, and the sidebar state always comes from events.
 
+### M5.5 · Logging and reports
+
+**Builds:** what [07 · Logging](07-logging.md) describes. Mockups: 14, 14-dark, 14b, 14c.
+
+- A log file for each run in `$XDG_STATE_HOME/virtual-commando/logs/`, always on, with limits for size and number.
+- Numbered steps: each action of the user, and everything that follows from it through workers, jobs and libvirt calls. Messages of GTK, libvirt and other programs, panics, and runs that did not end properly.
+- The Logs page, the last steps in error dialogs, and Save Report with private details replaced.
+- Rules for logging in AGENTS.md, which every later milestone follows.
+
+**Tests:** doc 07 §10.
+
+**Exit:** doc 07 §11. In short: a failed start, a killed app and a saved report can each be explained without a terminal.
+
 ### M6 · SPICE console
 
 **Builds:** `vc-console` with `ConsoleView` and `SpiceConsole` (doc 04 §7), the default console for every VM. Mockups: 02, 10, 13b (Input and Display groups).
@@ -370,7 +385,7 @@ Places where docs 02 and 03 don't line up exactly for P1. The roadmap follows th
 1. **Home thumbnails.** Doc 03's Home mockups show live screenshots, but doc 02 §2 has them as P2. In P1, Home shows OS icons or letter tiles. `virDomainScreenshot` is already used for snapshot thumbnails in M10, so pulling Home thumbnails into P1 would be cheap.
 2. **Unattended install.** The Operating system page in mockups 04b/04d holds unattended-install fields, which are P3. In P1 that page only confirms the OS, and the section is hidden (not greyed out, to avoid promising it).
 3. **Jobs card and popover.** Doc 03 §9 lists the Jobs popover as P2, but P1 rename, Apply & Reboot, clone, import and export all run as jobs. The roadmap builds a minimal Jobs card and popover in M5.
-4. **Recent Activity and the Host card on Home.** The event log and Host tab are P2. P1 keeps an in-memory recent list and a display-only Host card.
+4. **Recent Activity and the Host card on Home.** The event log and Host tab are P2. P1 keeps an in-memory recent list and a display-only Host card. The Logs page (M5.5) is for finding out why something failed, and doesn't replace the event log.
 5. **Connect to a Host tile.** Remote SSH connections are P2, so the empty-state "Connect to a Host" tile and the Add Connection item are hidden in P1.
 6. **Serial console.** P2, so VTE isn't a dependency of P1. Headless VMs show a placeholder. This doesn't change the license decision in doc 05.
 7. **USB in the console header.** SPICE usbredir is P2; in P1 the USB menu does local `<hostdev>` hot-plug (P1 passthrough), as doc 01 describes for libmks.
@@ -463,6 +478,7 @@ Every P1 row in doc 02 and the milestone that delivers it.
 | §13 | Create, start, stop, refresh, delete, autostart pools | M8 |
 | §13 | Volumes: create, resize, delete, wipe, clone | M8 |
 | §15 | Per-VM live graphs | M12 |
+| §15 | Log file, Logs page and reports | M5.5 |
 | §16 | Agent connected indicator | M5 |
 | §17 | XML editor for every object | M7 (VM), M8 (network, pool, volume), M10 (snapshot). nwfilter and secret pages are P3, so their XML editors arrive with them. |
 | §17 | Syntax highlighting and schema validation | M7 |

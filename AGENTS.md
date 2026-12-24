@@ -17,6 +17,7 @@ The planning docs are the source of truth. Read the ones your task touches:
 | [03 · UX design](planning/03-ux-design.md) and [mockups](planning/mockups/) | building or changing any UI |
 | [04 · Architecture](planning/04-architecture.md) | writing any code |
 | [05 · License](planning/05-license.md) | adding a dependency, artwork or copied code |
+| [07 · Logging](planning/07-logging.md) | working on M5.5, or logging anything |
 
 If the code has to differ from a doc, update the doc in the same commit. If that would change a decision the doc marks as decided, ask the owner first.
 

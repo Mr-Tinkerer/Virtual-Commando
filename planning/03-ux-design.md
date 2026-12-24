@@ -304,6 +304,14 @@ Opened from the main menu or Ctrl+,. It's a dialog (`AdwPreferencesDialog`) with
 ![Preferences, New VMs](mockups/13c-preferences-new-vms.png)
 ![Preferences, Monitoring](mockups/13d-preferences-monitoring.png)
 
+### 3.13 Logs
+
+A tab with what the user did, what followed from it and what went wrong, opened from the main menu. Error dialogs show the steps before the error, and Save Report writes a file for a bug report. See [07 · Logging](07-logging.md), sections 5 and 6.
+
+![Logs](mockups/14-logs.png)
+
+---
+
 ## 4. Key flows
 
 ### 4.1 First VM in under a minute
@@ -334,7 +342,7 @@ Open in New Tab · Open in New Window (P2) · Start / Shut Down / … · Take Sn
 |---|---|
 | Action finished quickly (VM started, snapshot taken) | `AdwToast` with Undo where possible (for example "Snapshot deleted · Undo" within 5 s before it's really deleted). |
 | Long operation (clone, export, block copy, backup) | Job in the sidebar Jobs card, desktop notification when done if the window isn't focused. |
-| Any error | `AdwAlertDialog` that says in plain words what is wrong and what to do about it, with a button that leads there ("Fix…" or "Open Settings"). The text of libvirt or QEMU is in a "Details" section that is closed at first, and "Copy Details" copies it. For example: "The display listens on 192.0.2.77, but this computer no longer has that address. Choose the interface again, or another address." |
+| Any error | `AdwAlertDialog` that says in plain words what is wrong and what to do about it, with a button that leads there ("Fix…" or "Open Settings"). The text of libvirt or QEMU is in a "Details" section that is closed at first, and "Copy Details" copies it. From M5.5 on, that section also has the last steps before the error. For example: "The display listens on 192.0.2.77, but this computer no longer has that address. Choose the interface again, or another address." |
 | Change that needs a restart | Amber banner in the editor, "Pending changes" pill on the VM. |
 | Destructive action | `AdwAlertDialog` with a destructive button whose label names the action ("Delete VM and 2 Disks"), never just "OK". |
 | Connection lost | Connection row turns red; open tabs of that connection show a banner with "Reconnect". Consoles freeze on the last frame rather than going blank. |
@@ -363,6 +371,7 @@ Open in New Tab · Open in New Window (P2) · Start / Shut Down / … · Take Sn
 | Ctrl+PgUp / PgDn | Previous / next tab |
 | Alt+Home | Go to Home |
 | F9 | Show or hide the sidebar |
+| Ctrl+Shift+L | Logs |
 | Ctrl+? | Keyboard shortcuts window |
 | Ctrl+, | Preferences |
 

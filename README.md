@@ -19,7 +19,7 @@ A Linux desktop app for managing QEMU/KVM virtual machines through libvirt. It a
 
 - **Works now:** a sidebar with your system and user VMs in folders, search, tabs, a Home page with the state of every VM and how busy the host is, a Details page for each VM, starting, pausing, shutting down, suspending and forcing off VMs, renaming them together with their disks and snapshot files, even while they run, starting them with the host, deleting them together with their disks, sorting them into folders, giving them notes and icons, changing their hardware with forms or as XML while they run or are off (what has to wait for a shutdown is listed and can be undone, and Apply & Reboot restarts the VM for it), reconnecting when libvirt restarts, and a first-run check that can fix common setup problems. Changes made with other tools, such as `virsh` or virt-manager, show up within a second.
 - **Not tested yet:** adding and removing devices on real KVM while a guest runs, passing a real USB device to a VM, and asking for the administrator's password to fix a setup problem.
-- **Next:** the console ([M6](planning/06-P1-roadmap.md#m6--spice-console)), then storage pools and virtual networks ([M8](planning/06-P1-roadmap.md#m8--storage-pools-and-virtual-networks)).
+- **Next:** logging, so that errors show the steps that led to them ([M5.5](planning/06-P1-roadmap.md#m55--logging-and-reports)), then the console ([M6](planning/06-P1-roadmap.md#m6--spice-console)), and storage pools and virtual networks ([M8](planning/06-P1-roadmap.md#m8--storage-pools-and-virtual-networks)).
 
 ## Building
 
@@ -64,6 +64,7 @@ packaging/build.sh fedora build/meson-dist/virtual-commando-*.tar.xz packages
 | [04 · Architecture](planning/04-architecture.md) | Crates, libvirt threading, consoles and testing |
 | [05 · License](planning/05-license.md) | License choice and dependency compatibility |
 | [06 · Phase 1 roadmap](planning/06-P1-roadmap.md) | Milestones for the first usable version |
+| [07 · Logging](planning/07-logging.md) | The log file, numbered steps, the Logs page and reports |
 
 All the mockup images are in [`planning/mockups/`](planning/mockups/).
 

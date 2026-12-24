@@ -370,6 +370,7 @@ The goal is that moving a VM in or out of the app is as easy as in VMware Workst
 | perf events toggles (cache misses, etc.) | P3 | LV |
 | Dirty page rate measurement | P3 | LV |
 | Domain job info for running operations | P2 | LV |
+| Log file, Logs page with the steps before an error, and reports with private details replaced | P1 | — |
 | Event log panel (lifecycle events, errors, block jobs) | P2 | — |
 
 ## 16. Guest agent integration
