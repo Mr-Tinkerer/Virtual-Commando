@@ -961,13 +961,13 @@ def log_report(dark=False):
     prev = "<br>".join(l.replace(" ", "&nbsp;") for l in lines)
     d = f'''<div class="headerbar" style="height:50px">{btn("Cancel")}<span class="htitle">Save Report</span><span class="spacer"></span>{btn("Copy")}{btn("Save…", cls="suggested")}</div>
       <div style="padding:14px 24px;overflow:hidden">
-      {group("", [row("What to include", "The session and everything that led up to the problem", "", dropdown("This session")),
-                  row("QEMU logs", "1 unlocked. Locked ones stay as a note.", "", switch(True)),
+      {group("", [row("Session", "The report has everything that was logged in it", "", dropdown("This session · since 21:02")),
+                  row("1 QEMU log is still locked", "Unlock it to have it in the report", ic("changes-prevent"), btn("Unlock All…", cls="small")),
                   row("Hide private details", "Replaces names of VMs, users, hosts and files, and IP and MAC addresses, with stand-ins that keep the type, such as win11-1", "", switch(True))], style="margin-bottom:16px")}
       <div class="ghead"><div class="gtitle">Preview</div><div class="dim caption">report.txt · 38 KB</div></div>
       <div class="card mono" style="padding:12px 14px;font-size:12px;line-height:19px;height:262px;overflow:hidden">{prev}</div>
       <div class="dim caption" style="margin-top:12px">Read it before you share it. A name inside a message of another program can be missed.</div></div>'''
-    return with_dialog(d, 400, 120, 640, 620, dark, lambda d: logs(d, True))
+    return with_dialog(d, 400, 120, 640, 620, dark, logs)
 
 def logs_menu(dark=False):
     html = home(dark)

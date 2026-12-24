@@ -13,11 +13,11 @@ It is called **M5.5** because M0 to M13 are taken and other docs refer to them.
 ## 0. The short version
 
 - **Every step gets a number.** A step is something the user did, such as Start or Apply. Everything the app does because of it carries that number, down to the libvirt call and the error.
-- **The log is always on and kept on disk,** for the last 10 runs of the app. That is at most 50 MB, and 20 MB more for unlocked logs of QEMU.
+- **The log is always on and kept on disk,** for the last 10 runs of the app, up to about 100 MB in total. A run is kept whole.
 - **Side steps** (`#2.1`, `#2.2`) are the actions that one step performs at once, such as the changes of an Apply.
 - **A Logs page,** opened from the main menu, shows the steps as a list. Each opens to show its technical lines.
 - **Error dialogs show the steps before the error.**
-- **Save Report** writes one text file for a bug report, with private details replaced by stand-ins that keep the type.
+- **Save Report** writes everything of one session into one text file for a bug report, with private details replaced by stand-ins that keep the type.
 - **QEMU's own log** appears at the place where it belongs. For a system VM there is a placeholder, which the administrator's password replaces with the text.
 - **Crashes leave a trace.** The app says at the next start that it did not close properly, and leads to that log.
 
@@ -133,11 +133,13 @@ Spans don't cross threads and awaits by themselves. Three places take care of th
 
 - `$XDG_STATE_HOME/virtual-commando/logs/`, so usually `~/.local/state/…`. Folder `0700`, files `0600`.
 - One file per run, named after its start: `2026-12-24T21-02-11Z.log`.
-- **Limits:** 10 runs, 5 MB per run without unlocked logs of QEMU (7.3). A run that gets longer keeps its first 1 MB, because the start of the app is there, and its newest 4 MB. A line in between says how much is missing.
-- Old files are deleted at the start, on the log thread.
+- **A run is never cut,** so that a report of it is complete (the owner decided this, 2026-12-24).
+- **Limits:** 10 runs and 100 MB for all of them together, with the unlocked logs of QEMU (7.3). When there is more, the oldest runs are deleted whole, at the start and while the app runs. Polling only logs at `trace`, so a normal run stays far below that.
+- **If a single run reaches 100 MB,** which takes Detailed Logging for a long time or a bug, it stops writing `debug` and `trace`. Steps, changes and problems go on. A line says so, and the Logs page and the report repeat it.
+- Files are deleted on the log thread.
 - If the folder can't be written, or the disk is full, the app goes on without the file. The Logs page says so.
 
-`tracing-appender` was considered. It rotates by time only, has no size limit, and can't keep the start of a run. The writer is small enough to have our own, and adds no dependency.
+`tracing-appender` was considered. It rotates by time only, and has no size limit. The writer is small enough to have our own, and adds no dependency.
 
 ### 4.2 Format
 
@@ -222,7 +224,11 @@ Recent Activity on Home stays as it is. The event log panel of P2 is a history o
 
 Writes one `.txt` file, because it can be attached to a GitHub issue and read without tools. Nothing is ever sent by the app itself.
 
-**Contents:** versions and system, the last problem with the 20 steps before it, the state and hardware summary of the VM concerned, the first-run checks, then the whole log. The user picks this run, an earlier one, or the last 10 minutes.
+**Contents:** versions and system, the last problem with the 20 steps before it, the state and hardware summary of the VM concerned, the first-run checks, then the whole log of the session.
+
+**A report always has everything of that session,** from its start to the moment of saving: every level that was logged, every step, and all unlocked logs of QEMU. The filters and the search of the Logs page don't change it. The only choice is which session, this one or an earlier one. It is read from the file and not from the records in memory, which are only the newest. The log thread writes what is waiting first.
+
+If logs of QEMU are still locked, the dialog says how many and offers **Unlock All…**. Without it, their placeholders stay in the report.
 
 **Hide private details** is on by default. The same thing always gets the same stand-in, so the report still makes sense. **A stand-in keeps the type of the thing,** because that often explains the problem:
 
@@ -306,8 +312,8 @@ The text is inserted into the log files themselves, where the placeholder was. I
 - **Only the log thread changes files.** It writes the new version next to the old one, syncs it and renames it over the old one. A crash in between leaves the old file whole. For the file of this run, it does so between two records and goes on writing in the new one, so no record is lost.
 - **A failure keeps the placeholder,** so that unlocking can be tried again. That covers a full disk and a part that can't be read.
 - **If libvirt no longer has the part,** the placeholder becomes `qemu: log gone`, because trying again can't help.
-- **Limits:** the last 200 KB for each placeholder and 2 MB for each run, on top of the 5 MB of the run. A line says how much was left out.
-- **Save Report** takes the text from the file, with the same stand-ins as the rest, and has a switch to leave it out. Placeholders that are still locked stay as a line, so that whoever reads the report knows that there is more.
+- **Size:** the whole part is inserted, up to the 8 MB that the script prints for each VM. It counts towards the 100 MB of 4.1.
+- **Save Report** takes the text from the file, with the same stand-ins as the rest.
 
 Both paths are the first thing to check on the supported distros, because they come from libvirt's defaults and were not tried yet.
 
@@ -350,7 +356,8 @@ They go into AGENTS.md with part 7:
 ## 10. Tests
 
 - **Format:** writing and reading back gives the same record, with `proptest` for line breaks, quotes and odd characters.
-- **Limits:** a run over 5 MB keeps its start and its end. The 11th run removes the oldest file. A folder that can't be written doesn't stop the app.
+- **Limits:** the 11th run removes the oldest file, and so does passing 100 MB. A long run stays whole. A run that reaches the limit alone still logs steps and problems. A folder that can't be written doesn't stop the app.
+- **Report:** it has every record of the session's file, also when that has more than the 5,000 records in memory and while filters are set on the page.
 - **Steps:** on `test:///`, starting a VM that already runs gives an error whose lines all have the step's number, also with two steps at the same time.
 - **Panics** on the main, worker and job threads are in the file.
 - **Secrets:** a display password that is set, changed and applied appears nowhere in the log at `trace`.
