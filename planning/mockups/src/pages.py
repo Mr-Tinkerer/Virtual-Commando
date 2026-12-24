@@ -896,11 +896,21 @@ def _log_step(time, n, icon, text, result="", kind="", kids=None, vm=None):
         out += f'<div style="height:8px;{bg}"></div>'
     return out
 
-def logs(dark=False):
+def logs(dark=False, unlocked=False):
     hdr = f'''<div class="headerbar">{dropdown("This session · since 21:02")}<span class="htitle">Logs</span><span class="spacer"></span>{btn("Save Report…", "document-save")}{btn(icon="view-more", cls="flat")}{window_controls()}</div>'''
     views = "".join(f'<span class="{"on" if v == "Steps" else ""}">{v}</span>' for v in ["Steps", "Problems", "Everything"])
     bar = f'''<div style="display:flex;align-items:center;gap:10px;margin-bottom:14px"><span class="toggle-group">{views}</span>
       {dropdown("All VMs")}<span class="spacer"></span>{entry(placeholder="Search the log", icon="system-search", style="width:260px")}</div>'''
+    red = "background:rgba(224,27,36,.07);"
+    crash = _log_step("21:05:58", None, "dialog-warning", "Running → Crashed", "reported by libvirt", "error", vm="debian-13")
+    if unlocked:
+        ql = [("starting up libvirt version: 12.0.0, qemu version: 10.2.0", 0), ("char device redirected to /dev/pts/3 (label charserial0)", 0),
+              ("qemu-system-x86_64: virtio: zero sized buffers are not allowed", 1), ("shutting down, reason=crashed", 1)]
+        inner = "".join(f'<div class="mono" style="font-size:12px;line-height:20px;{"color:var(--error-text)" if b else "opacity:.7"}">{t}</div>' for t, b in ql)
+        box = f'''<div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">{ic("changes-allow", 14)}<b style="font-size:13px">QEMU log</b><span class="dim caption">4 of 61 lines</span><span class="spacer"></span>{btn("Show All", cls="small")}{btn(icon="edit-copy", cls="flat small")}</div>{inner}'''
+    else:
+        box = f'''<div style="display:flex;align-items:center;gap:10px">{ic("changes-prevent", 16)}<div style="flex:1"><b style="font-size:13px">QEMU log is locked</b><div class="dim caption">Only the administrator can read what QEMU wrote about this crash.</div></div>{btn("Unlock…", cls="small")}</div>'''
+    qemu = crash + f'<div style="{red}padding:4px 14px 12px 154px"><div class="card" style="padding:10px 12px">{box}</div></div>'
     lines = [
         _log_step("21:02:11", None, "computer", "Virtual Commando 0.1.0 started", "Arch Linux · KDE · Wayland"),
         _log_step("21:02:11", None, "network-transmit-receive", "Connected to This Computer", "libvirt 12.0.0 · 6 VMs · 0.1 s"),
@@ -917,10 +927,9 @@ def logs(dark=False):
             ("21:05:41.433", "ERROR", "libvirt: Network Driver, 55 VIR_ERR_OPERATION_INVALID<br>Requested operation is not valid: network 'default' is not active"),
         ], vm="win11-dev"),
         _log_step("21:05:41", None, "dialog-error", "Showed the error “Could Not Start win11-dev”", "after step #4", "error"),
+        qemu,
         _log_step("21:06:20", 5, "media-playback-start", "Start", "Done · 1.1 s", "ok", vm="fedora-43-ws"),
-        _log_step("21:06:21", None, "media-playback-start", "Shut off → Running", "reported by libvirt", vm="fedora-43-ws"),
     ]
-    lines[5] = lines[5].replace('<div style="height:8px;', f'<div style="padding:4px 14px 6px 154px;background:rgba(224,27,36,.07)">{btn("Show QEMU Log…", cls="small")}</div><div style="height:8px;')
     lst = f'<div class="card" style="overflow:hidden">{"".join(lines)}</div>'
     foot = f'''<div style="display:flex;align-items:center;gap:8px;margin-top:14px" class="caption"><span class="dim">Logs stay on this computer. Passwords and what you type into a VM are never logged.</span></div>'''
     body = f'<div style="flex:1;overflow:hidden;padding:20px 32px;background:var(--window-bg)">{bar}{lst}{foot}</div>'
@@ -953,11 +962,12 @@ def log_report(dark=False):
     d = f'''<div class="headerbar" style="height:50px">{btn("Cancel")}<span class="htitle">Save Report</span><span class="spacer"></span>{btn("Copy")}{btn("Save…", cls="suggested")}</div>
       <div style="padding:14px 24px;overflow:hidden">
       {group("", [row("What to include", "The session and everything that led up to the problem", "", dropdown("This session")),
+                  row("QEMU logs", "1 unlocked. Locked ones stay as a note.", "", switch(True)),
                   row("Hide private details", "Replaces names of VMs, users, hosts and files, and IP and MAC addresses, with stand-ins that keep the type, such as win11-1", "", switch(True))], style="margin-bottom:16px")}
       <div class="ghead"><div class="gtitle">Preview</div><div class="dim caption">report.txt · 38 KB</div></div>
-      <div class="card mono" style="padding:12px 14px;font-size:12px;line-height:19px;height:318px;overflow:hidden">{prev}</div>
+      <div class="card mono" style="padding:12px 14px;font-size:12px;line-height:19px;height:262px;overflow:hidden">{prev}</div>
       <div class="dim caption" style="margin-top:12px">Read it before you share it. A name inside a message of another program can be missed.</div></div>'''
-    return with_dialog(d, 400, 120, 640, 620, dark, logs)
+    return with_dialog(d, 400, 120, 640, 620, dark, lambda d: logs(d, True))
 
 def logs_menu(dark=False):
     html = home(dark)
@@ -970,23 +980,6 @@ def logs_menu(dark=False):
       <div class="mi">About Virtual Commando</div>
     </div>'''
     return html.replace("</body>", pop + "</body>")
-
-def qemu_log(dark=False):
-    lines = ["2026-12-24 20:12:03.511+0000: starting up libvirt version: 12.0.0, qemu version: 10.2.0",
-             "LC_ALL=C PATH=/usr/bin HOME=/var/lib/libvirt/qemu/domain-7-win11-dev \\",
-             "/usr/bin/qemu-system-x86_64 \\", "-name guest=win11-dev,debug-threads=on \\",
-             "-machine pc-q35-10.2,usb=off,smm=on,dump-guest-core=off \\", "-accel kvm \\", "-m size=12582912k \\",
-             "-smp 8,sockets=1,cores=4,threads=2 \\", "…", "char device redirected to /dev/pts/3 (label charserial0)",
-             "2026-12-24T20:14:48.902611Z qemu-system-x86_64: warning: guest updated active QH",
-             "2026-12-24 20:15:02.118+0000: shutting down, reason=crashed"]
-    txt = "<br>".join(f'<span style="{"color:var(--error-text);font-weight:600" if "crashed" in l else ""}">{l}</span>' for l in lines)
-    d = f'''<div class="headerbar" style="height:50px">{btn(icon="edit-copy", cls="flat")}<span class="htitle">QEMU Log<span class="sub">win11-dev</span></span><span class="spacer"></span>{window_controls()}</div>
-      <div style="padding:10px 24px;overflow:hidden">
-      <div style="display:flex;align-items:center;margin-bottom:12px">{dropdown("Last start · 21:12")}<span class="spacer"></span>{entry(placeholder="Search", icon="system-search", style="width:220px")}</div>
-      <div class="card mono" style="padding:14px 16px;font-size:12px;line-height:21px;height:330px;overflow:hidden;white-space:pre">{txt}</div>
-      <div style="display:flex;align-items:center;gap:12px;margin-top:14px"><span style="flex:1">Include in the next report</span>{switch(True)}</div>
-      <div class="dim caption" style="margin-top:8px">/var/log/libvirt/qemu/win11-dev.log · read with the administrator's password, not saved</div></div>'''
-    return with_dialog(d, 340, 150, 760, 545, dark, logs)
 
 PAGES = {
     "01-home": (home, False),
@@ -1028,5 +1021,5 @@ PAGES = {
     "14b-error-with-steps": (log_error, False),
     "14c-save-report": (log_report, False),
     "14d-open-logs": (logs_menu, False),
-    "14e-qemu-log": (qemu_log, False),
+    "14e-qemu-log-unlocked": (lambda d: logs(d, True), False),
 }

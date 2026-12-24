@@ -18,7 +18,7 @@ It is called **M5.5** because M0 to M13 are taken and other docs refer to them.
 - **A Logs page,** opened from the main menu, shows the steps as a list. Each opens to show its technical lines.
 - **Error dialogs show the steps before the error.**
 - **Save Report** writes one text file for a bug report, with private details replaced by stand-ins that keep the type.
-- **QEMU's own log** can be read in the app, also for system VMs, after entering the administrator's password.
+- **QEMU's own log** appears at the place where it belongs. For a system VM there is a placeholder, which the administrator's password replaces with the text.
 - **Crashes leave a trace.** The app says at the next start that it did not close properly, and leads to that log.
 
 ## 1. What there is today
@@ -253,26 +253,45 @@ QEMU's messages have the area `qemu` in our log, so that they can be told apart 
 | A start failed because of QEMU | QEMU's message, which libvirt puts into its error. Session and system VMs. |
 | A disk error or a hardware memory error while the VM runs | The event that libvirt sends, at `error`, with the device and the reason |
 | A crash | `state changed … reason=crashed`, `virDomainGetMessages`, and for a session VM the end of QEMU's log |
-| Warnings that QEMU only writes to its own log | Session VMs: with the next failed start or crash. System VMs: only through Show QEMU Log…. |
+| Warnings that QEMU only writes to its own log | Session VMs: with the next failed start or crash. System VMs: only after unlocking. |
 
-After the crash of a system VM, its line on the Logs page has **Show QEMU Log…**, because the reason is often only there.
-
-- **`qemu:///session`:** `$XDG_CACHE_HOME/libvirt/qemu/log/<name>.log` belongs to the user. When a VM fails to start or crashes, its last 50 lines since that start are added to the step.
-- **`qemu:///system`:** `/var/log/libvirt/qemu/<name>.log` normally belongs to root. **Show QEMU Log…** asks for the administrator's password and then shows it.
-- **Remote connections** (P2) have the file on the other computer, so the button is hidden there.
+- **`qemu:///session`:** `$XDG_CACHE_HOME/libvirt/qemu/log/<name>.log` belongs to the user. When a VM fails to start or crashes, the last 50 lines of that start are copied into our log.
+- **`qemu:///system`:** `/var/log/libvirt/qemu/<name>.log` normally belongs to root. Our log gets a placeholder (7.1).
+- **Remote connections** (P2) have the file on the other computer. There is no placeholder, only what libvirt reports.
 - **`virDomainGetMessages`** returns what libvirt noticed about a VM, such as deprecated settings and I/O errors. It works without root, is older than our minimum libvirt, and is read after a crash or a pause that the user didn't ask for.
 
-![QEMU's log](mockups/14e-qemu-log.png)
+### 7.1 The placeholder
 
-**Show QEMU Log…** is on every failed step and every crash of a VM, and in the menu of the Logs page when it is filtered to one VM. For session VMs it opens without a password.
+When a system VM fails to start or crashes, a record says that QEMU's log has more, and how to find the right part of it:
 
-- **The password goes to polkit's own dialog,** never to the app. `pkexec` runs a small installed script, `read-qemu-log`, with its own polkit action, so that the dialog says what it is for. This is how renaming files works already.
+```
+2026-12-24T20:05:58.733Z INFO  -  qemu: log locked vm=debian-13 file=debian-13.log from=2026-12-24T18:40:12.090Z to=2026-12-24T20:05:58.730Z
+```
+
+On the Logs page it is a box with a lock and **Unlock…**. After the password, the text takes its place.
+
+![Locked: the placeholder at the bottom](mockups/14-logs.png)
+![Unlocked: QEMU's lines in the same place](mockups/14e-qemu-log-unlocked.png)
+
+- **One password opens every placeholder on the page,** also those of other VMs. The script takes several names. Placeholders that are added later are locked until the next click, which needs no password for a few minutes (`auth_admin_keep`).
+- **Finding the part:** libvirt writes a line with the time when it starts QEMU ("starting up") and when QEMU ends ("shutting down"). The part between them that fits `from` and `to` is shown, with 2 s of tolerance. `from` is unknown if the VM was running before the app was. Then it is the last "starting up" before `to`.
+- **It is one block and not mixed with our lines,** because many of QEMU's lines have no time. The box shows the last lines, without the long command line at the start. **Show All** has everything.
+- **`file` is the name the VM had then.** A rename changes which file libvirt uses, and a deleted VM can still have one.
+- **The part may be gone.** libvirt starts a new file when one gets too large and keeps a few old ones (`.log.0`, `.log.1`, …). The script reads those too. If the part isn't there, the box says "QEMU's log no longer has this".
+
+### 7.2 The password
+
+- **It goes to polkit's own dialog,** never to the app. `pkexec` runs a small installed script, `read-qemu-log`, with its own polkit action, so that the dialog says what it is for. This is how renaming files works already.
 - **The app never asks by itself.** The dialog only appears after a click.
-- **Wrong password:** polkit asks again. **Cancelled or not allowed:** the page says that the log needs the administrator's password. **No file yet:** it says that the VM has not been started.
-- **The action uses `auth_admin_keep`,** so reading it again within a few minutes needs no password.
-- **The script runs as root, so it does one thing.** It takes the name of a VM and not a path, refuses names with `/` or that start with `.`, doesn't follow links, reads only a normal file directly in `/var/log/libvirt/qemu/`, and prints at most the last 1 MB. It never writes.
-- **What was read stays in memory** until the app quits. It isn't copied into our log file, which has no such protection. "Include in the next report" adds it there, with the stand-ins.
-- Run from the source folder without installing, the script is missing. The page then says that this needs the installed app, instead of running a shell as root.
+- **Wrong password:** polkit asks again. **Cancelled or not allowed:** the placeholder stays and says that it needs the administrator's password.
+- **The script runs as root, so it does one thing.** It takes names of VMs and not paths, refuses names with `/` or that start with `.`, doesn't follow links, reads only normal files directly in `/var/log/libvirt/qemu/`, and prints at most the last 8 MB for each VM. It never writes.
+- Run from the source folder without installing, the script is missing. The box then says that this needs the installed app, instead of running a shell as root.
+
+### 7.3 Our file keeps the placeholder
+
+**The unlocked text stays in memory** until the app quits. The file on disk keeps the placeholder, because any program of the user can read our file, and only root could read the original. An earlier run can be unlocked again in the same way, as long as libvirt still has the log.
+
+**Save Report** has a switch for what was unlocked. The text goes through the same stand-ins as the rest. Placeholders that are still locked stay in the report as a line, so that whoever reads it knows that there is more.
 
 Both paths are the first thing to check on the supported distros, because they come from libvirt's defaults and were not tried yet.
 
@@ -299,7 +318,7 @@ Each part is useful alone and gets its own commits.
 | 3 | **Everything else:** calls, subprocesses, GLib, libvirt | Nothing of ours goes to stderr outside `tracing` |
 | 4 | **Logs page** with earlier runs | The views, filters and search work with 50,000 lines without stutter |
 | 5 | **Error dialog and Save Report** with stand-ins | A report of a VM with known names has none of them |
-| 6 | **QEMU's log** with the password | It opens for a user and a system VM, and cancelling is explained |
+| 6 | **QEMU's log** with placeholders | The text replaces every placeholder after one password, and cancelling is explained |
 | 7 | **Rules:** AGENTS.md and CONTRIBUTING.md on what to log, and the bug template asks for a report | Later milestones follow them |
 
 ### Rules for later milestones
@@ -324,6 +343,8 @@ They go into AGENTS.md with part 7:
 - **Private details:** a fixture with names, paths, addresses and messages of libvirt that contain them.
 - **UI:** the Logs page and the error dialog with `FakeProvider`, light and dark.
 - **Smoke test of the packages:** the log file exists and ends with `session ended`.
+- **Finding the part of QEMU's log:** fixtures with several starts, a VM that was running before the app, a part that is split over two files, and one that is gone.
+- **Unlocked text** is not in our file.
 - **By hand, on KVM:** a start that fails, a VM that crashes, a logout, `kill -9`, and QEMU's log for a user and a system VM.
 
 ## 11. Exit
@@ -331,7 +352,7 @@ They go into AGENTS.md with part 7:
 1. Make a VM fail to start. The error dialog shows the steps before it, and Show in Logs opens at the failed one with libvirt's message.
 2. Kill the app. The next start says so and opens that run.
 3. Save a report. Someone who wasn't there can say from the file alone what was done, what failed and why, and it holds no real names or addresses.
-4. QEMU's log of a system VM opens after entering the administrator's password.
+4. After a system VM crashes, the administrator's password replaces the placeholder on the Logs page with QEMU's lines for that run of the VM.
 5. All of it works without a terminal.
 
 ## 12. Not in this milestone
