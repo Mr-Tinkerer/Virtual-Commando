@@ -290,6 +290,8 @@ fn check_missing_vm(connection: &Arc<dyn Connection>) {
         let error = block_on(connection.power(&missing, action)).expect_err("no such VM");
         assert_eq!(error.kind(), ErrorKind::NotFound, "{error:?}");
     }
+    let error = block_on(connection.device_activity(&missing)).expect_err("no such VM");
+    assert_eq!(error.kind(), ErrorKind::NotFound, "{error:?}");
     if let Some(&kind) = capabilities.consoles.first() {
         let error = block_on(connection.console_source(&missing, kind)).expect_err("no such VM");
         assert_eq!(error.kind(), ErrorKind::NotFound, "{error:?}");

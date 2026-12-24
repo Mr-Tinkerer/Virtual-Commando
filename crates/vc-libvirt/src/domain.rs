@@ -8,11 +8,12 @@ use virt::domain::{Domain, DomainState as State};
 use virt::error::{Error, ErrorNumber};
 use virt::sys;
 use virtual_commando_core::{
-    Autostart, PowerAction, ProviderData, VcError, VmId, VmState, VmSummary,
+    Autostart, ConsoleKind, PowerAction, ProviderData, VcError, VmId, VmState, VmSummary,
 };
-use virtual_commando_xml::{Change, DomainDef, Item, pending_changes, undo};
+use virtual_commando_xml::{Change, DomainDef, Firmware, Item, pending_changes, undo};
 
 use crate::error::{detail, from_virt, invalid_state};
+use crate::host::console_kind;
 use crate::{raw, start_error};
 
 /// Everything read from libvirt about a VM. The libvirt UI finds it in the
@@ -105,11 +106,19 @@ impl DomainState {
             name: self.name.clone(),
             title: text(definition.and_then(DomainDef::title)),
             state: self.state,
+            run: self
+                .running
+                .as_ref()
+                .and_then(|running| text(running.element().get("@id"))),
             os: text(definition.and_then(DomainDef::os_id)),
             persistent: self.persistent,
             autostart: self.autostart,
             has_saved_state: self.has_managed_save,
             agent_connected: definition.is_some_and(DomainDef::agent_connected),
+            displays: definition.map(displays).unwrap_or_default(),
+            has_nvram: definition
+                .and_then(DomainDef::firmware)
+                .is_some_and(|firmware| firmware != Firmware::Bios),
             // Without a stored definition, nothing is left to rename.
             pending_rename: app_data.pending_rename.filter(|_| self.persistent),
             pending_changes: !self.pending.is_empty(),
@@ -121,6 +130,11 @@ impl DomainState {
             data: ProviderData::new(Arc::clone(self)),
         }
     }
+}
+
+fn displays(definition: &DomainDef) -> Vec<ConsoleKind> {
+    let kinds = definition.graphics_types().into_iter();
+    kinds.filter_map(console_kind).collect()
 }
 
 pub enum Failure {
@@ -231,6 +245,10 @@ pub fn lookup(connect: &Connect, id: &VmId) -> Result<Domain, Error> {
 pub fn power(connect: &Connect, domain: &Domain, action: PowerAction) -> Result<(), VcError> {
     let result = match action {
         PowerAction::Start => domain.create(),
+        PowerAction::StartPaused => domain.create_with_flags(sys::VIR_DOMAIN_START_PAUSED),
+        PowerAction::StartWithNewNvram => {
+            domain.create_with_flags(sys::VIR_DOMAIN_START_RESET_NVRAM)
+        }
         PowerAction::ShutDown => domain.shutdown(),
         PowerAction::Reboot => domain.reboot(sys::VIR_DOMAIN_REBOOT_DEFAULT),
         PowerAction::ForceOff => domain.destroy(),
@@ -251,7 +269,7 @@ pub fn power(connect: &Connect, domain: &Domain, action: PowerAction) -> Result<
             return invalid_state().with_detail(detail(&error));
         }
         let explained = match (action, state(domain)) {
-            (PowerAction::Start, Ok((state, _))) if !state.is_active() => {
+            (action, Ok((state, _))) if action.starts() && !state.is_active() => {
                 start_error::explain(connect, domain, &error)
             }
             _ => None,
@@ -262,7 +280,9 @@ pub fn power(connect: &Connect, domain: &Domain, action: PowerAction) -> Result<
 
 fn makes_sense(action: PowerAction, state: VmState) -> bool {
     match action {
-        PowerAction::Start => !state.is_active(),
+        PowerAction::Start | PowerAction::StartPaused | PowerAction::StartWithNewNvram => {
+            !state.is_active()
+        }
         PowerAction::DiscardSavedState => true,
         PowerAction::Pause => state == VmState::Running,
         PowerAction::Resume => matches!(state, VmState::Paused | VmState::Asleep),

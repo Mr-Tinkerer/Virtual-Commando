@@ -17,7 +17,9 @@ use crate::widgets::{VcOsTile, VcVmCard};
 use crate::{delete_dialog, errors, folders, icon_dialog, rename_dialog, settings};
 
 /// Everything in the group but `vm.run`, which depends on the state.
-const POWER: [(&str, PowerAction); 7] = [
+const POWER: [(&str, PowerAction); 9] = [
+    ("vm.start-paused", PowerAction::StartPaused),
+    ("vm.start-with-new-nvram", PowerAction::StartWithNewNvram),
     ("vm.pause", PowerAction::Pause),
     ("vm.shut-down", PowerAction::ShutDown),
     ("vm.reboot", PowerAction::Reboot),
@@ -33,6 +35,8 @@ fn step(action: PowerAction, vm: &VcVm) -> Step {
     let (name, title) = match action {
         PowerAction::Start if is_saved => ("vm.start", N_("Restore")),
         PowerAction::Start => ("vm.start", N_("Start")),
+        PowerAction::StartPaused => ("vm.start-paused", N_("Start paused")),
+        PowerAction::StartWithNewNvram => ("vm.start-with-new-nvram", N_("Start with a new NVRAM")),
         PowerAction::Pause => ("vm.pause", N_("Pause")),
         PowerAction::Resume => ("vm.resume", N_("Resume")),
         PowerAction::ShutDown => ("vm.shut-down", N_("Shut down")),
@@ -154,7 +158,13 @@ fn run_action(vm: &VcVm) -> Option<PowerAction> {
 fn fits(action: PowerAction, vm: &VcVm) -> bool {
     let state = vm.with(|vm| vm.state);
     match action {
-        PowerAction::Start => matches!(state, VmState::Off | VmState::Crashed),
+        PowerAction::Start | PowerAction::StartPaused => {
+            matches!(state, VmState::Off | VmState::Crashed)
+        }
+        // A saved state goes on with the old one.
+        PowerAction::StartWithNewNvram => {
+            matches!(vm.status(), Status::Off | Status::Crashed) && vm.with(|vm| vm.has_nvram)
+        }
         PowerAction::Resume => matches!(state, VmState::Paused | VmState::Asleep),
         PowerAction::Pause | PowerAction::ShutDown | PowerAction::Reboot => {
             state == VmState::Running
@@ -203,7 +213,7 @@ fn ask_and_power(view: &VcMainView, vm: &VcVm, action: PowerAction) {
     let name = vm.display_name();
     let (setting, heading, body, button) = match action {
         PowerAction::ForceOff => (
-            "ask-force-off",
+            Some("ask-force-off"),
             gettext("Force Off “{vm}”?"),
             gettext(
                 "This is like pulling the power plug. Anything that is not saved inside the VM is lost.",
@@ -211,7 +221,7 @@ fn ask_and_power(view: &VcMainView, vm: &VcVm, action: PowerAction) {
             gettext("_Force Off"),
         ),
         PowerAction::ForceReset => (
-            "ask-force-off",
+            Some("ask-force-off"),
             gettext("Force Reset “{vm}”?"),
             gettext(
                 "This is like pressing the reset button. Anything that is not saved inside the VM is lost.",
@@ -219,22 +229,31 @@ fn ask_and_power(view: &VcMainView, vm: &VcVm, action: PowerAction) {
             gettext("_Force Reset"),
         ),
         PowerAction::DiscardSavedState => (
-            "ask-discard-saved-state",
+            Some("ask-discard-saved-state"),
             gettext("Discard the Saved State of “{vm}”?"),
             gettext(
                 "The VM will boot the next time instead of going on where it was. Anything that was not saved inside it is lost.",
             ),
             gettext("_Discard"),
         ),
+        PowerAction::StartWithNewNvram => (
+            None,
+            gettext("Start “{vm}” With a New NVRAM?"),
+            gettext(
+                "The VM's firmware forgets all of its settings, such as the list of systems to boot and its Secure Boot keys. A disk that is encrypted with the TPM may ask for its recovery key.",
+            ),
+            gettext("_Reset and Start"),
+        ),
         _ => return start_power(view, vm, action),
     };
-    if !settings::app().boolean(setting) {
+    if setting.is_some_and(|setting| !settings::app().boolean(setting)) {
         return start_power(view, vm, action);
     }
     let dont_ask = gtk::CheckButton::builder()
         .label(gettext("Don't _ask again"))
         .use_underline(true)
         .halign(gtk::Align::Center)
+        .visible(setting.is_some())
         .build();
     let dialog = adw::AlertDialog::builder()
         .heading(heading.replace("{vm}", &name))
@@ -249,6 +268,10 @@ fn ask_and_power(view: &VcMainView, vm: &VcVm, action: PowerAction) {
     let (name, question) = match action {
         PowerAction::ForceOff => ("vm.force-off", N_("Question: force off?")),
         PowerAction::ForceReset => ("vm.force-reset", N_("Question: force reset?")),
+        PowerAction::StartWithNewNvram => (
+            "vm.start-with-new-nvram",
+            N_("Question: start with a new NVRAM?"),
+        ),
         _ => (
             "vm.discard-saved-state",
             N_("Question: discard the saved state?"),
@@ -269,9 +292,9 @@ fn ask_and_power(view: &VcMainView, vm: &VcVm, action: PowerAction) {
                     start_power(&view, &vm, action);
                 }
             };
-            if !dont_ask.is_active() {
+            let Some(setting) = setting.filter(|_| dont_ask.is_active()) else {
                 return power();
-            }
+            };
             if let Err(error) = settings::app().set_boolean(setting, false) {
                 tracing::warn!(setting, "could not save: {error}");
             }
@@ -323,10 +346,12 @@ fn start_power(view: &VcMainView, vm: &VcVm, action: PowerAction) {
 /// What to show while it runs, and when it failed.
 fn texts(action: PowerAction, is_saved: bool) -> (String, String) {
     match action {
-        PowerAction::Start if is_saved => {
+        PowerAction::Start | PowerAction::StartPaused if is_saved => {
             (gettext("Restoring…"), gettext("Could Not Restore “{vm}”"))
         }
-        PowerAction::Start => (gettext("Starting…"), gettext("Could Not Start “{vm}”")),
+        PowerAction::Start | PowerAction::StartPaused | PowerAction::StartWithNewNvram => {
+            (gettext("Starting…"), gettext("Could Not Start “{vm}”"))
+        }
         PowerAction::ShutDown => (
             gettext("Shutting down…"),
             gettext("Could Not Shut Down “{vm}”"),
@@ -392,14 +417,25 @@ pub fn power_menu() -> gio::Menu {
     forceful.append(Some(&gettext("_Force Off")), Some("vm.force-off"));
     forceful.append(Some(&gettext("Force R_eset")), Some("vm.force-reset"));
     menu.append_section(None, &forceful);
-    let saved = gio::Menu::new();
-    let discard = gio::MenuItem::new(
-        Some(&gettext("Discard Saved S_tate")),
-        Some("vm.discard-saved-state"),
+    menu.append_section(
+        None,
+        &only_enabled(&[
+            (gettext("Start _Paused"), "vm.start-paused"),
+            (gettext("Start With New _NVRAM…"), "vm.start-with-new-nvram"),
+            (gettext("Discard Saved S_tate"), "vm.discard-saved-state"),
+        ]),
     );
-    discard.set_attribute_value("hidden-when", Some(&"action-disabled".to_variant()));
-    saved.append_item(&discard);
-    menu.append_section(None, &saved);
+    menu
+}
+
+/// Hides what does not fit, instead of greying it out.
+fn only_enabled(entries: &[(String, &str)]) -> gio::Menu {
+    let menu = gio::Menu::new();
+    for (label, action) in entries {
+        let item = gio::MenuItem::new(Some(label), Some(action));
+        item.set_attribute_value("hidden-when", Some(&"action-disabled".to_variant()));
+        menu.append_item(&item);
+    }
     menu
 }
 

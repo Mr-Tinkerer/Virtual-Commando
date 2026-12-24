@@ -11,8 +11,8 @@ use async_channel::Receiver;
 use crate::job::JobHandle;
 use crate::{
     AppMetadata, AuthBroker, Autostart, Capabilities, ConsoleKind, ConsoleSource, DeletePlan,
-    GuestAddresses, HostInfo, ModelUpdate, NewName, PowerAction, RenameFile, Uri, VcError, VmFile,
-    VmId, VmSummary,
+    DeviceActivity, GuestAddresses, HostInfo, ModelUpdate, NewName, PowerAction, RenameFile, Uri,
+    VcError, VmFile, VmId, VmSummary,
 };
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -126,6 +126,10 @@ pub trait Connection: Send + Sync {
         vm: &VmId,
         kind: ConsoleKind,
     ) -> BoxFuture<'static, Result<ConsoleSource, VcError>>;
+
+    /// Reads how much a running VM's devices did so far. There are no events for
+    /// this, so the UI asks again while it shows it.
+    fn device_activity(&self, vm: &VmId) -> BoxFuture<'static, Result<DeviceActivity, VcError>>;
 
     /// Reads how busy the host is. There are no events for this, so the UI asks
     /// again while it shows it.

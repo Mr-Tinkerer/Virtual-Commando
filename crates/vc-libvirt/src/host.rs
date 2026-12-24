@@ -42,7 +42,11 @@ pub fn capabilities(connect: &Connect) -> Result<Capabilities, Error> {
                 .domain_capabilities(None, None, None, Some("kvm"), 0)
                 .is_ok()
         }),
-        power: PowerAction::ALL.to_vec(),
+        power: PowerAction::ALL
+            .into_iter()
+            // Other drivers cannot start a VM in any other way.
+            .filter(|action| qemu || *action == PowerAction::Start || !action.starts())
+            .collect(),
         autostart: true,
         autostart_once: qemu && host_version >= AUTOSTART_ONCE,
         rename: true,

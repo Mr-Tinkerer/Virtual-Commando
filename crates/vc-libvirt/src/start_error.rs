@@ -210,7 +210,11 @@ fn kvm(definition: &DomainDef) -> Option<VcError> {
 /// libvirt runs QEMU in English, so its messages are always the same.
 fn from_qemu(message: &str) -> Option<VcError> {
     let has = |text| message.contains(text);
-    let text = if has("cannot set up guest memory") || has("Cannot allocate memory") {
+    let text = if has("spice graphics are not supported") {
+        gettext(
+            "QEMU on this computer has no support for SPICE, which shows the screen of this virtual machine. Install the package for it. On Ubuntu and Debian, that is qemu-system-modules-spice.",
+        )
+    } else if has("cannot set up guest memory") || has("Cannot allocate memory") {
         gettext("The computer does not have enough free memory for this virtual machine.")
     } else if has("Failed to get \"write\" lock") || has("Failed to get shared \"write\" lock") {
         gettext("Another virtual machine or program already uses one of the disk images.")
@@ -416,6 +420,9 @@ mod tests {
         ] {
             assert_eq!(page(&from_qemu(message).unwrap()), Some(wanted));
         }
+        let no_spice = "unsupported configuration: spice graphics are not supported with this QEMU";
+        let error = from_qemu(no_spice).unwrap();
+        assert!(error.summary().contains("qemu-system-modules-spice"));
         assert_eq!(from_qemu("something new"), None);
     }
 }

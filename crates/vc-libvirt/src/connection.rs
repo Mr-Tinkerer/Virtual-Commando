@@ -15,8 +15,8 @@ use virt::error::Error;
 use virtual_commando_core::job::{self, JobContext, JobHandle, JobSpec};
 use virtual_commando_core::{
     AppMetadata, AuthBroker, Autostart, BoxFuture, Capabilities, Connection, ConsoleKind,
-    ConsoleSource, DeletePlan, ErrorKind, GuestAddresses, HostInfo, ModelUpdate, NewName,
-    PowerAction, ProviderId, RenameFile, Time, Uri, VcError, VmFile, VmId, VmSummary,
+    ConsoleSource, DeletePlan, DeviceActivity, ErrorKind, GuestAddresses, HostInfo, ModelUpdate,
+    NewName, PowerAction, ProviderId, RenameFile, Time, Uri, VcError, VmFile, VmId, VmSummary,
 };
 use virtual_commando_xml::{DiskSource, DomainDef, VolumeDef};
 
@@ -292,6 +292,8 @@ impl Connection for LibvirtConnection {
         let (id, sync) = (vm.clone(), self.sync.clone());
         let name = match action {
             PowerAction::Start => "start",
+            PowerAction::StartPaused => "start paused",
+            PowerAction::StartWithNewNvram => "start with new nvram",
             PowerAction::ShutDown => "shut down",
             PowerAction::Reboot => "reboot",
             PowerAction::ForceOff => "force off",
@@ -308,7 +310,7 @@ impl Connection for LibvirtConnection {
             power(connect, &domain, action).inspect_err(|error| {
                 // Otherwise it was refused before QEMU did anything.
                 let has_run = error.kind() != ErrorKind::InvalidState;
-                if action == PowerAction::Start && has_run {
+                if action.starts() && has_run {
                     qemu_log::note(connect, &domain, Some(from), Time::now());
                 }
             })?;
@@ -457,6 +459,12 @@ impl Connection for LibvirtConnection {
                 })?;
             Ok(console::source(shared, id, kind, index as u32))
         })
+    }
+
+    fn device_activity(&self, vm: &VmId) -> BoxFuture<'static, Result<DeviceActivity, VcError>> {
+        let id = vm.clone();
+        let call = self.about(Call::poll("read activity"), vm);
+        self.call(call, move |connect| manage::device_activity(connect, &id))
     }
 
     fn host_info(&self) -> BoxFuture<'static, Result<HostInfo, VcError>> {

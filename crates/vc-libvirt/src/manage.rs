@@ -2,18 +2,20 @@
 // SPDX-FileCopyrightText: 2026 Virtual Commando contributors
 
 //! Everything about a VM as a whole that is not a power action: its name,
-//! autostart, what the app remembers, and its addresses.
+//! autostart, what the app remembers, its addresses and what its devices do.
 
 use std::net::IpAddr;
 
 use virt::connect::Connect;
 use virt::error::{Error, ErrorNumber};
 use virt::sys;
-use virtual_commando_core::{AddressSource, AppMetadata, Autostart, GuestAddresses, VcError, VmId};
+use virtual_commando_core::{
+    AddressSource, AppMetadata, Autostart, DeviceActivity, GuestAddresses, VcError, VmId,
+};
 use virtual_commando_xml::DomainDef;
 
 use crate::apply::{self, DomainEdit, Outcome};
-use crate::domain::lookup;
+use crate::domain::{definition, lookup};
 use crate::error::from_virt;
 use crate::raw;
 
@@ -131,6 +133,28 @@ fn useful(mut addresses: Vec<IpAddr>) -> Vec<IpAddr> {
     let mut seen = std::collections::HashSet::new();
     addresses.retain(|address| seen.insert(*address));
     addresses
+}
+
+/// Disks have the name that the guest knows them by, such as `vda`, and network
+/// cards their MAC address. Those that libvirt cannot measure are left out.
+pub fn device_activity(connect: &Connect, id: &VmId) -> Result<DeviceActivity, VcError> {
+    let domain = lookup(connect, id).map_err(|error| from_virt(&error))?;
+    let live = definition(&domain, 0)?;
+    let sum = |read: i64, written: i64| {
+        // -1 is unknown.
+        let bytes = |count: i64| u64::try_from(count).unwrap_or_default();
+        bytes(read) + bytes(written)
+    };
+    let disks = live.disks().filter_map(|disk| {
+        let target = disk.target()?;
+        let stats = domain.block_stats(target).ok()?;
+        Some((target.to_owned(), sum(stats.rd_bytes, stats.wr_bytes)))
+    });
+    let cards = live.interfaces().filter_map(|card| {
+        let stats = domain.interface_stats(card.target()?).ok()?;
+        Some((card.mac()?.to_owned(), sum(stats.rx_bytes, stats.tx_bytes)))
+    });
+    Ok(disks.chain(cards).collect())
 }
 
 #[cfg(test)]

@@ -11,9 +11,9 @@ use async_channel::{Receiver, Sender};
 use crate::job::{self, JobHandle, JobSpec};
 use crate::{
     AppMetadata, AuthBroker, Autostart, BoxFuture, Capabilities, Connection, ConsoleKind,
-    ConsoleSource, DeletePlan, ErrorKind, GuestAddresses, HostInfo, ModelUpdate, NewName,
-    PowerAction, Provider, ProviderData, ProviderId, RenameFile, Uri, VcError, VmFile, VmId,
-    VmState, VmSummary, renamed_file,
+    ConsoleSource, DeletePlan, DeviceActivity, ErrorKind, GuestAddresses, HostInfo, ModelUpdate,
+    NewName, OpenFd, PowerAction, Provider, ProviderData, ProviderId, RenameFile, Uri, VcError,
+    VmFile, VmId, VmState, VmSummary, renamed_file,
 };
 
 /// A provider without a hypervisor. Tests choose what it can do and change its
@@ -124,6 +124,9 @@ struct HostState {
     /// What the VMs have besides their definition.
     files: BTreeMap<VmId, DeletePlan>,
     addresses: BTreeMap<VmId, GuestAddresses>,
+    activity: DeviceActivity,
+    /// Opens the displays of the VMs, if a test has any.
+    display: Option<OpenFd>,
     deleted: Vec<VmFile>,
     ignores_shut_down: bool,
     renames: Vec<Option<NewName>>,
@@ -180,11 +183,14 @@ impl FakeConnection {
             name: name.into(),
             title: None,
             state: vm_state,
+            run: vm_state.is_active().then(|| "1".into()),
             os: None,
             persistent: true,
             autostart: Autostart::Never,
             has_saved_state: false,
             agent_connected: false,
+            displays: vec![ConsoleKind::Spice],
+            has_nvram: false,
             pending_rename: None,
             pending_changes: false,
             vcpus: Some(2),
@@ -222,6 +228,16 @@ impl FakeConnection {
 
     pub fn set_addresses(&self, id: &VmId, addresses: GuestAddresses) {
         self.host.lock().addresses.insert(id.clone(), addresses);
+    }
+
+    /// Of every VM.
+    pub fn set_activity(&self, activity: DeviceActivity) {
+        self.host.lock().activity = activity;
+    }
+
+    /// What the consoles of all VMs talk to from now on.
+    pub fn set_display(&self, open: OpenFd) {
+        self.host.lock().display = Some(open);
     }
 
     /// Every file that was deleted together with its VM.
@@ -314,7 +330,10 @@ impl FakeConnection {
             return Ok(());
         }
         let (allowed, state, saved) = match action {
-            PowerAction::Start => (!vm.state.is_active(), VmState::Running, false),
+            PowerAction::Start | PowerAction::StartWithNewNvram => {
+                (!vm.state.is_active(), VmState::Running, false)
+            }
+            PowerAction::StartPaused => (!vm.state.is_active(), VmState::Paused, false),
             PowerAction::ShutDown | PowerAction::ForceOff => {
                 (vm.state.is_active(), VmState::Off, false)
             }
@@ -460,14 +479,22 @@ impl Connection for FakeConnection {
         kind: ConsoleKind,
     ) -> BoxFuture<'static, Result<ConsoleSource, VcError>> {
         let result = if self.capabilities().consoles.contains(&kind) {
+            let display = self.host.lock().display.clone();
+            let nothing: OpenFd = Arc::new(|| Box::pin(ready(Err(VcError::connection_lost()))));
             self.check_vm(vm).map(|_| ConsoleSource::Fd {
                 kind,
-                open: Arc::new(|| Box::pin(ready(Err(VcError::connection_lost())))),
+                open: display.unwrap_or(nothing),
             })
         } else {
             Err(VcError::unsupported())
         };
         Box::pin(ready(result))
+    }
+
+    fn device_activity(&self, vm: &VmId) -> BoxFuture<'static, Result<DeviceActivity, VcError>> {
+        let result = self.check_vm(vm);
+        let activity = self.host.lock().activity.clone();
+        Box::pin(ready(result.map(|_| activity)))
     }
 
     fn host_info(&self) -> BoxFuture<'static, Result<HostInfo, VcError>> {

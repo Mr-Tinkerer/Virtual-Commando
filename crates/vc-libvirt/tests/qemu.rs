@@ -178,6 +178,42 @@ impl Settings<'_> {
     }
 }
 
+#[test]
+#[ignore = "needs QEMU"]
+fn a_vm_starts_in_other_ways() {
+    let vm = TestVm::define();
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    let images = Images::new();
+    let settings = Settings {
+        vm: &vm,
+        connection: Arc::clone(&connection),
+    };
+    settings.edit(|edit| {
+        let disk = images.disk("disk.img", DiskDevice::Disk, DiskBus::Virtio);
+        edit.definition.add_disk(disk);
+    });
+    let power = |action| block_on(connection.power(&id, action)).unwrap();
+
+    power(PowerAction::StartPaused);
+    model.wait_for_state(&id, VmState::Paused);
+    let first_run = model.vms[&id].run.clone();
+    assert!(first_run.is_some());
+    power(PowerAction::Resume);
+    model.wait_for_state(&id, VmState::Running);
+    let activity = block_on(connection.device_activity(&id)).unwrap();
+    assert!(activity.contains_key("vda"), "{activity:?}");
+    power(PowerAction::ForceOff);
+    model.wait_for_state(&id, VmState::Off);
+    assert_eq!(model.vms[&id].run, None);
+    let activity = block_on(connection.device_activity(&id)).unwrap();
+    assert!(activity.is_empty(), "{activity:?}");
+
+    power(PowerAction::Start);
+    model.wait_for_state(&id, VmState::Running);
+    assert_ne!(model.vms[&id].run, first_run);
+}
+
 /// The items of the pending changes, as the app sees them.
 fn pending(model: &Model, id: &VmId) -> Vec<String> {
     let state = model.vms[id].data.get::<DomainState>().unwrap();

@@ -2,11 +2,12 @@
 // SPDX-FileCopyrightText: 2026 Virtual Commando contributors
 
 use std::any::Any;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use crate::VcError;
+use crate::{ConsoleKind, VcError};
 
 /// Identifies a VM within its connection, even after a rename. What is in it
 /// is up to the provider: libvirt uses the UUID.
@@ -56,6 +57,10 @@ impl VmState {
 pub enum PowerAction {
     /// Also restores the VM when it has a saved state.
     Start,
+    /// The same, but the VM waits for `Resume`.
+    StartPaused,
+    /// Forgets the firmware's settings, such as its list of what to boot.
+    StartWithNewNvram,
     /// Asks the guest to shut down.
     ShutDown,
     /// Asks the guest to restart.
@@ -72,8 +77,10 @@ pub enum PowerAction {
 }
 
 impl PowerAction {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 11] = [
         Self::Start,
+        Self::StartPaused,
+        Self::StartWithNewNvram,
         Self::ShutDown,
         Self::Reboot,
         Self::ForceOff,
@@ -83,6 +90,14 @@ impl PowerAction {
         Self::Save,
         Self::DiscardSavedState,
     ];
+
+    /// Whether it turns on a VM that is off.
+    pub fn starts(self) -> bool {
+        matches!(
+            self,
+            Self::Start | Self::StartPaused | Self::StartWithNewNvram
+        )
+    }
 }
 
 /// Whether a VM starts together with its host.
@@ -152,6 +167,8 @@ pub struct VmSummary {
     /// The free-text title, when the VM has one.
     pub title: Option<String>,
     pub state: VmState,
+    /// Is different each time that the VM starts. `None` while it is off.
+    pub run: Option<String>,
     /// The libosinfo ID of the guest OS, such as `http://fedoraproject.org/fedora/44`.
     pub os: Option<String>,
     /// Whether it is still there after it stops.
@@ -159,6 +176,11 @@ pub struct VmSummary {
     pub autostart: Autostart,
     pub has_saved_state: bool,
     pub agent_connected: bool,
+    /// The displays that the app knows, in their order. Empty if it has no
+    /// screen.
+    pub displays: Vec<ConsoleKind>,
+    /// Whether its firmware remembers settings in a file, as UEFI does.
+    pub has_nvram: bool,
     /// The name it gets when it is off, see `Connection::rename`.
     pub pending_rename: Option<String>,
     /// Whether some settings only change after it shuts down.
@@ -223,6 +245,11 @@ pub struct PoolUsage {
     pub name: String,
     pub usage: Usage,
 }
+
+/// The bytes that the devices of a VM have read and written since it started,
+/// by the names that the provider's UI knows them by. Two of them tell which
+/// are busy.
+pub type DeviceActivity = BTreeMap<String, u64>;
 
 /// Time counters of all CPU threads together since the host started. Two of
 /// them give the load in between.
