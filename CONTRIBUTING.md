@@ -27,7 +27,7 @@ If your change departs from a doc, update the doc in the same commit. If a doc m
 
 ## Bugs
 
-Report bugs as GitHub issues, with the steps to reproduce, the commit you're on and any relevant logs. If you find a bug while working on something else, open an issue for it, even if you plan to fix it yourself.
+Report bugs as GitHub issues, with the steps to reproduce, the commit you're on and a report from the app (☰ → Logs → Save Report). It hides names and addresses, but read it before you post it. If you find a bug while working on something else, open an issue for it, even if you plan to fix it yourself.
 
 Each bug gets a severity, which decides when it's fixed. If you can't set labels, suggest one in the issue.
 
