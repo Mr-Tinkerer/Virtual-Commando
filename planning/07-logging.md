@@ -246,6 +246,17 @@ The tests treat a leak as a bug of severity high.
 
 ## 7. QEMU's own log
 
+QEMU's messages have the area `qemu` in our log, so that they can be told apart from libvirt's.
+
+| What happened | In our log without asking |
+|---|---|
+| A start failed because of QEMU | QEMU's message, which libvirt puts into its error. Session and system VMs. |
+| A disk error or a hardware memory error while the VM runs | The event that libvirt sends, at `error`, with the device and the reason |
+| A crash | `state changed … reason=crashed`, `virDomainGetMessages`, and for a session VM the end of QEMU's log |
+| Warnings that QEMU only writes to its own log | Session VMs: with the next failed start or crash. System VMs: only through Show QEMU Log…. |
+
+After the crash of a system VM, its line on the Logs page has **Show QEMU Log…**, because the reason is often only there.
+
 - **`qemu:///session`:** `$XDG_CACHE_HOME/libvirt/qemu/log/<name>.log` belongs to the user. When a VM fails to start or crashes, its last 50 lines since that start are added to the step.
 - **`qemu:///system`:** `/var/log/libvirt/qemu/<name>.log` normally belongs to root. **Show QEMU Log…** asks for the administrator's password and then shows it.
 - **Remote connections** (P2) have the file on the other computer, so the button is hidden there.
@@ -253,7 +264,7 @@ The tests treat a leak as a bug of severity high.
 
 ![QEMU's log](mockups/14e-qemu-log.png)
 
-**Show QEMU Log…** is on every failed step of a VM, and in the menu of the Logs page when it is filtered to one VM. For session VMs it opens without a password.
+**Show QEMU Log…** is on every failed step and every crash of a VM, and in the menu of the Logs page when it is filtered to one VM. For session VMs it opens without a password.
 
 - **The password goes to polkit's own dialog,** never to the app. `pkexec` runs a small installed script, `read-qemu-log`, with its own polkit action, so that the dialog says what it is for. This is how renaming files works already.
 - **The app never asks by itself.** The dialog only appears after a click.
