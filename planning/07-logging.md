@@ -13,7 +13,7 @@ It is called **M5.5** because M0 to M13 are taken and other docs refer to them.
 ## 0. The short version
 
 - **Every step gets a number.** A step is something the user did, such as Start or Apply. Everything the app does because of it carries that number, down to the libvirt call and the error.
-- **The log is always on and kept on disk,** for the last 10 runs of the app and at most 50 MB.
+- **The log is always on and kept on disk,** for the last 10 runs of the app. That is at most 50 MB, and 20 MB more for unlocked logs of QEMU.
 - **Side steps** (`#2.1`, `#2.2`) are the parts of a step, such as each change of an Apply.
 - **A Logs page,** opened from the main menu, shows the steps as a list. Each opens to show its technical lines.
 - **Error dialogs show the steps before the error.**
@@ -130,7 +130,7 @@ Spans don't cross threads and awaits by themselves. Three places take care of th
 
 - `$XDG_STATE_HOME/virtual-commando/logs/`, so usually `~/.local/state/…`. Folder `0700`, files `0600`.
 - One file per run, named after its start: `2026-12-24T21-02-11Z.log`.
-- **Limits:** 10 runs, 5 MB per run. A run that gets longer keeps its first 1 MB, because the start of the app is there, and its newest 4 MB. A line in between says how much is missing.
+- **Limits:** 10 runs, 5 MB per run without unlocked logs of QEMU (7.3). A run that gets longer keeps its first 1 MB, because the start of the app is there, and its newest 4 MB. A line in between says how much is missing.
 - Old files are deleted at the start, on the log thread.
 - If the folder can't be written, or the disk is full, the app goes on without the file. The Logs page says so.
 
@@ -268,12 +268,13 @@ When a system VM fails to start or crashes, a record says that QEMU's log has mo
 2026-12-24T20:05:58.733Z INFO  -  qemu: log locked vm=debian-13 file=debian-13.log from=2026-12-24T18:40:12.090Z to=2026-12-24T20:05:58.730Z
 ```
 
-On the Logs page it is a box with a lock and **Unlock…**. After the password, the text takes its place.
+On the Logs page it is a box with a lock and **Unlock All…**. After the password, the text takes its place, on the page and in the file.
 
 ![Locked: the placeholder at the bottom](mockups/14-logs.png)
 ![Unlocked: QEMU's lines in the same place](mockups/14e-qemu-log-unlocked.png)
 
-- **One password opens every placeholder on the page,** also those of other VMs. The script takes several names. Placeholders that are added later are locked until the next click, which needs no password for a few minutes (`auth_admin_keep`).
+- **One unlock opens all of them at once:** every placeholder of every VM, in this run and in all earlier runs that are kept. The script takes all names in one call, so there is one password dialog.
+- **Placeholders that are added later** are locked until the next click. That needs no password for a few minutes (`auth_admin_keep`).
 - **Finding the part:** libvirt writes a line with the time when it starts QEMU ("starting up") and when QEMU ends ("shutting down"). The part between them that fits `from` and `to` is shown, with 2 s of tolerance. `from` is unknown if the VM was running before the app was. Then it is the last "starting up" before `to`.
 - **It is one block and not mixed with our lines,** because many of QEMU's lines have no time. The box shows the last lines, without the long command line at the start. **Show All** has everything.
 - **`file` is the name the VM had then.** A rename changes which file libvirt uses, and a deleted VM can still have one.
@@ -287,11 +288,23 @@ On the Logs page it is a box with a lock and **Unlock…**. After the password, 
 - **The script runs as root, so it does one thing.** It takes names of VMs and not paths, refuses names with `/` or that start with `.`, doesn't follow links, reads only normal files directly in `/var/log/libvirt/qemu/`, and prints at most the last 8 MB for each VM. It never writes.
 - Run from the source folder without installing, the script is missing. The box then says that this needs the installed app, instead of running a shell as root.
 
-### 7.3 Our file keeps the placeholder
+### 7.3 Unlocking changes the file
 
-**The unlocked text stays in memory** until the app quits. The file on disk keeps the placeholder, because any program of the user can read our file, and only root could read the original. An earlier run can be unlocked again in the same way, as long as libvirt still has the log.
+The text is inserted into the log files themselves, where the placeholder was. It stays there, and is not locked again.
 
-**Save Report** has a switch for what was unlocked. The text goes through the same stand-ins as the rest. Placeholders that are still locked stay in the report as a line, so that whoever reads it knows that there is more.
+```
+2026-12-24T20:05:58.733Z INFO  -  qemu: log unlocked vm=debian-13 file=debian-13.log from=2026-12-24T18:40:12.090Z to=2026-12-24T20:05:58.730Z lines=61
+    2026-12-24 18:40:12.101+0000: starting up libvirt version: 12.0.0, qemu version: 10.2.0
+    qemu-system-x86_64: virtio: zero sized buffers are not allowed
+    2026-12-24 20:05:58.702+0000: shutting down, reason=crashed
+```
+
+- **Any program of the user can read it from then on.** The owner decided this (2026-12-24), so that the log file is complete. Our files are `0600`, so other users can't. The password dialog's text says that the log is copied.
+- **Only the log thread changes files.** It writes the new version next to the old one, syncs it and renames it over the old one. A crash in between leaves the old file whole. For the file of this run, it does so between two records and goes on writing in the new one, so no record is lost.
+- **A failure keeps the placeholder,** so that unlocking can be tried again. That covers a full disk and a part that can't be read.
+- **If libvirt no longer has the part,** the placeholder becomes `qemu: log gone`, because trying again can't help.
+- **Limits:** the last 200 KB for each placeholder and 2 MB for each run, on top of the 5 MB of the run. A line says how much was left out.
+- **Save Report** takes the text from the file, with the same stand-ins as the rest, and has a switch to leave it out. Placeholders that are still locked stay as a line, so that whoever reads the report knows that there is more.
 
 Both paths are the first thing to check on the supported distros, because they come from libvirt's defaults and were not tried yet.
 
@@ -318,7 +331,7 @@ Each part is useful alone and gets its own commits.
 | 3 | **Everything else:** calls, subprocesses, GLib, libvirt | Nothing of ours goes to stderr outside `tracing` |
 | 4 | **Logs page** with earlier runs | The views, filters and search work with 50,000 lines without stutter |
 | 5 | **Error dialog and Save Report** with stand-ins | A report of a VM with known names has none of them |
-| 6 | **QEMU's log** with placeholders | The text replaces every placeholder after one password, and cancelling is explained |
+| 6 | **QEMU's log** with placeholders | The text replaces every placeholder in every kept file after one password, and cancelling is explained |
 | 7 | **Rules:** AGENTS.md and CONTRIBUTING.md on what to log, and the bug template asks for a report | Later milestones follow them |
 
 ### Rules for later milestones
@@ -344,7 +357,7 @@ They go into AGENTS.md with part 7:
 - **UI:** the Logs page and the error dialog with `FakeProvider`, light and dark.
 - **Smoke test of the packages:** the log file exists and ends with `session ended`.
 - **Finding the part of QEMU's log:** fixtures with several starts, a VM that was running before the app, a part that is split over two files, and one that is gone.
-- **Unlocked text** is not in our file.
+- **Unlocking** with several placeholders for two VMs in three files replaces all of them with one call of the script. Records that are written meanwhile are all there and in order. A failure in the middle leaves every file whole.
 - **By hand, on KVM:** a start that fails, a VM that crashes, a logout, `kill -9`, and QEMU's log for a user and a system VM.
 
 ## 11. Exit
@@ -352,7 +365,7 @@ They go into AGENTS.md with part 7:
 1. Make a VM fail to start. The error dialog shows the steps before it, and Show in Logs opens at the failed one with libvirt's message.
 2. Kill the app. The next start says so and opens that run.
 3. Save a report. Someone who wasn't there can say from the file alone what was done, what failed and why, and it holds no real names or addresses.
-4. After a system VM crashes, the administrator's password replaces the placeholder on the Logs page with QEMU's lines for that run of the VM.
+4. After a system VM crashes, the administrator's password replaces every placeholder with QEMU's lines, on the Logs page and in the files.
 5. All of it works without a terminal.
 
 ## 12. Not in this milestone

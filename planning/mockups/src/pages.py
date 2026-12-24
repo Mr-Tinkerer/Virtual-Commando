@@ -909,7 +909,7 @@ def logs(dark=False, unlocked=False):
         inner = "".join(f'<div class="mono" style="font-size:12px;line-height:20px;{"color:var(--error-text)" if b else "opacity:.7"}">{t}</div>' for t, b in ql)
         box = f'''<div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">{ic("changes-allow", 14)}<b style="font-size:13px">QEMU log</b><span class="dim caption">4 of 61 lines</span><span class="spacer"></span>{btn("Show All", cls="small")}{btn(icon="edit-copy", cls="flat small")}</div>{inner}'''
     else:
-        box = f'''<div style="display:flex;align-items:center;gap:10px">{ic("changes-prevent", 16)}<div style="flex:1"><b style="font-size:13px">QEMU log is locked</b><div class="dim caption">Only the administrator can read what QEMU wrote about this crash.</div></div>{btn("Unlock…", cls="small")}</div>'''
+        box = f'''<div style="display:flex;align-items:center;gap:10px">{ic("changes-prevent", 16)}<div style="flex:1"><b style="font-size:13px">QEMU log is locked</b><div class="dim caption">Only the administrator can read what QEMU wrote about this crash.</div></div>{btn("Unlock All…", cls="small")}</div>'''
     qemu = crash + f'<div style="{red}padding:4px 14px 12px 154px"><div class="card" style="padding:10px 12px">{box}</div></div>'
     lines = [
         _log_step("21:02:11", None, "computer", "Virtual Commando 0.1.0 started", "Arch Linux · KDE · Wayland"),
