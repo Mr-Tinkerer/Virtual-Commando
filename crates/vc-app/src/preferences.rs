@@ -41,6 +41,7 @@ mod imp {
 
         fn class_init(klass: &mut Self::Class) {
             klass.bind_template();
+            Self::Type::bind_template_callbacks(klass);
         }
 
         fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
@@ -92,6 +93,15 @@ glib::wrapper! {
         @extends adw::PreferencesDialog, adw::Dialog, gtk::Widget,
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget,
             gtk::ShortcutManager;
+}
+
+#[gtk::template_callbacks]
+impl VcPreferences {
+    #[template_callback]
+    fn open_logs(&self) {
+        let _ = self.activate_action("win.logs", None);
+        self.close();
+    }
 }
 
 impl Default for VcPreferences {

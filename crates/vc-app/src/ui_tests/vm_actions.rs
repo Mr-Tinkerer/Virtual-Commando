@@ -364,7 +364,10 @@ fn only_what_can_be_deleted_offers_it() {
     };
     let (app, vm) = app_with_vm(VmState::Off, capabilities);
     let menu = || entries(&vm_actions::menu(&vm, &app.view, true));
-    assert_eq!(menu(), ["Settings", "Move to Folder", "Change Icon…"]);
+    assert_eq!(
+        menu(),
+        ["Settings", "Move to Folder", "Change Icon…", "Show Logs"]
+    );
     assert!(!app.vm_action("delete").is_enabled());
     app.host.set_capabilities(FakeProvider::full_capabilities());
     app.host.lose_connection();
@@ -375,11 +378,19 @@ fn only_what_can_be_deleted_offers_it() {
                 "Rename…",
                 "Move to Folder",
                 "Change Icon…",
+                "Show Logs",
                 "Delete…",
             ]
     });
     app.host.change_vm(&vm.id(), |vm| vm.persistent = false);
-    wait_until(|| menu() == ["Settings", "Rename…", "Move to Folder", "Change Icon…"]);
+    let kept = [
+        "Settings",
+        "Rename…",
+        "Move to Folder",
+        "Change Icon…",
+        "Show Logs",
+    ];
+    wait_until(|| menu() == kept);
 }
 
 #[gtk::test]

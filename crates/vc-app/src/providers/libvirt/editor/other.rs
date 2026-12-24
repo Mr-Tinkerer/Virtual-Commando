@@ -19,6 +19,7 @@ use super::super::devices;
 use super::form::{self, Form, Key, get, or_default, set, set_to};
 use super::help;
 use super::{Page, VcHardwareEditor, controller};
+use crate::logging::steps;
 
 pub fn device(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
     form.group("", "");
@@ -887,7 +888,7 @@ fn filesystem(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
         let weak = folder.downgrade();
         form.button(&folder, &gettext("_Browse…"), move |editor| {
             let (editor, weak) = (editor.clone(), weak.clone());
-            glib::spawn_future_local(async move {
+            steps::spawn(async move {
                 let window = editor.root().and_downcast::<gtk::Window>();
                 let dialog = gtk::FileDialog::builder()
                     .title(gettext("Choose a Folder"))

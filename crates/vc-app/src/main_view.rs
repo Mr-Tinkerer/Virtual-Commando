@@ -5,6 +5,7 @@
 //! that follows the current tab.
 
 use std::cell::{Cell, OnceCell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -15,6 +16,8 @@ use virtual_commando_core::{ErrorKind, VcError};
 
 use crate::first_run::VcFirstRun;
 use crate::library::{ConnectionState, Library, LibraryTree, Node, VcJob, VcVm, items, watch};
+use crate::logging::steps::{self, N_, Step};
+use crate::logs_page::Show;
 use crate::preferences::VcPreferences;
 use crate::providers::{self, ProviderUi};
 use crate::sidebar::VcSidebar;
@@ -109,7 +112,10 @@ impl VcMainView {
         imp.sidebar.connect_open(glib::clone!(
             #[weak]
             view,
-            move |item, own_tab| view.open(item.node().clone(), own_tab)
+            move |item, own_tab| {
+                let node = item.node().clone();
+                open_step(&node).run(|| view.open(node, own_tab));
+            }
         ));
         imp.settings_banner
             .set_revealed(settings::settings_will_be_lost());
@@ -176,7 +182,7 @@ impl VcMainView {
 
     fn show_first_run(&self) {
         self.imp().root.set_visible_child_name("first-run");
-        glib::spawn_future_local(glib::clone!(
+        steps::spawn(glib::clone!(
             #[weak(rename_to = view)]
             self,
             async move {
@@ -187,7 +193,7 @@ impl VcMainView {
 
     fn leave_first_run(&self) {
         if let Err(error) = settings::app().set_boolean("first-run-done", true) {
-            tracing::warn!("Could not save that the first run is done: {error}");
+            tracing::warn!("could not save that the first run is done: {error}");
         }
         self.imp().root.set_visible_child_name("library");
         self.connect();
@@ -261,12 +267,17 @@ impl VcMainView {
         dialog.add_response("stay", &gettext("_Keep Running"));
         dialog.add_response("quit", &gettext("_Quit Anyway"));
         dialog.set_response_appearance("quit", adw::ResponseAppearance::Destructive);
-        dialog.connect_response(
-            Some("quit"),
+        steps::on_answer(
+            &dialog,
+            Step::new("app.quit", N_("Question: quit while jobs are running?")),
             glib::clone!(
                 #[weak]
                 window,
-                move |_, _| window.destroy()
+                move |answer| {
+                    if answer == "quit" {
+                        window.destroy();
+                    }
+                }
             ),
         );
         dialog.present(Some(self));
@@ -301,6 +312,9 @@ impl VcMainView {
             move |_| view.current_tab_changed()
         ));
         imp.tab_view.connect_close_page(|tab_view, page| {
+            if let Some(tab) = page.child().downcast_ref::<VcTab>() {
+                tracing::info!(tab = tab.key(), "tab closed");
+            }
             // Home stays.
             tab_view.close_page_finish(page, !page.is_pinned());
             glib::Propagation::Stop
@@ -325,7 +339,7 @@ impl VcMainView {
             .collect()
     }
 
-    fn current_tab(&self) -> Option<VcTab> {
+    pub fn current_tab(&self) -> Option<VcTab> {
         self.imp()
             .tab_view
             .selected_page()
@@ -414,7 +428,10 @@ impl VcMainView {
             glib::closure_local!(
                 #[watch(rename_to = view)]
                 self,
-                move |_: VcTab, vm: VcVm| view.open(Node::Vm(vm), true)
+                move |_: VcTab, vm: VcVm| {
+                    let node = Node::Vm(vm);
+                    open_step(&node).run(|| view.open(node, true));
+                }
             ),
         );
         page
@@ -511,7 +528,7 @@ impl VcMainView {
             .set_strv("open-tabs", keys)
             .and_then(|()| settings.set_string("selected-tab", &selected.unwrap_or_default()));
         if let Err(error) = saved {
-            tracing::warn!("Could not save the open tabs: {error}");
+            tracing::warn!("could not save the open tabs: {error}");
         }
     }
 
@@ -563,6 +580,9 @@ impl VcMainView {
     }
 
     fn find(&self, key: &str) -> Found {
+        if key == Node::Logs.key() {
+            return Found::Yes(Node::Logs);
+        }
         // See `Node::key`.
         let uri = key.split(' ').nth(1).unwrap_or_default();
         let Some(connection) = self.library().connection(uri) else {
@@ -616,6 +636,9 @@ impl VcMainView {
             view.imp().sidebar.focus_search();
         });
         add("home", |view| view.open(Node::Home, true));
+        add("logs", |view| {
+            Step::new("app.logs", N_("Show the logs")).run(|| view.show_logs(Show::All));
+        });
         add("toggle-sidebar", |view| {
             let split_view = &view.imp().split_view;
             split_view.set_show_sidebar(!split_view.shows_sidebar());
@@ -629,25 +652,45 @@ impl VcMainView {
         add("close-tab", |view| {
             let tab_view = &view.imp().tab_view;
             if let Some(page) = tab_view.selected_page() {
-                tab_view.close_page(&page);
+                Step::new("app.close-tab", N_("Close a tab")).run(|| tab_view.close_page(&page));
             }
         });
         add("show-console", |view| view.show_vm_view("console"));
         add("show-details", |view| view.show_vm_view("details"));
         add("show-snapshots", |view| view.show_vm_view("snapshots"));
         add("vm-settings", |view| {
-            if let Some(vm) = view.current_tab().and_then(|tab| tab.vm())
-                && let Some(ui) = settings_ui(&vm)
-            {
-                ui.edit_settings(view.upcast_ref(), &vm, None);
+            if let Some(vm) = view.current_tab().and_then(|tab| tab.vm()) {
+                let step = Step::new("vm.settings", N_("Open the settings"));
+                step.vm(&vm).run(|| view.edit_settings());
             }
         });
-        add("check-computer", Self::show_first_run);
+        add("check-computer", |view| {
+            let step = Step::new("app.check-computer", N_("Check this computer"));
+            step.run(|| view.show_first_run());
+        });
         add("preferences", |view| {
-            VcPreferences::default().present(Some(view));
+            Step::new("app.preferences", N_("Open the preferences")).run(|| {
+                VcPreferences::default().present(Some(view));
+            });
         });
         add("shortcuts", |view| shortcuts::dialog().present(Some(view)));
         add("about", |view| about().present(Some(view)));
+
+        // For dialogs, which cannot reach this view themselves. 0 is no step.
+        let step = gio::SimpleAction::new("show-step", Some(glib::VariantTy::UINT64));
+        step.connect_activate(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_, step| {
+                let show = match step.and_then(glib::Variant::get::<u64>) {
+                    None | Some(0) => Show::All,
+                    Some(step) => Show::Step(step),
+                };
+                let step = Step::new("app.logs", N_("Show the logs"));
+                step.run(|| view.show_logs(show));
+            }
+        ));
+        self.imp().actions.add_action(&step);
 
         let toast = gio::SimpleAction::new("toast", Some(glib::VariantTy::STRING));
         toast.connect_activate(glib::clone!(
@@ -678,10 +721,54 @@ impl VcMainView {
         }
     }
 
+    /// The settings of the VM in the current tab.
+    pub fn edit_settings(&self) {
+        if let Some(vm) = self.current_tab().and_then(|tab| tab.vm())
+            && let Some(ui) = settings_ui(&vm)
+        {
+            ui.edit_settings(self.upcast_ref(), &vm, None);
+        }
+    }
+
+    /// Opens the Logs page, at what `show` says.
+    pub fn show_logs(&self, show: Show) {
+        self.open(Node::Logs, true);
+        if let Some(page) = self.current_tab().and_then(|tab| tab.logs_page()) {
+            page.show(show);
+        }
+    }
+
+    /// The app crashed last time, or the computer did. `path` is the log.
+    pub fn tell_of_unclean_end(&self, path: PathBuf) {
+        let toast = adw::Toast::builder()
+            .title(gettext("Virtual Commando did not close properly last time"))
+            .button_label(gettext("Show _Log"))
+            .timeout(0)
+            .build();
+        toast.connect_button_clicked(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_| {
+                let step = Step::new("app.logs", N_("Show the log of the last session"));
+                step.run(|| view.show_logs(Show::Run(path.clone())));
+            }
+        ));
+        self.imp().toasts.add_toast(toast);
+    }
+
     fn show_vm_view(&self, name: &str) {
         if let Some(page) = self.current_tab().and_then(|tab| tab.vm_page()) {
             page.show_view(name);
         }
+    }
+}
+
+/// Opening a tab, for the log.
+fn open_step(node: &Node) -> Step {
+    let step = Step::new("app.open-tab", N_("Open a tab"));
+    match node {
+        Node::Vm(vm) => step.vm(vm),
+        node => step.target(node.key()),
     }
 }
 

@@ -10,43 +10,84 @@ use gtk::{gdk, gio, glib};
 use virtual_commando_core::{Capabilities, PowerAction, VmState};
 
 use crate::library::{ConnectionState, Node, Status, VcVm, watch};
+use crate::logging::steps::{self, N_, Step};
+use crate::logs_page::Show;
 use crate::main_view::VcMainView;
 use crate::widgets::{VcOsTile, VcVmCard};
 use crate::{delete_dialog, errors, folders, icon_dialog, rename_dialog, settings};
 
 /// Everything in the group but `vm.run`, which depends on the state.
 const POWER: [(&str, PowerAction); 7] = [
-    ("pause", PowerAction::Pause),
-    ("shut-down", PowerAction::ShutDown),
-    ("reboot", PowerAction::Reboot),
-    ("save", PowerAction::Save),
-    ("force-off", PowerAction::ForceOff),
-    ("force-reset", PowerAction::ForceReset),
-    ("discard-saved-state", PowerAction::DiscardSavedState),
+    ("vm.pause", PowerAction::Pause),
+    ("vm.shut-down", PowerAction::ShutDown),
+    ("vm.reboot", PowerAction::Reboot),
+    ("vm.save", PowerAction::Save),
+    ("vm.force-off", PowerAction::ForceOff),
+    ("vm.force-reset", PowerAction::ForceReset),
+    ("vm.discard-saved-state", PowerAction::DiscardSavedState),
 ];
+
+/// The step in the log.
+fn step(action: PowerAction, vm: &VcVm) -> Step {
+    let is_saved = vm.status() == Status::Suspended;
+    let (name, title) = match action {
+        PowerAction::Start if is_saved => ("vm.start", N_("Restore")),
+        PowerAction::Start => ("vm.start", N_("Start")),
+        PowerAction::Pause => ("vm.pause", N_("Pause")),
+        PowerAction::Resume => ("vm.resume", N_("Resume")),
+        PowerAction::ShutDown => ("vm.shut-down", N_("Shut down")),
+        PowerAction::Reboot => ("vm.reboot", N_("Reboot")),
+        PowerAction::Save => ("vm.save", N_("Suspend to disk")),
+        PowerAction::ForceOff => ("vm.force-off", N_("Force off")),
+        PowerAction::ForceReset => ("vm.force-reset", N_("Force reset")),
+        PowerAction::DiscardSavedState => ("vm.discard-saved-state", N_("Discard the saved state")),
+    };
+    Step::new(name, title).vm(vm)
+}
 
 /// The actions of `vm`. They follow its state for as long as the group exists.
 pub fn group(vm: &VcVm, view: &VcMainView) -> gio::SimpleActionGroup {
     let group = gio::SimpleActionGroup::new();
-    add(&group, "open", vm, view, |view, vm| {
+    let plain =
+        |name: &'static str, title: &'static str| move |vm: &VcVm| Step::new(name, title).vm(vm);
+    let open = plain("vm.open", N_("Open in a new tab"));
+    add(&group, "vm.open", open, vm, view, |view, vm| {
         view.open(Node::Vm(vm.clone()), true);
     });
-    add(&group, "settings", vm, view, |view, vm| {
+    let settings = plain("vm.settings", N_("Open the settings"));
+    add(&group, "vm.settings", settings, vm, view, |view, vm| {
         view.open(Node::Vm(vm.clone()), true);
-        let _ = view.activate_action("win.vm-settings", None);
+        view.edit_settings();
     });
-    add(&group, "run", vm, view, run);
+    let start = |vm: &VcVm| step(run_action(vm).unwrap_or(PowerAction::Start), vm);
+    add(&group, "vm.run", start, vm, view, run);
     for (name, action) in POWER {
-        add(&group, name, vm, view, move |view, vm| {
+        let step = move |vm: &VcVm| step(action, vm);
+        add(&group, name, step, vm, view, move |view, vm| {
             ask_and_power(view, vm, action);
         });
     }
 
-    add(&group, "rename", vm, view, rename_dialog::ask);
-    add(&group, "move-to-new-folder", vm, view, folders::ask_for_new);
+    let rename = plain("vm.rename", N_("Open the rename dialog"));
+    add(&group, "vm.rename", rename, vm, view, rename_dialog::ask);
+    let folder = plain("vm.move-to-new-folder", N_("Ask for a new folder"));
+    add(
+        &group,
+        "vm.move-to-new-folder",
+        folder,
+        vm,
+        view,
+        folders::ask_for_new,
+    );
     group.add_action(&folders::action(vm, view));
-    add(&group, "delete", vm, view, delete_dialog::ask);
-    add(&group, "change-icon", vm, view, icon_dialog::ask);
+    let delete = plain("vm.delete", N_("Open the delete dialog"));
+    add(&group, "vm.delete", delete, vm, view, delete_dialog::ask);
+    let icon = plain("vm.change-icon", N_("Open the icon dialog"));
+    add(&group, "vm.change-icon", icon, vm, view, icon_dialog::ask);
+    let logs = plain("vm.logs", N_("Show the logs"));
+    add(&group, "vm.logs", logs, vm, view, |view, vm| {
+        view.show_logs(Show::Vm(vm.with(|vm| vm.name.clone())));
+    });
 
     let update = glib::clone!(
         #[strong]
@@ -68,7 +109,7 @@ pub fn group(vm: &VcVm, view: &VcMainView) -> gio::SimpleActionGroup {
             group.change_action_state("move-to-folder", &folders::current(&vm));
             enable("delete", is_ready(&vm) && can_be_deleted(&vm));
             for (name, action) in POWER {
-                enable(name, can_power(&vm, action));
+                enable(name.trim_start_matches("vm."), can_power(&vm, action));
             }
         }
     );
@@ -80,20 +121,22 @@ pub fn group(vm: &VcVm, view: &VcMainView) -> gio::SimpleActionGroup {
     group
 }
 
+/// Every action is a step in the log. `name` starts with "vm.".
 fn add(
     group: &gio::SimpleActionGroup,
     name: &str,
+    step: impl Fn(&VcVm) -> Step + 'static,
     vm: &VcVm,
     view: &VcMainView,
     react: impl Fn(&VcMainView, &VcVm) + 'static,
 ) {
-    let action = gio::SimpleAction::new(name, None);
+    let action = gio::SimpleAction::new(name.trim_start_matches("vm."), None);
     action.connect_activate(glib::clone!(
         #[weak]
         view,
         #[strong]
         vm,
-        move |_, _| react(&view, &vm)
+        move |_, _| step(&vm).run(|| react(&view, &vm))
     ));
     group.add_action(&action);
 }
@@ -203,26 +246,39 @@ fn ask_and_power(view: &VcMainView, vm: &VcVm, action: PowerAction) {
     dialog.add_response("cancel", &gettext("_Cancel"));
     dialog.add_response("go", &button);
     dialog.set_response_appearance("go", adw::ResponseAppearance::Destructive);
-    dialog.connect_response(
-        Some("go"),
-        glib::clone!(
-            #[weak]
-            view,
-            #[strong]
-            vm,
-            move |_, _| {
-                if dont_ask.is_active()
-                    && let Err(error) = settings::app().set_boolean(setting, false)
-                {
-                    tracing::warn!("Could not save {setting}: {error}");
-                }
+    let (name, question) = match action {
+        PowerAction::ForceOff => ("vm.force-off", N_("Question: force off?")),
+        PowerAction::ForceReset => ("vm.force-reset", N_("Question: force reset?")),
+        _ => (
+            "vm.discard-saved-state",
+            N_("Question: discard the saved state?"),
+        ),
+    };
+    let answers = glib::clone!(
+        #[weak]
+        view,
+        #[strong]
+        vm,
+        move |answer: &str| {
+            if answer != "go" {
+                return;
+            }
+            let power = || {
                 // It may have turned off by itself meanwhile.
                 if can_power(&vm, action) {
                     start_power(&view, &vm, action);
                 }
+            };
+            if !dont_ask.is_active() {
+                return power();
             }
-        ),
+            if let Err(error) = settings::app().set_boolean(setting, false) {
+                tracing::warn!(setting, "could not save: {error}");
+            }
+            steps::part("power").in_scope(power);
+        }
     );
+    steps::on_answer(&dialog, Step::new(name, question).vm(vm), answers);
     dialog.present(Some(view));
 }
 
@@ -261,7 +317,7 @@ pub fn power(
 }
 
 fn start_power(view: &VcMainView, vm: &VcVm, action: PowerAction) {
-    glib::spawn_future_local(power(view, vm, action));
+    steps::spawn(power(view, vm, action));
 }
 
 /// What to show while it runs, and when it failed.
@@ -367,6 +423,7 @@ pub fn menu(vm: &VcVm, view: &VcMainView, is_open: bool) -> gio::Menu {
     }
     edit.append_submenu(Some(&gettext("Move to _Folder")), &folders::menu(vm));
     edit.append(Some(&gettext("Change _Icon…")), Some("vm.change-icon"));
+    edit.append(Some(&gettext("Show Lo_gs")), Some("vm.logs"));
     menu.append_section(None, &edit);
 
     if can_be_deleted(vm) {

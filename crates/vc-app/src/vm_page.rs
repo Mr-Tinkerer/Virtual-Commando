@@ -11,6 +11,7 @@ use gettextrs::gettext;
 use gtk::{CompositeTemplate, glib};
 
 use crate::library::{VcConnection, VcVm, watch};
+use crate::logging::steps::{N_, Step};
 use crate::vm_details::VcVmDetails;
 use crate::{shortcuts, vm_actions};
 
@@ -89,7 +90,8 @@ impl VcVmPage {
             vm,
             move |_| {
                 if let Some(connection) = vm.connection() {
-                    connection.open();
+                    let step = Step::new("connection.open", N_("Connect again"));
+                    step.target(connection.uri()).run(|| connection.open());
                 }
             }
         ));

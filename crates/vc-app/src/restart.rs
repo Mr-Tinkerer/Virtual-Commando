@@ -12,10 +12,12 @@ use std::time::{Duration, Instant};
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
+use tracing::Instrument;
 use virtual_commando_core::job::{self, JobContext, JobSpec, JobStep};
 use virtual_commando_core::{ErrorKind, PowerAction, VcError};
 
 use crate::library::{Status, VcVm};
+use crate::logging::steps::{self, N_, Step};
 use crate::main_view::VcMainView;
 
 /// How long the guest can take before the user is asked.
@@ -49,7 +51,7 @@ pub fn restart_with(view: &VcMainView, vm: &VcVm, patience: Duration) {
         .jobs()
         .add(handle, Some((vm, gettext("Restarting…"))));
     let (view, vm) = (view.downgrade(), vm.clone());
-    glib::spawn_future_local(async move {
+    steps::spawn(async move {
         let result = run(&view, &vm, &mut context, patience).await;
         context.finish(result);
     });
@@ -72,7 +74,9 @@ async fn run(
     patience: Duration,
 ) -> Result<(), VcError> {
     job.step(0);
-    power(vm, PowerAction::ShutDown).await?;
+    power(vm, PowerAction::ShutDown)
+        .instrument(job.span().clone())
+        .await?;
     let mut asked_at = Instant::now();
     let answer: Rc<RefCell<Option<bool>>> = Rc::default();
     let mut question: Option<adw::AlertDialog> = None;
@@ -93,7 +97,7 @@ async fn run(
                 PowerAction::ShutDown
             };
             asked_at = Instant::now();
-            match power(vm, action).await {
+            match power(vm, action).instrument(job.span().clone()).await {
                 // It went off by itself meanwhile.
                 Err(error) if error.kind() == ErrorKind::InvalidState => {}
                 Err(error) => break Err(error),
@@ -113,7 +117,9 @@ async fn run(
         glib::timeout_future(TICK).await;
     }
     job.step(1);
-    power(vm, PowerAction::Start).await
+    power(vm, PowerAction::Start)
+        .instrument(job.span().clone())
+        .await
 }
 
 /// `answer` becomes true for Force Off, and false for more time.
@@ -130,10 +136,18 @@ fn ask(view: &VcMainView, vm: &VcVm, answer: &Rc<RefCell<Option<bool>>>) -> adw:
     dialog.add_response("wait", &gettext("_Keep Waiting"));
     dialog.add_response("force", &gettext("_Force Off"));
     dialog.set_response_appearance("force", adw::ResponseAppearance::Destructive);
-    let answer = Rc::clone(answer);
+    let (answer, vm) = (Rc::clone(answer), vm.clone());
     dialog.connect_response(None, move |_, response| {
         // Closing it afterwards is not another answer.
-        answer.borrow_mut().get_or_insert(response == "force");
+        let mut answer = answer.borrow_mut();
+        if answer.is_none() {
+            let question = N_("Question: force off, or keep waiting?");
+            Step::new("vm.restart", question)
+                .vm(&vm)
+                .answer(response)
+                .start();
+            *answer = Some(response == "force");
+        }
     });
     dialog.present(Some(view));
     dialog

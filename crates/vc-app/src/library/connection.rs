@@ -17,6 +17,7 @@ use virtual_commando_core::{
 };
 
 use super::{ActivityLog, Status, VcVm, items};
+use crate::logging::steps;
 
 const FIRST_RETRY: Duration = Duration::from_secs(1);
 const LAST_RETRY: Duration = Duration::from_secs(30);
@@ -274,7 +275,7 @@ impl VcConnection {
             retry.abort();
         }
         self.set_state(ConnectionState::Connecting, None);
-        glib::spawn_future_local(glib::clone!(
+        steps::spawn(glib::clone!(
             #[weak(rename_to = this)]
             self,
             async move { this.open_now().await }
@@ -296,7 +297,7 @@ impl VcConnection {
             }
         };
         if let Err(error) = result {
-            tracing::warn!("Could not open {}: {}", self.uri(), error.full_text());
+            tracing::warn!(uri = self.uri(), "could not connect\n{}", error.log_text());
             if self.was_open() && can_retry(&error) {
                 self.retry_later(error);
             } else {
@@ -407,6 +408,11 @@ impl VcConnection {
         let delay = imp.next_retry.get();
         imp.next_retry.set((delay * 2).min(LAST_RETRY));
         self.set_state(ConnectionState::Lost, Some(error));
+        tracing::info!(
+            uri = self.uri(),
+            seconds = delay.as_secs(),
+            "trying again later"
+        );
         let retry = glib::spawn_future_local(glib::clone!(
             #[weak(rename_to = this)]
             self,
@@ -437,11 +443,9 @@ impl VcConnection {
             async move {
                 let result = connection.host_info().await;
                 this.imp().reading_host.set(false);
-                match result {
-                    Ok(host) => this.set_host(host),
-                    Err(error) => {
-                        tracing::warn!("Could not read the host's load: {}", error.full_text());
-                    }
+                // The call logs it if it fails.
+                if let Ok(host) = result {
+                    this.set_host(host);
                 }
             }
         ));

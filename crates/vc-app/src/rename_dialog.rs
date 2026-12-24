@@ -11,11 +11,13 @@ use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gettextrs::gettext;
 use gtk::{CompositeTemplate, glib};
+use tracing::{Instrument, Span};
 use virtual_commando_core::{
     NameProblem, NewName, check_display_name, free_internal_name, names_match,
 };
 
 use crate::library::{Status, VcVm, items, watch};
+use crate::logging::steps::{self, N_, Step};
 use crate::main_view::VcMainView;
 use crate::vm_actions::is_ready;
 use crate::{errors, settings};
@@ -125,7 +127,7 @@ pub fn rename(view: &VcMainView, vm: &VcVm, display_name: &str) {
     let new = new_internal_name(vm, &display_name);
     let old = internal_name_of(vm);
     let in_step = is_in_step(vm);
-    glib::spawn_future_local(glib::clone!(
+    steps::spawn(glib::clone!(
         #[weak]
         view,
         #[strong]
@@ -136,7 +138,7 @@ pub fn rename(view: &VcMainView, vm: &VcVm, display_name: &str) {
             drop(busy);
             let files = files.unwrap_or_else(|error| {
                 // The VM can still get a new name without them.
-                tracing::warn!("Cannot look at the files: {}", error.full_text());
+                tracing::warn!("cannot look at the files\n{}", error.log_text());
                 Vec::new()
             });
             let mut others: Vec<Other> = files
@@ -157,22 +159,27 @@ pub fn rename(view: &VcMainView, vm: &VcVm, display_name: &str) {
                 others.insert(0, internal);
             }
             let answer = settings::app().string("rename-others");
-            let chosen = match answer.as_str() {
-                "always" => vec![true; others.len()],
-                "never" => vec![false; others.len()],
-                _ if others.is_empty() => Vec::new(),
-                _ => match ask_about_others(&view, &others).await {
-                    Some(chosen) => chosen,
+            // An answer is a step of its own.
+            let (chosen, step) = match answer.as_str() {
+                "always" => (vec![true; others.len()], Span::current()),
+                "never" => (vec![false; others.len()], Span::current()),
+                _ if others.is_empty() => (Vec::new(), Span::current()),
+                _ => match ask_about_others(&view, &vm, &others).await {
+                    Some(answer) => answer,
                     None => return,
                 },
             };
             let name = new_names(in_step, old, new, others, &chosen);
-            let busy = vm.mark_busy(gettext("Renaming…"));
-            let result = provider.rename(&vm.id(), &display_name, name).await;
-            drop(busy);
-            if let Err(error) = result {
-                errors::show_with_heading(&view, &failed, &error);
-            }
+            let rename = async {
+                tracing::info!(display_name, ?name, "renaming");
+                let busy = vm.mark_busy(gettext("Renaming…"));
+                let result = provider.rename(&vm.id(), &display_name, name).await;
+                drop(busy);
+                if let Err(error) = result {
+                    errors::show_with_heading(&view, &failed, &error);
+                }
+            };
+            rename.instrument(step).await;
         }
     ));
 }
@@ -212,8 +219,12 @@ fn rename_label(count: usize) -> String {
 }
 
 /// Which of them to rename. `None` if the user does not want to rename anything
-/// any more.
-async fn ask_about_others(view: &VcMainView, others: &[Other]) -> Option<Vec<bool>> {
+/// any more. The answer comes with its step in the log.
+async fn ask_about_others(
+    view: &VcMainView,
+    vm: &VcVm,
+    others: &[Other],
+) -> Option<(Vec<bool>, Span)> {
     let list = gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::None)
         .css_classes(["boxed-list"])
@@ -333,7 +344,10 @@ async fn ask_about_others(view: &VcMainView, others: &[Other]) -> Option<Vec<boo
             is_updating.set(false);
         }
     });
-    let chosen = match dialog.choose_future(Some(view)).await.as_str() {
+    let answer = dialog.choose_future(Some(view)).await;
+    let step = Step::new("vm.rename", N_("Question: rename these too?"));
+    let step = step.vm(vm).answer(&answer).start();
+    let chosen = match answer.as_str() {
         "rename" => chosen(),
         "keep" => vec![false; others.len()],
         _ => return None,
@@ -343,12 +357,13 @@ async fn ask_about_others(view: &VcMainView, others: &[Other]) -> Option<Vec<boo
     } else {
         "never"
     };
-    if dont_ask.is_active()
-        && let Err(error) = settings::app().set_string("rename-others", answer)
-    {
-        tracing::warn!("Could not save the answer: {error}");
+    if dont_ask.is_active() {
+        let saved = step.in_scope(|| settings::app().set_string("rename-others", answer));
+        if let Err(error) = saved {
+            tracing::warn!("could not save the answer: {error}");
+        }
     }
-    Some(chosen)
+    Some((chosen, step))
 }
 
 impl VcRenameDialog {
@@ -451,7 +466,10 @@ impl VcRenameDialog {
             return;
         }
         if let Some(view) = imp.view.upgrade() {
-            rename(&view, self.vm(), &self.name());
+            let step = Step::new("vm.rename", N_("Rename"));
+            step.vm(self.vm())
+                .target(self.name())
+                .run(|| rename(&view, self.vm(), &self.name()));
         }
         self.close();
     }

@@ -10,6 +10,7 @@ use gtk::{CompositeTemplate, glib};
 use virtual_commando_core::Autostart;
 
 use crate::library::{VcVm, watch};
+use crate::logging::steps::{self, N_, Step};
 use crate::{errors, vm_actions};
 
 mod imp {
@@ -107,8 +108,11 @@ impl VcAutostartGroup {
             (true, true) => Autostart::Once,
             (true, false) => Autostart::Always,
         };
+        let step = Step::new("vm.autostart", N_("Change the automatic start"));
+        let step = step.vm(vm).target(format!("{autostart:?}")).start();
+        let _step = step.enter();
         let work = provider.set_autostart(&vm.id(), autostart);
-        glib::spawn_future_local(glib::clone!(
+        steps::spawn(glib::clone!(
             #[weak(rename_to = group)]
             self,
             async move {

@@ -11,6 +11,7 @@ use virtual_commando_core::AppMetadata;
 
 use crate::errors;
 use crate::library::{VcVm, items, sort_key};
+use crate::logging::steps::{self, N_, Step};
 use crate::main_view::VcMainView;
 
 /// For "Move to Folder". The target of `vm.move-to-folder` is the name, which
@@ -60,7 +61,10 @@ pub fn action(vm: &VcVm, view: &VcMainView) -> gio::SimpleAction {
         vm,
         move |_, folder| {
             if let Some(folder) = folder.and_then(glib::Variant::str) {
-                move_to(&view, &vm, folder);
+                let step = Step::new("vm.move-to-folder", N_("Move to a folder"));
+                step.vm(&vm)
+                    .target(folder)
+                    .run(|| move_to(&view, &vm, folder));
             }
         }
     ));
@@ -99,14 +103,23 @@ pub fn ask_for_new(view: &VcMainView, vm: &VcVm) {
         dialog,
         move |name| dialog.set_response_enabled("create", !name.text().trim().is_empty())
     ));
-    dialog.connect_response(
-        Some("create"),
+    let step = Step::new(
+        "vm.move-to-new-folder",
+        N_("Question: name of the new folder?"),
+    );
+    steps::on_answer(
+        &dialog,
+        step.vm(vm),
         glib::clone!(
             #[weak]
             view,
             #[strong]
             vm,
-            move |_, _| move_to(&view, &vm, name.text().trim())
+            move |answer| {
+                if answer == "create" {
+                    move_to(&view, &vm, name.text().trim());
+                }
+            }
         ),
     );
     dialog.present(Some(view));
@@ -116,10 +129,11 @@ fn move_to(view: &VcMainView, vm: &VcVm, folder: &str) {
     let Some(provider) = vm.connection().and_then(|connection| connection.provider()) else {
         return;
     };
+    tracing::info!(folder, "moving into the folder");
     let folder = Some(folder.to_owned()).filter(|folder| !folder.is_empty());
     let work = provider.set_app_metadata(&vm.id(), AppMetadata::Folder(folder));
     let failed = gettext("Could Not Move “{vm}”").replace("{vm}", &vm.display_name());
-    glib::spawn_future_local(glib::clone!(
+    steps::spawn(glib::clone!(
         #[weak]
         view,
         async move {

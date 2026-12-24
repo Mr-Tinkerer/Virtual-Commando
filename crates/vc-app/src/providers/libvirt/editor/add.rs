@@ -17,6 +17,7 @@ use virtual_commando_xml::{
 
 use super::{VcHardwareEditor, network, storage};
 use crate::errors;
+use crate::logging::steps::{self, N_, Step};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -299,7 +300,9 @@ pub fn open(editor: &VcHardwareEditor) {
                 dialog,
                 move |_| {
                     dialog.close();
-                    glib::spawn_future_local(async move { add(&editor, kind).await });
+                    let step = Step::new("vm.add-device", N_("Add a device"));
+                    let step = step.vm(editor.vm()).target(format!("{kind:?}"));
+                    step.run(|| steps::spawn(async move { add(&editor, kind).await }));
                 }
             ));
             category.add_row(&row);

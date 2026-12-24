@@ -93,5 +93,9 @@
       <default>true</default>
       <summary>Whether to ask before closing the window while jobs run</summary>
     </key>
+    <key name="detailed-logging" type="b">
+      <default>false</default>
+      <summary>Whether the log has every small detail, for finding a bug</summary>
+    </key>
   </schema>
 </schemalist>

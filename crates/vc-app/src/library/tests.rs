@@ -82,6 +82,7 @@ impl Fixture {
             for item in items::<VcTreeItem>(list) {
                 let text = match item.node() {
                     Node::Home => "Home".into(),
+                    Node::Logs => "Logs".into(),
                     Node::Connection(connection) => connection.label(),
                     Node::Folder(_, name) => format!("[{name}]"),
                     Node::Vm(vm) => vm.display_name(),

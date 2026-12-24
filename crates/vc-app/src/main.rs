@@ -13,12 +13,14 @@ mod labels;
 mod library;
 mod library_page;
 mod logging;
+mod logs_page;
 mod look;
 mod main_view;
 mod os;
 mod preferences;
 mod providers;
 mod rename_dialog;
+mod report_dialog;
 mod restart;
 mod settings;
 mod shortcuts;
@@ -54,7 +56,10 @@ fn main() -> glib::ExitCode {
         return glib::ExitCode::FAILURE;
     }
 
-    application::VcApplication::new().run()
+    let app = application::VcApplication::new();
+    let code = app.run();
+    logging::end(app.ended_by());
+    code
 }
 
 /// Falls back to untranslated text if anything goes wrong.

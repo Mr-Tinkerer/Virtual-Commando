@@ -4,6 +4,7 @@
 //! The real widgets on a fake provider. They need a display, such as the
 //! virtual one of `xvfb-run`, and the blueprint compiler.
 
+mod logs;
 mod vm_actions;
 mod vm_details;
 
@@ -273,7 +274,8 @@ fn errors_only_show_plain_words() {
             details.unwrap().set_expanded(true);
             wait_until(|| texts(&dialog).iter().any(is_raw));
         }
-        let responses = ["copy", "fix"].map(|response| dialog.has_response(response));
+        let can_copy = texts(&dialog).iter().any(|text| text == "Copy Details");
+        let responses = [can_copy, dialog.has_response("fix")];
         dialog.force_close();
         wait_until(|| app.dialog().is_none());
         (found, responses)

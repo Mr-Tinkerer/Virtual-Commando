@@ -22,6 +22,7 @@ use super::form::{self, Form, Key, get, or_default, set, set_to};
 use super::help;
 use super::{VcHardwareEditor, images};
 use crate::format;
+use crate::logging::steps;
 
 const GIB: u64 = 1 << 30;
 const DEFAULT_SIZE: u64 = 20 * GIB;
@@ -107,7 +108,7 @@ fn image(form: &Rc<Form>, place: &DeviceRef, removable: bool) {
             editor.rebuild();
             if !removable {
                 let (editor, place) = (editor.clone(), place.clone());
-                glib::spawn_future_local(async move {
+                steps::spawn(async move {
                     use_discard(&editor, &place, &image.source).await;
                 });
             }
@@ -606,7 +607,7 @@ fn advanced(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef, remov
         );
         let source = editor.read(|edit| Disk(edit.definition.device(place)?).source());
         if let Some(source) = source.flatten() {
-            glib::spawn_future_local(glib::clone!(
+            steps::spawn(glib::clone!(
                 #[weak]
                 editor,
                 #[weak]

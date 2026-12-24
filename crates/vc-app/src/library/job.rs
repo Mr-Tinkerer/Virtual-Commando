@@ -14,6 +14,7 @@ use virtual_commando_core::VcError;
 use virtual_commando_core::job::{JobHandle, JobStep, JobUpdate};
 
 use super::VcVm;
+use crate::logging::steps::{self, N_, Step};
 
 mod imp {
     use super::*;
@@ -115,6 +116,9 @@ impl VcJob {
     /// Asks it to stop. That can take a moment.
     pub fn cancel(&self) {
         if self.can_cancel() {
+            Step::new("job.cancel", N_("Cancel a job"))
+                .target(self.title())
+                .start();
             self.handle().cancel();
             self.change(|progress| progress.is_cancelling = true);
         }
@@ -165,7 +169,7 @@ impl JobStore {
 
         let (jobs, on_finished) = (self.jobs.clone(), Rc::clone(&self.on_finished));
         let this = job.clone();
-        glib::spawn_future_local(async move {
+        steps::spawn(async move {
             let mut result = Err(VcError::internal("a job ended without a result"));
             while let Ok(update) = updates.recv().await {
                 match update {

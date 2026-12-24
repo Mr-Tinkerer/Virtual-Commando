@@ -21,6 +21,8 @@ pub enum Node {
     Vm(VcVm),
     Networks(VcConnection),
     Storage(VcConnection),
+    /// Has no row.
+    Logs,
     /// "No virtual machines"
     Empty(VcConnection),
 }
@@ -30,6 +32,7 @@ impl Node {
     pub fn key(&self) -> String {
         match self {
             Self::Home => "home".into(),
+            Self::Logs => "logs".into(),
             Self::Connection(connection) => format!("connection {}", connection.uri()),
             Self::Folder(connection, name) => format!("folder {} {name}", connection.uri()),
             Self::Vm(vm) => {

@@ -11,6 +11,7 @@ use gtk::glib;
 use virtual_commando_xml::{DeviceRef, DomainDef, Element, SectionError};
 
 use super::{Page, VcHardwareEditor, follow, running_settings};
+use crate::logging::steps;
 use crate::widgets::{XmlStatus, check_schema};
 
 const SCHEMA: &str = "domain.rng";
@@ -139,7 +140,7 @@ impl VcHardwareEditor {
         let check = imp.xml_check.get() + 1;
         imp.xml_check.set(check);
         imp.xml_view.set_status(&XmlStatus::Checking);
-        glib::spawn_future_local(glib::clone!(
+        steps::spawn(glib::clone!(
             #[weak(rename_to = editor)]
             self,
             async move {

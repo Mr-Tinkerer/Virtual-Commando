@@ -19,6 +19,7 @@ use crate::library::{
     ConnectionState, Library, Status, VcActivity, VcConnection, VcVm, items, replace_items,
     sort_vms, watch,
 };
+use crate::logging::steps::{self, N_, Step};
 use crate::widgets::{VcActionTile, VcHostCard, VcVmCard};
 use crate::{errors, format, providers, settings};
 
@@ -249,12 +250,12 @@ impl VcLibraryPage {
         imp.banner.connect_button_clicked(glib::clone!(
             #[weak(rename_to = page)]
             self,
-            move |_| page.open_connections()
+            move |_| page.reconnect()
         ));
         imp.retry.connect_clicked(glib::clone!(
             #[weak(rename_to = page)]
             self,
-            move |_| page.open_connections()
+            move |_| page.reconnect()
         ));
         imp.details.connect_clicked(glib::clone!(
             #[weak(rename_to = page)]
@@ -272,13 +273,20 @@ impl VcLibraryPage {
                 let Some(id) = page.error().and_then(|error| Some(error.fix()?.id)) else {
                     return;
                 };
-                glib::spawn_future_local(async move {
-                    if providers::run_fix(page.upcast_ref(), id).await {
-                        page.open_connections();
-                    }
+                Step::new("fix", N_("Fix a problem")).target(id).run(|| {
+                    steps::spawn(async move {
+                        if providers::run_fix(page.upcast_ref(), id).await {
+                            page.open_connections();
+                        }
+                    });
                 });
             }
         ));
+    }
+
+    fn reconnect(&self) {
+        let step = Step::new("connection.open", N_("Connect again"));
+        step.run(|| self.open_connections());
     }
 
     fn open_connections(&self) {

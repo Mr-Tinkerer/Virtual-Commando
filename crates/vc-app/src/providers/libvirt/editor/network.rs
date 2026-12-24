@@ -20,6 +20,7 @@ use super::super::devices;
 use super::VcHardwareEditor;
 use super::form::{self, Form, Key, get, or_default, set, set_to};
 use super::help;
+use crate::logging::steps;
 use crate::widgets::{ADDRESS_INTERVAL, address_title, while_mapped};
 
 /// The connections that most people want, as in other apps for VMs.
@@ -165,7 +166,7 @@ fn address(form: &Rc<Form>, place: &DeviceRef) {
             return;
         }
         let mac = editor.read(&*mac).flatten();
-        glib::spawn_future_local(glib::clone!(
+        steps::spawn(glib::clone!(
             #[weak]
             row,
             #[weak]

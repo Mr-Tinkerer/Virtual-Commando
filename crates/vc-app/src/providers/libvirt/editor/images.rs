@@ -18,6 +18,7 @@ use super::super::devices;
 use super::VcHardwareEditor;
 use crate::format;
 use crate::library::items;
+use crate::logging::steps;
 
 /// What the user picked.
 pub struct Image {
@@ -157,7 +158,7 @@ pub fn choose(
     list.refresh.connect_clicked(move |button| {
         let Some(list) = weak.upgrade() else { return };
         button.set_sensitive(false);
-        glib::spawn_future_local(async move {
+        steps::spawn(async move {
             for load in list.update(true).await {
                 // It only fails when it is cancelled.
                 let _ = load.await;
@@ -171,7 +172,7 @@ pub fn choose(
             list.is_closed.set(true);
         }
     });
-    glib::spawn_future_local({
+    steps::spawn({
         let list = Rc::clone(&list);
         async move {
             list.show_pools(
@@ -199,7 +200,7 @@ impl List {
         let weak = Rc::downgrade(self);
         browse.connect_clicked(move |_| {
             let Some(list) = weak.upgrade() else { return };
-            glib::spawn_future_local(async move {
+            steps::spawn(async move {
                 let Some(editor) = list.editor.upgrade() else {
                     return;
                 };
@@ -238,7 +239,7 @@ impl List {
             .map(|pool| {
                 pool.is_loading.set(true);
                 let (list, editor) = (Rc::clone(self), editor.clone());
-                glib::spawn_future_local(async move {
+                steps::spawn(async move {
                     let start = Instant::now();
                     let volumes = editor.volumes(&pool.option.name).await;
                     pool.next

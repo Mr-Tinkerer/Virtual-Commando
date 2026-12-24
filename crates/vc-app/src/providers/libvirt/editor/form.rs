@@ -18,6 +18,7 @@ use virtual_commando_xml::{Change, DeviceRef, DomainDef, Element, Item};
 
 use super::changes::touches_boot_order;
 use super::{Mark, VcHardwareEditor};
+use crate::logging::steps::{self, N_, Step};
 
 /// Which part of the definition a row is about.
 #[derive(Clone, Debug)]
@@ -303,12 +304,18 @@ impl Form {
             // It only changes after a yes.
             form.sync(&editor);
             let set = Rc::clone(&set);
-            question.connect_response(
-                Some("change"),
+            let step = Step::new("vm.change-setting", N_("Question: change this setting?"));
+            steps::on_answer(
+                &question,
+                step.vm(editor.vm()),
                 glib::clone!(
                     #[weak]
                     editor,
-                    move |_, _| editor.change(|edit| set(edit, &value))
+                    move |answer| {
+                        if answer == "change" {
+                            editor.change(|edit| set(edit, &value));
+                        }
+                    }
                 ),
             );
             // The list that had the focus is gone. Without this, another widget

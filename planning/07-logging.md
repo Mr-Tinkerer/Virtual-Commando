@@ -1,6 +1,6 @@
 # Virtual Commando · 07 · Logging (milestone M5.5)
 
-**Status:** Draft for review
+**Status:** Built (2026-12-24). What section 13 lists is not checked yet.
 **Date:** 2026-12-24
 **Depends on:** [03 · UX design](03-ux-design.md), [04 · Architecture](04-architecture.md), [06 · Phase 1 roadmap](06-P1-roadmap.md)
 
@@ -21,7 +21,7 @@ It is called **M5.5** because M0 to M13 are taken and other docs refer to them.
 - **QEMU's own log** appears at the place where it belongs. For a system VM there is a placeholder, which the administrator's password replaces with the text.
 - **Crashes leave a trace.** The app says at the next start that it did not close properly, and leads to that log.
 
-## 1. What there is today
+## 1. What there was before
 
 | Part | State | Problem |
 |---|---|---|
@@ -121,11 +121,12 @@ Spans don't cross threads and awaits by themselves. Three places take care of th
 |---|---|
 | `WorkerPool::run` | Takes `Span::current()` when the call is queued and enters it on the worker. Gets a `name` argument, and logs duration and result. |
 | `job::spawn` and `job::channel` | Same for the job thread. `JobContext` logs plan, steps and end. |
-| `steps::run(step, future)` in `vc-app` | Starts the step, enters its span while the future is built, and polls it with `Instrument`. Replaces `glib::spawn_future_local` where a user action starts work. |
+| `steps.rs` in `vc-app` | `Step::new(action, N_("Title"))` with `.vm()`, `.target()`, `.answer()` and `.count()`, then `.run(…)`, which logs the step and runs the closure in its span. `steps::spawn` replaces `glib::spawn_future_local` and polls the future in the current span. `steps::part` is a side step, `steps::on_answer` makes each answer to a dialog a step. |
 
 - **Never hold an entered span across an `.await`.** It would mark unrelated work. Use `Instrument`.
 - **libvirt events have no step.** libvirt doesn't say which call caused one, so they are logged with the VM and "reported by libvirt". The time and the VM put them next to the step.
-- **A `VcError` remembers its step,** so that the error dialog can find it. The field is left out of `PartialEq`.
+- **The step of an error is the span it is shown in.** The error dialog reads the number from `Span::current()`, so a `VcError` doesn't have to carry it.
+- **A failed step has a record at `error`** with its number. The Logs page, the error dialog and the report derive Done, Failed or Not finished from the records alone, so they also work for the files of earlier runs.
 
 ## 4. The file
 
@@ -205,7 +206,7 @@ A tab like Networks and Storage. There are five ways to it:
 - **Right-click or Ctrl+C** copies the chosen lines as they are in the file.
 - **Menu:** Detailed Logging, Open Log Folder, Delete Logs…
 - Times are in the user's time zone.
-- `action` picks the translated title and icon. An unknown one, from another version, shows the English text of the file.
+- The English title in the file is also the key of its translation, so an unknown one, from another version, is shown as it is. `action` only picks the icon.
 - It is a `GtkListView`, with files read and parsed on a worker thread, because "Everything" can have tens of thousands of rows.
 
 ### Error dialogs
@@ -283,7 +284,7 @@ On the Logs page it is a box with a lock and **Unlock All…**. After the passwo
 ![Unlocked: QEMU's lines in the same place](mockups/14e-qemu-log-unlocked.png)
 
 - **One unlock opens all of them at once:** every placeholder of every VM, in this run and in all earlier runs that are kept. The script takes all names in one call, so there is one password dialog.
-- **Placeholders that are added later** are locked until the next click. That needs no password for a few minutes (`auth_admin_keep`).
+- **Placeholders that are added later** are locked until the next click. That needs no password for a few minutes (`auth_admin_keep`), but only in an active local session. Over SSH or remote desktop, polkit asks each time.
 - **Finding the part:** libvirt writes a line with the time when it starts QEMU ("starting up") and when QEMU ends ("shutting down"). The part between them that fits `from` and `to` is shown, with 2 s of tolerance. `from` is unknown if the VM was running before the app was. Then it is the last "starting up" before `to`.
 - **It is one block and not mixed with our lines,** because many of QEMU's lines have no time. The box shows the last lines, without the long command line at the start. **Show All** has everything.
 - **`file` is the name the VM had then.** A rename changes which file libvirt uses, and a deleted VM can still have one.
@@ -294,6 +295,7 @@ On the Logs page it is a box with a lock and **Unlock All…**. After the passwo
 - **It goes to polkit's own dialog,** never to the app. `pkexec` runs a small installed script, `read-qemu-log`, with its own polkit action, so that the dialog says what it is for. This is how renaming files works already.
 - **The app never asks by itself.** The dialog only appears after a click.
 - **Wrong password:** polkit asks again. **Cancelled or not allowed:** the placeholder stays and says that it needs the administrator's password.
+- **Desktops without a password dialog,** such as some small window managers, get a message that says so. The placeholders stay.
 - **The script runs as root, so it does one thing.** It takes names of VMs and not paths, refuses names with `/` or that start with `.`, doesn't follow links, reads only normal files directly in `/var/log/libvirt/qemu/`, and prints at most the last 8 MB for each VM. It never writes.
 - Run from the source folder without installing, the script is missing. The box then says that this needs the installed app, instead of running a shell as root.
 
@@ -315,7 +317,7 @@ The text is inserted into the log files themselves, where the placeholder was. I
 - **Size:** the whole part is inserted, up to the 8 MB that the script prints for each VM. It counts towards the 100 MB of 4.1.
 - **Save Report** takes the text from the file, with the same stand-ins as the rest.
 
-Both paths are the first thing to check on the supported distros, because they come from libvirt's defaults and were not tried yet.
+The path for system VMs, `/var/log/libvirt/qemu/<name>.log`, is checked on Ubuntu 26.04 only. There the file belongs to root with mode `0600`.
 
 ## 8. Where the code goes
 
@@ -327,7 +329,9 @@ Both paths are the first thing to check on the supported distros, because they c
 
 - GLib and GTK messages come in through `glib::log_set_writer_func`, which can only be set once per process. The UI tests, which make GTK criticals fatal, don't set it.
 - `logging/` and the report have no GTK, except for the GLib writer, so their tests need no display.
-- No new dependency is needed, except `regex` if the stand-ins turn out hard to do by hand. Its license is on the list of doc 05.
+- **New dependencies:** `regex` for the stand-ins, and `glib-unix` for `SIGTERM`. Both licenses are on the list of doc 05.
+- **"VM found", "VM hardware", "network found" and "pool found"** are records at `debug` after each connection. The report takes the types of the stand-ins and the summary of the VM from them.
+- **Fields called `vm`, `title`, `display_name` and `folder`** are always taken for names that have to be hidden, so don't use them for anything else.
 
 ## 9. Order of work
 
@@ -345,10 +349,10 @@ Each part is useful alone and gets its own commits.
 
 ### Rules for later milestones
 
-AGENTS.md already says that every new or changed feature is part of the logs. Part 7 adds the names of the helpers. The rules:
+AGENTS.md says that every new or changed feature is part of the logs, and names the helpers. The rules:
 
 - A new action of the user is a step. If one click performs several actions, they are side steps.
-- Work goes through `WorkerPool::run`, `job` or the subprocess helper, which log it. Give it a name.
+- Work goes through `WorkerPool::run` with a `Call`, `job`, or `command.rs` for other programs, which log it. Give it a name.
 - Log names, paths and addresses as fields.
 - Never log what section 2.4 lists.
 - When a bug can't be explained from the log, add what was missing to the fix.
@@ -383,3 +387,14 @@ AGENTS.md already says that every new or changed feature is part of the logs. Pa
 - The event log panel (P2) and libvirt's daemon log filters (P3).
 - Sending reports anywhere, or any telemetry.
 - A log from inside the guest.
+
+## 13. What was checked by hand
+
+On Ubuntu 26.04 with libvirt 12.0, QEMU 10.2 and polkit 127, with throwaway system VMs that were emulated without KVM, in an X11 session:
+
+- VMs that crashed and one that failed to start left placeholders. One password replaced all of them, for several VMs and in the file of an earlier run, each with its own part.
+- Cancelling and a wrong password changed nothing. A second unlock a few minutes later in an active local session needed no password.
+- A VM that was renamed after its crash, and a log that was deleted.
+- `kill -9`, the error dialog, Show in Logs, Save Report, light and dark.
+
+Not checked yet: real KVM, other distros, Wayland, a crash of a user VM, and desktops without a password dialog.

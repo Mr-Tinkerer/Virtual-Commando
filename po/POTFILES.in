@@ -16,6 +16,7 @@ crates/vc-app/resources/sidebar.blp
 crates/vc-app/resources/vm-details.blp
 crates/vc-app/resources/vm-page.blp
 crates/vc-app/resources/xml-view.blp
+crates/vc-app/src/application.rs
 crates/vc-app/src/delete_dialog.rs
 crates/vc-app/src/errors.rs
 crates/vc-app/src/first_run.rs
@@ -30,6 +31,9 @@ crates/vc-app/src/library/renames.rs
 crates/vc-app/src/library/status.rs
 crates/vc-app/src/library_page.rs
 crates/vc-app/src/library_page/table.rs
+crates/vc-app/src/logs_page.rs
+crates/vc-app/src/logs_page/row.rs
+crates/vc-app/src/logs_page/unlock.rs
 crates/vc-app/src/main_view.rs
 crates/vc-app/src/os.rs
 crates/vc-app/src/providers/libvirt/devices.rs
@@ -53,7 +57,9 @@ crates/vc-app/src/providers/libvirt/editor/video.rs
 crates/vc-app/src/providers/libvirt/editor/xml.rs
 crates/vc-app/src/providers/libvirt/mod.rs
 crates/vc-app/src/rename_dialog.rs
+crates/vc-app/src/report_dialog.rs
 crates/vc-app/src/restart.rs
+crates/vc-app/src/settings.rs
 crates/vc-app/src/shortcuts.rs
 crates/vc-app/src/sidebar_row.rs
 crates/vc-app/src/tab.rs
@@ -72,10 +78,12 @@ crates/vc-core/src/name.rs
 crates/vc-core/src/registry.rs
 crates/vc-core/src/uri.rs
 crates/vc-libvirt/src/apply.rs
+crates/vc-libvirt/src/command.rs
 crates/vc-libvirt/src/connection.rs
 crates/vc-libvirt/src/delete.rs
 crates/vc-libvirt/src/error.rs
 crates/vc-libvirt/src/open.rs
+crates/vc-libvirt/src/qemu_log.rs
 crates/vc-libvirt/src/rename.rs
 crates/vc-libvirt/src/setup.rs
 crates/vc-libvirt/src/start_error.rs

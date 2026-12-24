@@ -23,6 +23,7 @@ if [[ -z ${SMOKE_TEST_INNER:-} ]]; then
     env -u WAYLAND_DISPLAY \
         SMOKE_TEST_INNER=1 HOME="$home" XDG_RUNTIME_DIR="$home/runtime" \
         XDG_CONFIG_HOME="$home/config" XDG_CACHE_HOME="$home/cache" \
+        XDG_STATE_HOME="$home/state" \
         DISPLAY=":$(< "$home/display")" GDK_BACKEND=x11 GSK_RENDERER=cairo \
         timeout 90 dbus-run-session -- "$0"
     exit
@@ -56,6 +57,9 @@ if [[ -n ${SMOKE_TEST_SCREENSHOT:-} ]]; then import -window root "$SMOKE_TEST_SC
 
 gapplication action "$app_id" quit
 wait_for "the app quits" stopped
+
+ended_log() { tail -qn 1 "$XDG_STATE_HOME"/virtual-commando/logs/*.log | grep -q ' app: session ended'; }
+wait_for "the log has everything up to the end" ended_log
 
 gsettings set "$app_id" window-width 1111
 [[ $(gsettings get "$app_id" window-width) == 1111 ]]

@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Virtual Commando contributors
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
+use std::sync::atomic::Ordering;
 
 use adw::subclass::prelude::*;
 use gtk::{gio, glib, prelude::*};
 use virtual_commando_core::{ProviderRegistry, Uri};
 
 use crate::library::Library;
+use crate::logging::steps::{N_, Step};
 use crate::main_view::VcMainView;
-use crate::{config, look, providers, settings, shortcuts, window};
+use crate::preferences::VcPreferences;
+use crate::{config, logging, look, providers, settings, shortcuts, window};
 
 mod imp {
     use super::*;
@@ -19,6 +22,8 @@ mod imp {
     pub struct VcApplication {
         /// Created with the first window, and kept until the app quits.
         pub(super) view: OnceCell<VcMainView>,
+        /// `None` if the user did it.
+        pub(super) ended_by: Cell<Option<&'static str>>,
     }
 
     #[glib::object_subclass]
@@ -33,14 +38,31 @@ mod imp {
     impl ApplicationImpl for VcApplication {
         fn startup(&self) {
             self.parent_startup();
+            // Only now, because a second launch ends before this.
+            let unclean = logging::open();
+            log_start();
             look::use_own_icons();
             let app = self.obj();
             app.add_action_entries([gio::ActionEntry::builder("quit")
-                .activate(|app: &super::VcApplication, _, _| app.quit_from_windows())
+                .activate(|app: &super::VcApplication, _, _| {
+                    let step = Step::new("app.quit", N_("Quit"));
+                    step.run(|| app.quit_from_windows());
+                })
                 .build()]);
             shortcuts::set_accelerators(&app);
             app.follow_settings();
-            tracing::info!("Virtual Commando {} started", config::VERSION);
+            app.follow_signals();
+            glib::spawn_future_local(glib::clone!(
+                #[weak]
+                app,
+                async move {
+                    if let Ok(Some(path)) = unclean.recv().await
+                        && let Some(view) = app.imp().view.get()
+                    {
+                        view.tell_of_unclean_end(path);
+                    }
+                }
+            ));
         }
 
         /// Also runs when the app is launched again while already open.
@@ -76,8 +98,46 @@ impl VcApplication {
             .build()
     }
 
+    /// What ended the app.
+    pub fn ended_by(&self) -> &'static str {
+        self.imp().ended_by.get().unwrap_or("user")
+    }
+
+    /// Logging out sends one of these. Without this, the app would end at once,
+    /// which looks like a crash.
+    fn follow_signals(&self) {
+        for (number, name) in [(1, "SIGHUP"), (2, "SIGINT"), (15, "SIGTERM")] {
+            let app = self.downgrade();
+            glib_unix::unix_signal_add_local(number, move || {
+                if let Some(app) = app.upgrade() {
+                    app.imp().ended_by.set(Some(name));
+                    // Nobody can answer a question now.
+                    for window in app.windows() {
+                        window.destroy();
+                    }
+                    app.quit();
+                }
+                glib::ControlFlow::Continue
+            });
+        }
+    }
+
     fn follow_settings(&self) {
         let settings = settings::app();
+        // Before the others, because they add to its steps.
+        settings::log_changes(glib::clone!(
+            #[weak(rename_to = app)]
+            self,
+            #[upgrade_or]
+            false,
+            move || {
+                let window = app.active_window().and_downcast::<adw::ApplicationWindow>();
+                let dialog = window.and_then(|window| {
+                    adw::prelude::AdwApplicationWindowExt::visible_dialog(&window)
+                });
+                dialog.is_some_and(|dialog| dialog.is::<VcPreferences>())
+            }
+        ));
         let apply_style = |settings: &gio::Settings| {
             let scheme = match settings.string("style").as_str() {
                 "light" => adw::ColorScheme::ForceLight,
@@ -87,7 +147,17 @@ impl VcApplication {
             adw::StyleManager::default().set_color_scheme(scheme);
         };
         apply_style(&settings);
-        settings.connect_changed(Some("style"), move |settings, _| apply_style(settings));
+        settings.connect_changed(Some("style"), move |settings, key| {
+            settings::effect(key, "style switched", || apply_style(settings));
+        });
+        let apply_detail = |settings: &gio::Settings| {
+            let is_on = settings.boolean("detailed-logging");
+            logging::log().is_detailed.store(is_on, Ordering::Relaxed);
+        };
+        apply_detail(&settings);
+        settings.connect_changed(Some("detailed-logging"), move |settings, _| {
+            apply_detail(settings);
+        });
     }
 
     /// Closes each window instead of quitting outright, so they save their state.
@@ -96,6 +166,35 @@ impl VcApplication {
             window.close();
         }
     }
+}
+
+/// What a bug can depend on.
+fn log_start() {
+    let of = |key| std::env::var(key).unwrap_or_default();
+    let session = gtk::gdk::Display::default();
+    let session = session.map(|display| {
+        // "GdkWaylandDisplay"
+        let name = display.type_().name();
+        let name = name.strip_prefix("Gdk").unwrap_or(name);
+        name.strip_suffix("Display").unwrap_or(name)
+    });
+    let kernel = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+    tracing::info!(
+        target: "virtual_commando::app",
+        version = config::VERSION,
+        system = glib::os_info("PRETTY_NAME").map(String::from),
+        kernel = kernel.trim(),
+        desktop = of("XDG_CURRENT_DESKTOP"),
+        session,
+        gtk = version([gtk::major_version(), gtk::minor_version(), gtk::micro_version()]),
+        libadwaita = version([adw::major_version(), adw::minor_version(), adw::micro_version()]),
+        language = glib::language_names().first().map(|name| name.as_str()),
+        "started"
+    );
+}
+
+fn version(numbers: [u32; 3]) -> String {
+    numbers.map(|number| number.to_string()).join(".")
 }
 
 /// The saved connections, not opened yet.

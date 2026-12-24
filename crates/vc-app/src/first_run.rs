@@ -13,6 +13,7 @@ use gettextrs::gettext;
 use gtk::{CompositeTemplate, glib};
 
 use crate::errors;
+use crate::logging::steps::{self, N_, Step};
 use crate::providers::setup::{self, Check, CheckStatus, Fix};
 
 mod imp {
@@ -70,7 +71,8 @@ mod imp {
                 #[weak]
                 page,
                 move |_| {
-                    glib::spawn_future_local(async move { page.check().await });
+                    Step::new("app.check-computer", N_("Check this computer"))
+                        .run(|| steps::spawn(async move { page.check().await }));
                 }
             ));
         }
@@ -105,6 +107,10 @@ impl VcFirstRun {
         imp.again.set_sensitive(true);
         match result {
             Ok(checks) => {
+                for check in &checks {
+                    let (check_name, detail) = (&check.title, &check.detail);
+                    tracing::info!(status = ?check.status, name = check_name, detail, "checked");
+                }
                 self.show_checks(&checks);
                 checks
                     .iter()
@@ -184,7 +190,9 @@ impl VcFirstRun {
                     // One password dialog is enough.
                     button.set_sensitive(false);
                     let fix = fix.clone();
-                    glib::spawn_future_local(async move { page.run(fix).await });
+                    Step::new("fix", N_("Fix a problem"))
+                        .target(fix.id)
+                        .run(|| steps::spawn(async move { page.run(fix).await }));
                 }
             ));
             row.add_suffix(&button);

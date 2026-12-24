@@ -13,6 +13,7 @@ use gtk::glib;
 use virtual_commando_core::{DeletePlan, KeepReason, PowerAction, VmFile, VmFileKind};
 
 use crate::library::{Status, VcVm, watch};
+use crate::logging::steps::{self, N_, Step};
 use crate::main_view::VcMainView;
 use crate::{errors, format, vm_actions};
 
@@ -44,15 +45,19 @@ fn ask_to_turn_off(view: &VcMainView, vm: &VcVm) {
     ));
     dialog.add_response("force-off", &gettext("_Force Off"));
     dialog.set_response_appearance("force-off", adw::ResponseAppearance::Destructive);
-    dialog.connect_response(
-        Some("force-off"),
+    let step = Step::new("vm.delete", N_("Question: force off before deleting?"));
+    steps::on_answer(
+        &dialog,
+        step.vm(vm),
         glib::clone!(
             #[weak]
             view,
             #[strong]
             vm,
-            move |_, _| {
-                glib::spawn_future_local(turn_off_and_ask(view.clone(), vm.clone()));
+            move |answer| {
+                if answer == "force-off" {
+                    steps::spawn(turn_off_and_ask(view.clone(), vm.clone()));
+                }
             }
         ),
     );
@@ -87,7 +92,7 @@ fn ask_what(view: &VcMainView, vm: &VcVm) {
     dialog.present(Some(view));
 
     let plan = provider.delete_plan(&vm.id());
-    glib::spawn_future_local(glib::clone!(
+    steps::spawn(glib::clone!(
         #[weak]
         view,
         #[strong]
@@ -158,14 +163,20 @@ fn show_plan(dialog: &adw::AlertDialog, view: &VcMainView, vm: &VcVm, plan: &Del
     content.append(&total);
     dialog.set_extra_child(Some(&content));
     dialog.set_response_enabled("delete", true);
-    dialog.connect_response(
-        Some("delete"),
+    let step = Step::new("vm.delete", N_("Question: what to delete?"));
+    steps::on_answer(
+        dialog,
+        step.vm(vm),
         glib::clone!(
             #[weak]
             view,
             #[strong]
             vm,
-            move |_, _| delete(&view, &vm, chosen(&choices))
+            move |answer| {
+                if answer == "delete" {
+                    delete(&view, &vm, chosen(&choices));
+                }
+            }
         ),
     );
 }
@@ -275,6 +286,10 @@ fn reason(keep: &KeepReason) -> String {
 fn delete(view: &VcMainView, vm: &VcVm, files: Vec<VmFile>) {
     let provider = vm.connection().and_then(|connection| connection.provider());
     if let Some(provider) = provider.filter(|_| vm_actions::is_ready(vm)) {
+        for file in &files {
+            let (kind, path) = (&file.kind, &file.path);
+            tracing::info!(?kind, path, size = file.size, "this file goes too");
+        }
         let job = provider.delete(&vm.with(Clone::clone), files);
         let jobs = view.library().jobs();
         jobs.add(job, Some((vm, gettext("Deleting…"))));

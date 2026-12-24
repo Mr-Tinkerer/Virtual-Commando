@@ -1,37 +1,37 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Virtual Commando contributors
 
-//! Log setup: the terminal when there is one, otherwise the journal.
-//! `RUST_LOG` overrides the default filter.
+//! The terminal when there is one, otherwise the journal. `RUST_LOG` overrides
+//! the default filter.
 
 use std::fs::File;
 use std::io::{self, IsTerminal};
 use std::os::fd::AsFd;
 use std::os::unix::fs::FileTypeExt;
 
-use tracing_subscriber::{EnvFilter, fmt, prelude::*};
+use tracing::Subscriber;
+use tracing_subscriber::registry::LookupSpan;
+use tracing_subscriber::{EnvFilter, Layer, fmt};
 
 const DEFAULT_FILTER: &str = "warn,virtual_commando=info";
 
-pub fn init() {
+pub fn layer<S>() -> Box<dyn Layer<S> + Send + Sync>
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+{
+    // For this layer only, so that our own log still gets everything.
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| DEFAULT_FILTER.into());
-    let registry = tracing_subscriber::registry().with(filter);
-
     if !stderr_is_watched()
         && let Ok(journal) = tracing_journald::layer()
     {
-        registry
-            .with(journal.with_syslog_identifier("virtual-commando".into()))
-            .init();
-        return;
+        let journal = journal.with_syslog_identifier("virtual-commando".into());
+        return journal.with_filter(filter).boxed();
     }
-    registry
-        .with(
-            fmt::layer()
-                .with_writer(io::stderr)
-                .with_ansi(io::stderr().is_terminal()),
-        )
-        .init();
+    fmt::layer()
+        .with_writer(io::stderr)
+        .with_ansi(io::stderr().is_terminal())
+        .with_filter(filter)
+        .boxed()
 }
 
 /// Whether someone will see stderr: it is a terminal, or was redirected to a

@@ -13,6 +13,7 @@ use gtk::{CompositeTemplate, glib, gsk};
 
 use crate::labels;
 use crate::library::{ConnectionState, LibraryTree, Node, VcConnection, VcTreeItem, VcVm};
+use crate::logging::steps::{N_, Step};
 use crate::widgets::{VcOsTile, set_dot_class, set_status_class};
 
 /// The width of one level, as set in `style.css`.
@@ -99,7 +100,8 @@ mod imp {
                 row,
                 move |_| {
                     if let Some(Node::Connection(connection)) = row.node() {
-                        connection.open();
+                        let step = Step::new("connection.open", N_("Connect again"));
+                        step.target(connection.uri()).run(|| connection.open());
                     }
                 }
             ));
@@ -141,7 +143,7 @@ impl VcSidebarRow {
             Node::Connection(connection)
             | Node::Networks(connection)
             | Node::Storage(connection) => (None, Some(connection)),
-            Node::Home | Node::Folder(..) | Node::Empty(_) => (None, None),
+            Node::Home | Node::Logs | Node::Folder(..) | Node::Empty(_) => (None, None),
         };
         imp.vm_signals.get().expect("constructed").set_target(vm);
         let connection_signals = imp.connection_signals.get().expect("constructed");
@@ -248,6 +250,7 @@ impl VcSidebarRow {
                 detail = count(connection.host().storage_pool_count);
                 labels::storage()
             }
+            Node::Logs => gettext("Logs"),
             Node::Empty(_) => {
                 imp.title.add_css_class("dimmed");
                 gettext("No virtual machines")

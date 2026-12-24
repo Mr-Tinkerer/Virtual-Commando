@@ -517,7 +517,7 @@ The provider returns a `SerialSource` (3.5): for libvirt, `vc-libvirt` opens `vi
 ## 9. Cross-cutting
 
 - **Errors:** one `VcError` type in `vc-core` with a provider-specific detail payload (for libvirt: error code, domain and message; for a REST provider: HTTP status and body), plus a short plain-language summary for the `AdwAlertDialog` (doc 03 §5). "Copy Details" copies the full chain, and the dialog shows the detail in a closed section. libvirt often reports every failed start with the same code, so `vc-libvirt::start_error` looks at the host itself: a missing address, port, network, image or USB device, no KVM. Only then it looks for well-known messages of QEMU, which are never translated.
-- **Logging:** `tracing`, with logs to the journal when run as a desktop app and to stderr in a terminal. M5.5 adds a log file, numbered steps that are followed through worker and job threads, a Logs page and reports ([07 · Logging](07-logging.md)).
+- **Logging:** `tracing`, with logs to the journal when run as a desktop app and to stderr in a terminal. Every run also has a log file with numbered steps, which are followed through worker and job threads. The Logs page shows it, and reports are made from it ([07 · Logging](07-logging.md)).
 - **Translations:** `gettext-rs`, set up from the first commit so strings never need retrofitting.
 - **Provider in messages:** error dialogs and toasts from a non-default provider name it ("Proxmox VE refused the request").
 - **Versions:** target libvirt 12.x (doc 02), with 11.3 as the minimum (10.1). Check `virConnectGetLibVersion` at connect time and hide features the host's libvirt can't do, rather than failing when they're used.

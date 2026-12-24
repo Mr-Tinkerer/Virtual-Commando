@@ -33,13 +33,14 @@ use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gettextrs::{gettext, ngettext};
 use gtk::{CompositeTemplate, glib};
+use tracing::{Instrument, Span};
 use virtual_commando_core::{GuestAddresses, PowerAction, VcError};
 use virtual_commando_libvirt::{
     ApplyReport, DiskSize, DomainEdit, DomainState, HostOptions, LibvirtConnection, Outcome,
     PoolOption, can_hot_plug,
 };
 use virtual_commando_xml::{
-    Change, Controller, DeviceRef, DiskSource, DomainDef, VolumeDef, Watchdog, WatchdogModel,
+    Change, Controller, DeviceRef, DiskSource, DomainDef, Item, VolumeDef, Watchdog, WatchdogModel,
     match_devices, undo, undo_all,
 };
 
@@ -47,6 +48,7 @@ use self::changes::{Group, Undo};
 use self::form::Form;
 use super::devices::{self, Description};
 use crate::library::{VcVm, watch};
+use crate::logging::steps::{self, N_, Step};
 use crate::main_view::VcMainView;
 use crate::widgets::VcXmlView;
 use crate::{errors, restart, settings, vm_actions};
@@ -221,7 +223,7 @@ pub fn open(parent: &gtk::Widget, vm: &VcVm, page: Option<&str>) -> VcHardwareEd
             move |_: VcVm| editor.force_close()
         ),
     );
-    glib::spawn_future_local(glib::clone!(
+    steps::spawn(glib::clone!(
         #[weak]
         editor,
         async move { editor.load().await }
@@ -269,12 +271,16 @@ fn why_it_stays(edit: &DomainEdit, device: &DeviceRef) -> Option<String> {
 impl VcHardwareEditor {
     #[template_callback]
     fn revert_clicked(&self) {
-        self.revert();
+        let step = Step::new("vm.revert-changes", N_("Take back the changes"));
+        step.vm(self.vm()).run(|| self.revert());
     }
 
     #[template_callback]
     fn restart_clicked(&self) {
-        self.spawn(|editor| async move { editor.apply_and_restart().await });
+        let step = Step::new("vm.apply-and-reboot", N_("Apply and reboot"));
+        step.vm(self.vm()).run(|| {
+            self.spawn(|editor| async move { editor.apply_and_restart().await });
+        });
     }
 
     fn set_up(&self) {
@@ -287,15 +293,21 @@ impl VcHardwareEditor {
             ));
         };
         on_click(&imp.add_button, add::open);
-        on_click(&imp.revert_button, Self::revert);
+        on_click(&imp.revert_button, Self::revert_clicked);
         on_click(&imp.apply_button, |editor| {
-            editor.spawn(|editor| async move {
-                editor.apply().await;
+            let step = Step::new("vm.apply", N_("Apply changes")).vm(editor.vm());
+            step.count(editor.imp().unsaved.borrow().len()).run(|| {
+                editor.spawn(|editor| async move {
+                    editor.apply().await;
+                });
             });
         });
         on_click(&imp.restart_button, Self::restart_clicked);
         on_click(&imp.shut_down_button, |editor| {
-            editor.spawn(|editor| async move { editor.shut_down().await });
+            let step = Step::new("vm.apply-and-shut-down", N_("Apply and shut down"));
+            step.vm(editor.vm()).run(|| {
+                editor.spawn(|editor| async move { editor.shut_down().await });
+            });
         });
         imp.list.connect_row_selected(glib::clone!(
             #[weak(rename_to = editor)]
@@ -352,7 +364,7 @@ impl VcHardwareEditor {
     }
 
     fn spawn<F: Future<Output = ()> + 'static>(&self, work: impl FnOnce(Self) -> F) {
-        glib::spawn_future_local(work(self.clone()));
+        steps::spawn(work(self.clone()));
     }
 
     pub fn vm(&self) -> &VcVm {
@@ -421,11 +433,9 @@ impl VcHardwareEditor {
         let calls = self.libvirt(|libvirt| (libvirt.host_options(&id), libvirt.disk_sizes(&id)));
         if let Ok((options, sizes)) = calls {
             // Without them, there is less to choose from.
-            match options.await {
-                Ok(options) => {
-                    self.imp().options.replace(options);
-                }
-                Err(error) => tracing::warn!("Unknown host: {}", error.full_text()),
+            // The call logs it if it fails.
+            if let Ok(options) = options.await {
+                self.imp().options.replace(options);
             }
             if let Ok(sizes) = sizes.await {
                 self.imp().disk_sizes.replace(sizes);
@@ -493,9 +503,8 @@ impl VcHardwareEditor {
             return;
         }
         self.spawn(|editor| async move {
-            if let Err(error) = editor.read_edit().await {
-                tracing::warn!("Could not read the settings again: {}", error.full_text());
-            }
+            // The call logs it if it fails.
+            let _ = editor.read_edit().await;
         });
     }
 
@@ -924,6 +933,9 @@ impl VcHardwareEditor {
         }
         dialog.set_response_appearance("now", adw::ResponseAppearance::Destructive);
         let response = dialog.choose_future(Some(self)).await;
+        let step = Step::new("vm.remove-device", N_("Question: remove the device?"));
+        let step = step.vm(self.vm()).target(title).answer(&response).start();
+        let _step = step.enter();
         if response == "cancel" {
             return;
         }
@@ -1005,6 +1017,8 @@ impl VcHardwareEditor {
     }
 
     pub fn undo(&self, what: &Undo) {
+        let step = Step::new("vm.undo-change", N_("Undo a waiting change"));
+        let _step = step.vm(self.vm()).start().entered();
         let Some(running) = self
             .imp()
             .state
@@ -1035,6 +1049,8 @@ impl VcHardwareEditor {
     }
 
     pub fn undo_all(&self) {
+        let step = Step::new("vm.undo-change", N_("Undo all waiting changes"));
+        let _step = step.vm(self.vm()).start().entered();
         let state = self.imp().state.borrow().clone();
         self.change_and_follow(|edit| {
             if let Some(state) = &state {
@@ -1068,6 +1084,7 @@ impl VcHardwareEditor {
         };
         imp.is_applying.set(true);
         self.update_buttons();
+        let parts = log_changes(&edit);
         let id = self.vm().id();
         let result = match self.libvirt(|libvirt| libvirt.apply_changes(&id, edit)) {
             Ok(call) => call.await,
@@ -1075,6 +1092,7 @@ impl VcHardwareEditor {
         };
         let result = match result {
             Ok(report) => {
+                log_report(&report, &parts);
                 self.show_report(&report);
                 self.read_disk_sizes().await;
                 // There can be new images now.
@@ -1186,16 +1204,79 @@ impl VcHardwareEditor {
             dialog.add_response("apply", &gettext("_Apply"));
             dialog.set_response_appearance("apply", adw::ResponseAppearance::Suggested);
             dialog.set_response_enabled("apply", can_apply);
-            match dialog.choose_future(Some(&editor)).await.as_str() {
+            let answer = dialog.choose_future(Some(&editor)).await;
+            let step = Step::new("vm.apply", N_("Question: apply the changes?"));
+            let step = step.vm(editor.vm()).answer(&answer).start();
+            match answer.as_str() {
                 "discard" => {
                     editor.force_close();
                 }
-                "apply" if editor.apply().await => {
+                "apply" if editor.apply().instrument(step).await => {
                     editor.force_close();
                 }
                 _ => {}
             }
         });
+    }
+}
+
+/// Logs each changed setting as a side step, because one click applies all.
+/// Returns them with what they are about.
+fn log_changes(edit: &DomainEdit) -> Vec<(Vec<Change>, Span)> {
+    let groups = changes::groups(edit.original(), &edit.definition, &edit.changes());
+    let mut parts = Vec::new();
+    for group in groups {
+        for line in group.lines {
+            let part = steps::part("change");
+            let (old, new) = if line.is_private() {
+                (None, None)
+            } else {
+                (Some(line.old), Some(line.new))
+            };
+            tracing::info!(
+                parent: &part, device = group.title, setting = line.label, old, new, "change"
+            );
+            let about = match line.undo {
+                Undo::Values(changes) => changes.into_iter().map(|(change, _)| change).collect(),
+                Undo::BootOrder => Vec::new(),
+            };
+            parts.push((about, part));
+        }
+    }
+    parts
+}
+
+/// Puts the result of each change next to it.
+fn log_report(report: &ApplyReport, parts: &[(Vec<Change>, Span)]) {
+    let log = |span: &Span, what: &str, outcome: &Outcome| match outcome {
+        Outcome::Applied => tracing::info!(parent: span, what, "applied"),
+        Outcome::Requested => tracing::info!(parent: span, what, "the guest was asked"),
+        Outcome::NextStart(None) => tracing::info!(parent: span, what, "waits for a shutdown"),
+        Outcome::NextStart(Some(error)) => tracing::warn!(
+            parent: span, what, "waits for a shutdown, because it failed now\n{}", error.log_text()
+        ),
+        Outcome::Failed(error) => {
+            tracing::error!(parent: span, what, "not applied\n{}", error.log_text());
+        }
+    };
+    let whole = Span::current();
+    for (change, outcome) in &report.changes {
+        let part = parts
+            .iter()
+            .find(|(about, _)| about.iter().any(|other| other.item == change.item));
+        let what = match &change.item {
+            Item::Setting(name) | Item::Metadata(name) => name.clone(),
+            Item::Device { old, new } => new
+                .as_ref()
+                .or(old.as_ref())
+                .map_or_else(String::new, |place| {
+                    format!("{} {}", place.tag, place.index)
+                }),
+        };
+        log(part.map_or(&whole, |(_, span)| span), &what, outcome);
+    }
+    for (disk, outcome) in &report.disks {
+        log(&whole, disk, outcome);
     }
 }
 

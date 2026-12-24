@@ -6,7 +6,7 @@
 
 This document turns the **P1 (Phase 1)** rows of doc 02 into an ordered list of milestones. Each milestone says what it builds, which crates it touches, which mockups it implements, how it is tested, and when it counts as done. The last section maps every P1 row in doc 02 to its milestone, so nothing falls through.
 
-**M0 to M5 and M7 are done (2026-12-22).** M5.5 is next, then M6.
+**M0 to M5, M5.5 and M7 are done (2026-12-24).** M6 is next.
 
 ---
 
@@ -20,7 +20,7 @@ This document turns the **P1 (Phase 1)** rows of doc 02 into an ordered list of 
 | **M3** ✓ | XML model and apply engine | `vc-xml`, `vc-libvirt` | L | Edits round-trip and apply as hot-plug or pending change, headless |
 | **M4** ✓ | App shell and library | `vc-app` | L | Sidebar, Home, tabs, Details (read-only), first-run checks |
 | **M5** ✓ | Lifecycle, power and jobs | `vc-core`, `vc-libvirt`, `vc-app` | M | Start/stop/suspend/delete/rename from the UI, Jobs card |
-| **M5.5** | Logging and reports | all | L | Every error shows the steps that led to it, and a report can be saved |
+| **M5.5** ✓ | Logging and reports | all | L | Every error shows the steps that led to it, and a report can be saved |
 | **M6** | SPICE console | `vc-console`, `vc-app` | XL | VMs run in a tab, fullscreen, input capture |
 | **M7** ✓ | Hardware editor and XML editor | `vc-xml`, `vc-libvirt`, `vc-app` | XL | Every P1 device editable, live vs. pending shown |
 | **M8** | Storage pools and virtual networks | `vc-xml`, `vc-libvirt`, `vc-app` | L | Networks and Storage tabs |

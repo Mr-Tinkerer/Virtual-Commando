@@ -176,3 +176,55 @@ row.read-only .suffixes {
 .xml-view textview gutter {
   background: transparent;
 }
+
+/* The Logs page. */
+.log {
+  background: none;
+}
+.log > row {
+  padding: 0;
+}
+.log-entry {
+  padding: 8px 12px;
+  min-height: 24px;
+  border-top: 1px solid var(--card-shade-color);
+}
+.log > row:first-child .log-entry {
+  border-top: none;
+}
+.log-arrow {
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+}
+.log-line {
+  padding: 3px 12px;
+}
+.log-line.detail {
+  padding-left: 60px;
+}
+.log-more {
+  padding: 0 12px 8px 60px;
+}
+.log-qemu {
+  padding: 12px;
+  margin: 6px 0 9px;
+}
+.log-error {
+  background: alpha(var(--error-bg-color), 0.1);
+}
+.log-error.log-line label:last-child,
+.log-error > image {
+  color: var(--error-color);
+}
+.log-warning.log-line label:last-child,
+.log-warning > image {
+  color: var(--warning-color);
+}
+.report textview,
+.report textview > text {
+  background: transparent;
+}
+.log .monospace {
+  font-size: 0.85em;
+}

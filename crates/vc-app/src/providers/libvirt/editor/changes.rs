@@ -30,6 +30,18 @@ pub struct Line {
     pub undo: Undo,
 }
 
+impl Line {
+    /// Whether the log only says that it changed. A description is a text for
+    /// the user, like the notes.
+    pub fn is_private(&self) -> bool {
+        let is_description = |change: &Change| change.item == Item::Setting("description".into());
+        match &self.undo {
+            Undo::Values(changes) => changes.iter().any(|(change, _)| is_description(change)),
+            Undo::BootOrder => false,
+        }
+    }
+}
+
 /// The lines about one device, or one page of settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Group {

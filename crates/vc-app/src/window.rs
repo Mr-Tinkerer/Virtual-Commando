@@ -57,7 +57,9 @@ pub fn new(app: &gtk::Application, view: &VcMainView) -> gtk::Window {
         update_title_bar,
         move |_| update_title_bar()
     ));
-    settings.connect_changed(Some("system-title-bar"), move |_, _| update_title_bar());
+    settings.connect_changed(Some("system-title-bar"), move |_, key| {
+        settings::effect(key, "title bar switched", &update_title_bar);
+    });
 
     window.connect_close_request(glib::clone!(
         #[weak]

@@ -9,6 +9,7 @@ use gtk::{gio, glib};
 use virtual_commando_core::AppMetadata;
 
 use crate::library::VcVm;
+use crate::logging::steps::{self, N_, Step};
 use crate::main_view::VcMainView;
 use crate::{errors, vm_icon};
 
@@ -48,7 +49,12 @@ pub fn ask(view: &VcMainView, vm: &VcVm) {
             dialog,
             move |_| {
                 dialog.close();
-                set(&view, &vm, icon.clone());
+                set(
+                    &view,
+                    &vm,
+                    icon.clone(),
+                    icon.as_deref().unwrap_or("detected"),
+                );
             }
         ));
     };
@@ -103,15 +109,15 @@ pub fn ask(view: &VcMainView, vm: &VcVm) {
         dialog,
         move |_| {
             let vm = vm.clone();
-            glib::spawn_future_local(async move {
+            steps::spawn(async move {
                 let Some(file) = choose_file(&view).await else {
                     return;
                 };
                 dialog.close();
                 match vm_icon::read_image(&file).await {
-                    Ok(icon) => set(&view, &vm, Some(icon)),
+                    Ok(icon) => set(&view, &vm, Some(icon), "own image"),
                     Err(error) => {
-                        tracing::warn!("Could not read an image: {error}");
+                        tracing::warn!("could not read an image: {error}");
                         view.show_toast(&gettext("This file is not an image that works here"));
                     }
                 }
@@ -162,12 +168,16 @@ async fn choose_file(view: &VcMainView) -> Option<gio::File> {
     dialog.open_future(window.as_ref()).await.ok()
 }
 
-fn set(view: &VcMainView, vm: &VcVm, icon: Option<String>) {
+/// `name` is for the log.
+fn set(view: &VcMainView, vm: &VcVm, icon: Option<String>, name: &str) {
     let Some(provider) = vm.connection().and_then(|connection| connection.provider()) else {
         return;
     };
+    let step = Step::new("vm.change-icon", N_("Change the icon"));
+    let step = step.vm(vm).target(name).start();
+    let _step = step.enter();
     let work = provider.set_app_metadata(&vm.id(), AppMetadata::Icon(icon));
-    glib::spawn_future_local(glib::clone!(
+    steps::spawn(glib::clone!(
         #[weak]
         view,
         async move {

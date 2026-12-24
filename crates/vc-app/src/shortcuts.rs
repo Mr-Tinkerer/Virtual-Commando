@@ -74,6 +74,7 @@ fn groups() -> [(String, Vec<Shortcut>); 4] {
         (
             gettext("General"),
             vec![
+                shortcut("win.logs", &["<Control><Shift>l"], || gettext("Logs")),
                 shortcut("win.preferences", &["<Control>comma"], || {
                     gettext("Preferences")
                 }),

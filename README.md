@@ -15,11 +15,11 @@ A Linux desktop app for managing QEMU/KVM virtual machines through libvirt. It a
 
 ## Status
 
-**The app shows your virtual machines, turns them on and off and changes their hardware, but can't create them or show their screen yet** (milestones M1 to M5 and M7 are finished).
+**The app shows your virtual machines, turns them on and off and changes their hardware, but can't create them or show their screen yet** (milestones M1 to M5, M5.5 and M7 are finished).
 
-- **Works now:** a sidebar with your system and user VMs in folders, search, tabs, a Home page with the state of every VM and how busy the host is, a Details page for each VM, starting, pausing, shutting down, suspending and forcing off VMs, renaming them together with their disks and snapshot files, even while they run, starting them with the host, deleting them together with their disks, sorting them into folders, giving them notes and icons, changing their hardware with forms or as XML while they run or are off (what has to wait for a shutdown is listed and can be undone, and Apply & Reboot restarts the VM for it), reconnecting when libvirt restarts, and a first-run check that can fix common setup problems. Changes made with other tools, such as `virsh` or virt-manager, show up within a second.
-- **Not tested yet:** adding and removing devices on real KVM while a guest runs, passing a real USB device to a VM, and asking for the administrator's password to fix a setup problem.
-- **Next:** logging, so that errors show the steps that led to them ([M5.5](planning/06-P1-roadmap.md#m55--logging-and-reports)), then the console ([M6](planning/06-P1-roadmap.md#m6--spice-console)), and storage pools and virtual networks ([M8](planning/06-P1-roadmap.md#m8--storage-pools-and-virtual-networks)).
+- **Works now:** a sidebar with your system and user VMs in folders, search, tabs, a Home page with the state of every VM and how busy the host is, a Details page for each VM, starting, pausing, shutting down, suspending and forcing off VMs, renaming them together with their disks and snapshot files, even while they run, starting them with the host, deleting them together with their disks, sorting them into folders, giving them notes and icons, changing their hardware with forms or as XML while they run or are off (what has to wait for a shutdown is listed and can be undone, and Apply & Reboot restarts the VM for it), reconnecting when libvirt restarts, a first-run check that can fix common setup problems, and a Logs page that shows what you did, what came of it and what went wrong, can add QEMU's own log after the administrator's password, and saves reports for bug reports with private details replaced. Changes made with other tools, such as `virsh` or virt-manager, show up within a second.
+- **Not tested yet:** adding and removing devices on real KVM while a guest runs, passing a real USB device to a VM, asking for the administrator's password to fix a setup problem, and the logs on Wayland, with real KVM guests and on other systems than Ubuntu 26.04.
+- **Next:** the console ([M6](planning/06-P1-roadmap.md#m6--spice-console)), and storage pools and virtual networks ([M8](planning/06-P1-roadmap.md#m8--storage-pools-and-virtual-networks)).
 
 ## Building
 
@@ -45,7 +45,7 @@ meson compile -C build
 meson devenv -C build ./virtual-commando
 ```
 
-Run like this, the password dialog for renaming the files of a VM shows a command instead of a sentence. `sudo meson install -C build` installs the app together with the file that has the sentence. Run it again after an update. It also adds the app to the launcher.
+Run like this, QEMU's logs of system VMs can't be unlocked, and the password dialog for renaming the files of a VM shows a command instead of a sentence. `sudo meson install -C build` installs the app together with the file that has the sentence. Run it again after an update. It also adds the app to the launcher.
 
 `packaging/build.sh` builds a Debian, Ubuntu, Fedora or Arch package from a release tarball, using Docker:
 

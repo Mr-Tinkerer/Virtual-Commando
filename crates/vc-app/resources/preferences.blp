@@ -91,6 +91,25 @@ template $VcPreferences: Adw.PreferencesDialog {
         };
       }
     }
+
+    Adw.PreferencesGroup {
+      title: _("Help With Problems");
+
+      Adw.ActionRow {
+        title: _("Logs");
+        subtitle: _("What the app did, and what went wrong");
+        activatable: true;
+        activated => $open_logs() swapped;
+
+        [suffix]
+        Image {
+          icon-name: "go-next-symbolic";
+          accessibility {
+            hidden: true;
+          }
+        }
+      }
+    }
   }
 
   Adw.PreferencesPage {

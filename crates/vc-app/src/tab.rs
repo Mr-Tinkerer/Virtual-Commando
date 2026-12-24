@@ -16,6 +16,7 @@ use gtk::glib;
 use crate::labels;
 use crate::library::{ConnectionState, Library, Node, VcConnection, VcVm};
 use crate::library_page::VcLibraryPage;
+use crate::logs_page::VcLogsPage;
 use crate::vm_page::VcVmPage;
 use crate::widgets::status_icon;
 
@@ -110,7 +111,7 @@ impl VcTab {
             | Node::Storage(connection)
             | Node::Folder(connection, _)
             | Node::Empty(connection) => (None, Some(connection.clone())),
-            Node::Home => (None, None),
+            Node::Home | Node::Logs => (None, None),
         };
         let child: gtk::Widget = match &node {
             Node::Vm(vm) => VcVmPage::new(vm).upcast(),
@@ -124,6 +125,7 @@ impl VcTab {
                 "drive-harddisk-symbolic",
                 &gettext("This version can't show storage pools yet."),
             ),
+            Node::Logs => VcLogsPage::new(library).upcast(),
             Node::Home | Node::Connection(_) | Node::Folder(..) | Node::Empty(_) => {
                 let page = VcLibraryPage::new(library, connection.as_ref());
                 page.connect_open_vm(glib::clone!(
@@ -174,6 +176,7 @@ impl VcTab {
     pub fn title(&self) -> String {
         match self.node() {
             Node::Home => gettext("Home"),
+            Node::Logs => gettext("Logs"),
             Node::Connection(connection)
             | Node::Folder(connection, _)
             | Node::Empty(connection) => connection.label(),
@@ -205,19 +208,28 @@ impl VcTab {
                 title.set_title(&labels::storage());
                 title.set_subtitle(&connection.provider_name());
             }
-            _ => {}
+            _ => {
+                title.set_title(&self.title());
+                title.set_subtitle("");
+            }
         }
         title.clone().upcast()
     }
 
     /// For the start of the header bar.
     pub fn start_widget(&self) -> Option<gtk::Widget> {
-        self.vm_page().map(|page| page.start_widget())
+        let logs = self.logs_page().map(|page| page.start_widget());
+        logs.or_else(|| Some(self.vm_page()?.start_widget()))
     }
 
     /// For the end of the header bar.
     pub fn end_widget(&self) -> Option<gtk::Widget> {
-        self.library_page().map(|page| page.end_widget())
+        let logs = self.logs_page().map(|page| page.end_widget());
+        logs.or_else(|| Some(self.library_page()?.end_widget()))
+    }
+
+    pub fn logs_page(&self) -> Option<VcLogsPage> {
+        self.child().and_downcast()
     }
 
     fn library_page(&self) -> Option<VcLibraryPage> {
@@ -236,6 +248,7 @@ impl VcTab {
         page.set_icon(
             match self.node() {
                 Node::Home => icon("go-home-symbolic"),
+                Node::Logs => icon("text-x-generic-symbolic"),
                 Node::Vm(_) => icon("video-display-symbolic"),
                 Node::Networks(_) => icon("network-wired-symbolic"),
                 Node::Storage(_) => icon("drive-harddisk-symbolic"),

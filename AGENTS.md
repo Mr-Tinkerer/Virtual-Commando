@@ -17,7 +17,7 @@ The planning docs are the source of truth. Read the ones your task touches:
 | [03 · UX design](planning/03-ux-design.md) and [mockups](planning/mockups/) | building or changing any UI |
 | [04 · Architecture](planning/04-architecture.md) | writing any code |
 | [05 · License](planning/05-license.md) | adding a dependency, artwork or copied code |
-| [07 · Logging](planning/07-logging.md) | working on M5.5, or logging anything |
+| [07 · Logging](planning/07-logging.md) | adding or changing a feature, because all of them are logged |
 
 If the code has to differ from a doc, update the doc in the same commit. If that would change a decision the doc marks as decided, ask the owner first.
 
@@ -99,7 +99,7 @@ These are the rules that are easiest to break by accident. Doc 04 has the full r
 - **No Tokio.** Use threads and `async-channel`.
 - **Make every user-visible string translatable.**
 - **Error messages are in plain words.** A `VcError` summary says what is wrong, and a `FixIt` what to do about it, if possible with a button that leads there. Never put the text of libvirt, QEMU or another program into them. It belongs in the `ErrorDetail`, which the dialog shows in a closed Details section and copies with Copy Details. When you see an error whose summary does not explain it, add a better one (doc 03, section 5).
-- **Every new or changed feature is part of the logs,** in the same commit. Its actions are steps, what one click performs at once are side steps, and its errors, results and state changes are logged. When you change a feature, check that its log lines still say what it does. Never log passwords, whole XML definitions or what is typed into a VM. [Doc 07](planning/07-logging.md) has the details. Until M5.5 has built the steps, use plain `tracing`.
+- **Every new or changed feature is part of the logs,** in the same commit. Its actions are steps (`Step` and `steps::spawn` in `logging/steps.rs`), what one click performs at once are side steps (`steps::part`), and its errors, results and state changes are logged. libvirt calls get a named `Call`, and other programs run through `command.rs`. When you change a feature, check that its log lines still say what it does. Never log passwords, whole XML definitions or what is typed into a VM. [Doc 07](planning/07-logging.md) has the details.
 - **UI works in light and dark**, and every icon-only button has a tooltip and an accessible label.
 - Always write "libmks (Beta)" in the UI, including the "(Beta)".
 - Every source file starts with `SPDX-License-Identifier: GPL-3.0-or-later` and the copyright line from [CONTRIBUTING.md](CONTRIBUTING.md#license). If you copy code from virt-manager, keep its copyright notices.

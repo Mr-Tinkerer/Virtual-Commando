@@ -10,6 +10,7 @@ use gtk::{CompositeTemplate, glib};
 use virtual_commando_core::AppMetadata;
 
 use crate::library::{VcVm, watch};
+use crate::logging::steps::{self, N_, Step};
 use crate::{errors, vm_actions};
 
 mod imp {
@@ -163,9 +164,12 @@ impl VcNotesGroup {
             return;
         };
         let notes = Some(text).filter(|text| !text.is_empty());
+        // Not what they say, because that is private.
+        let step = Step::new("vm.notes", N_("Save the notes")).vm(vm).start();
+        let _step = step.enter();
         let work = provider.set_app_metadata(&vm.id(), AppMetadata::Notes(notes));
         imp.save.set_sensitive(false);
-        glib::spawn_future_local(glib::clone!(
+        steps::spawn(glib::clone!(
             #[weak(rename_to = group)]
             self,
             async move {
