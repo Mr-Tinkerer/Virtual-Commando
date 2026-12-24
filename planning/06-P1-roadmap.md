@@ -6,7 +6,7 @@
 
 This document turns the **P1 (Phase 1)** rows of doc 02 into an ordered list of milestones. Each milestone says what it builds, which crates it touches, which mockups it implements, how it is tested, and when it counts as done. The last section maps every P1 row in doc 02 to its milestone, so nothing falls through.
 
-**M0 to M5, M5.5 and M7 are done (2026-12-24).** M6 is next.
+**M0 to M7 are done (2026-12-24).** M8 is next.
 
 ---
 
@@ -21,7 +21,7 @@ This document turns the **P1 (Phase 1)** rows of doc 02 into an ordered list of 
 | **M4** ✓ | App shell and library | `vc-app` | L | Sidebar, Home, tabs, Details (read-only), first-run checks |
 | **M5** ✓ | Lifecycle, power and jobs | `vc-core`, `vc-libvirt`, `vc-app` | M | Start/stop/suspend/delete/rename from the UI, Jobs card |
 | **M5.5** ✓ | Logging and reports | all | L | Every error shows the steps that led to it, and a report can be saved |
-| **M6** | SPICE console | `vc-console`, `vc-app` | XL | VMs run in a tab, fullscreen, input capture |
+| **M6** ✓ | SPICE console | `vc-console`, `vc-app` | XL | VMs run in a tab, fullscreen, input capture |
 | **M7** ✓ | Hardware editor and XML editor | `vc-xml`, `vc-libvirt`, `vc-app` | XL | Every P1 device editable, live vs. pending shown |
 | **M8** | Storage pools and virtual networks | `vc-xml`, `vc-libvirt`, `vc-app` | L | Networks and Storage tabs |
 | **M9** | Create VM wizard | `libosinfo`, `vc-xml`, `vc-libvirt`, `vc-app` | L | ISO to running VM in under a minute (flow 4.1) |
@@ -230,6 +230,18 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 **Exit:** doc 07 §11. In short: a failed start, a killed app and a saved report can each be explained without a terminal.
 
 ### M6 · SPICE console
+
+**Done 2026-12-24,** except for the checks on a real machine below. What later milestones need to know:
+
+- **The console tab** is `VcConsolePage` in `vc-app/src/console.rs`, and the widget is `SpiceConsole` in `vc-console` (doc 04 §7). M12 adds another `ConsoleView` and the choice between them. A VM's tab opens on Console.
+- **A provider fills in the status bar and the USB menu** through `ProviderUi::status_devices`, `quick_action`, `usb_devices` and `set_usb`.
+- **`VmSummary` has `displays`, `has_nvram` and `run`,** and `Connection` has `device_activity`, which M12 can use for its graphs.
+- **`PowerButtons`** in `widgets/` is the pair of power buttons. The header and the fullscreen toolbar both use it.
+- **Shortcuts of the app don't work while the input is captured,** except those in `set_reserved_shortcuts`: fullscreen for now.
+- **The boot menu is not a start option,** because libvirt can't turn it on for one start. It is a setting of the VM.
+- **Snapshots in the fullscreen toolbar** come with M10, and the Console Type group in Preferences with M12. Clipboard sharing and sound are P2.
+- **The hint in the status bar is cut off** when the window has no room for it.
+- **Checked with a Linux desktop guest** and software emulation, on X11 and on Wayland (Weston): the picture, typing, both kinds of pointer, capturing and releasing in every way, guest resize, scaling, fullscreen, Send Keys, pasting text, ejecting a CD, unplugging the network, pausing, suspending, restoring, and a lost connection. **Not tested yet:** anything on KVM or a GPU (dmabuf frames), a Windows guest, KDE Plasma, Niri, and giving a real USB device to a VM.
 
 **Builds:** `vc-console` with `ConsoleView` and `SpiceConsole` (doc 04 §7), the default console for every VM. Mockups: 02, 10, 13b (Input and Display groups).
 

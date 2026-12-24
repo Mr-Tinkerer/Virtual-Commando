@@ -46,12 +46,25 @@ pub fn new(app: &gtk::Application, view: &VcMainView) -> gtk::Window {
             let is_wanted = settings::app().boolean("system-title-bar");
             let is_drawn = is_wanted && desktop_draws_title_bars();
             set_drawn_by_desktop(&window, own_class, is_drawn);
-            layout.set_reveal_top_bars(is_wanted && !is_drawn);
+            let has_bar = is_wanted && !is_drawn && !view.is_fullscreen();
+            layout.set_reveal_top_bars(has_bar);
             view.set_window_buttons(!is_wanted);
         }
     );
     update_title_bar();
     // GTK tells the desktop about its own title bar when it is shown.
+    window.connect_fullscreened_notify(glib::clone!(
+        #[weak]
+        view,
+        #[strong]
+        update_title_bar,
+        move |window| {
+            if !window.is_fullscreen() {
+                view.leave_fullscreen();
+            }
+            update_title_bar();
+        }
+    ));
     window.connect_realize(glib::clone!(
         #[strong]
         update_title_bar,
@@ -69,9 +82,51 @@ pub fn new(app: &gtk::Application, view: &VcMainView) -> gtk::Window {
         move |window| view.ask_before_closing(window.upcast_ref()).into()
     ));
 
+    window.add_controller(console_keys(&window, view));
+
     view.add_actions_to(&window);
     view.update_header();
     window.upcast()
+}
+
+/// Hands all keys to the console before anything else sees them, because they
+/// belong to the VM while it has the input.
+fn console_keys(window: &adw::ApplicationWindow, view: &VcMainView) -> gtk::EventControllerKey {
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let is_for_console = |window: &adw::ApplicationWindow| {
+        let focus = gtk::prelude::GtkWindowExt::focus(window);
+        let in_popover =
+            focus.is_some_and(|focus| focus.ancestor(gtk::Popover::static_type()).is_some());
+        window.visible_dialog().is_none() && !in_popover
+    };
+    keys.connect_key_pressed(glib::clone!(
+        #[weak]
+        window,
+        #[weak]
+        view,
+        #[upgrade_or]
+        glib::Propagation::Proceed,
+        move |_, key, code, state| {
+            if is_for_console(&window) {
+                view.handle_key(true, key, code, state)
+            } else {
+                glib::Propagation::Proceed
+            }
+        }
+    ));
+    keys.connect_key_released(glib::clone!(
+        #[weak]
+        window,
+        #[weak]
+        view,
+        move |_, key, code, state| {
+            if is_for_console(&window) {
+                let _ = view.handle_key(false, key, code, state);
+            }
+        }
+    ));
+    keys
 }
 
 /// GTK only adds a title bar to a plain window where the desktop does not.

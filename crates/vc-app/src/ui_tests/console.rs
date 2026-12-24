@@ -1,0 +1,230 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+//! The Console view, as far as it goes without a real screen.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use virtual_commando_core::{ConsoleKind, PowerAction};
+
+use super::*;
+use crate::console::VcConsolePage;
+use crate::library::{Status, VcVm};
+
+fn open_vm(state: VmState) -> (App, VcVm, VmId) {
+    set_up();
+    let app = App::new(FakeProvider::full_capabilities());
+    let id = app.host.add_vm("web", state);
+    app.start();
+    app.view.open(app.vm(&id), true);
+    settle();
+    let vm = app.connection.vm(&id).expect("the VM");
+    (app, vm, id)
+}
+
+fn console(app: &App) -> VcConsolePage {
+    let page = app.view.current_tab().and_then(|tab| tab.vm_page());
+    page.expect("the tab of a VM").console().clone()
+}
+
+/// Lets the app connect to a screen that does not answer, and counts how often
+/// it tries.
+fn silent_display(app: &App) -> Arc<AtomicUsize> {
+    let count = Arc::new(AtomicUsize::new(0));
+    let opened = Arc::clone(&count);
+    app.host.set_display(Arc::new(move || {
+        opened.fetch_add(1, Ordering::Relaxed);
+        let (ours, _) = std::os::unix::net::UnixStream::pair().unwrap();
+        Box::pin(std::future::ready(Ok(ours.into())))
+    }));
+    count
+}
+
+#[gtk::test]
+fn a_vm_opens_on_its_console() {
+    let (app, vm, id) = open_vm(VmState::Off);
+    let page = app.view.current_tab().unwrap().vm_page().unwrap();
+    assert_eq!(page.visible_view().as_deref(), Some("console"));
+    let console = console(&app);
+    let shows = |text: &str| has_text(&console, text);
+    assert!(shows("Start"));
+    assert!(shows("Start Options"));
+    assert!(!shows("Discard Saved State"));
+
+    app.host.change_vm(&id, |vm| vm.has_saved_state = true);
+    settle();
+    assert!(shows("Restore"));
+    assert!(shows("Discard Saved State"));
+
+    app.vm_action("start-paused").activate(None);
+    wait_until(|| vm.status() == Status::Paused && vm.busy().is_none());
+    settle();
+    assert!(shows("Resume"));
+    assert!(!shows("Start Options"));
+    app.vm_action("run").activate(None);
+    wait_until(|| vm.status() == Status::Running && vm.busy().is_none());
+    settle();
+    assert!(!shows("Resume"));
+}
+
+#[gtk::test]
+fn starting_with_a_new_nvram_asks_every_time() {
+    let (app, vm, id) = open_vm(VmState::Off);
+    let action = || app.vm_action("start-with-new-nvram");
+    assert!(!action().is_enabled(), "it has no NVRAM");
+    app.host.change_vm(&id, |vm| vm.has_nvram = true);
+    settle();
+    action().activate(None);
+    settle();
+    let dialog = app.dialog().and_downcast::<adw::AlertDialog>();
+    let dialog = dialog.expect("the question");
+    dialog.emit_by_name_with_details::<()>("response", glib::Quark::from_str("go"), &[&"go"]);
+    dialog.force_close();
+    wait_until(|| vm.status() == Status::Running);
+}
+
+#[gtk::test]
+fn it_says_why_there_is_no_screen() {
+    let (app, _, id) = open_vm(VmState::Running);
+    let console = console(&app);
+    let show = |displays: Vec<ConsoleKind>| {
+        app.host.change_vm(&id, |vm| vm.displays = displays);
+        settle();
+        texts(&console)
+    };
+    let has = |texts: &[String], text: &str| texts.iter().any(|other| other == text);
+    let found = show(Vec::new());
+    assert!(has(&found, "No Screen"), "{found:?}");
+    assert!(has(&found, "Open Settings"), "{found:?}");
+    let found = show(vec![ConsoleKind::Vnc]);
+    assert!(has(&found, "Can't Show This Display"), "{found:?}");
+    let found = show(vec![ConsoleKind::Vnc, ConsoleKind::Spice]);
+    assert!(!has(&found, "Can't Show This Display"), "{found:?}");
+
+    // As on Ubuntu without the package.
+    app.host.set_capabilities(Capabilities {
+        consoles: vec![ConsoleKind::Vnc],
+        ..FakeProvider::full_capabilities()
+    });
+    app.host.change_vm(&id, |vm| vm.state = VmState::Off);
+    settle();
+    let found = texts(&console);
+    assert!(has(&found, "SPICE Is Missing"), "{found:?}");
+}
+
+#[gtk::test]
+fn a_lost_screen_can_be_opened_again() {
+    let (app, _, id) = open_vm(VmState::Off);
+    let console = console(&app);
+    let count = silent_display(&app);
+    let is_lost = || has_text(&console, "Reconnect");
+    app.vm_action("run").activate(None);
+    wait_until(is_lost);
+    let tries = count.load(Ordering::Relaxed);
+    assert!(tries > 0);
+
+    // The VM was off for a moment, but there was no time to see that.
+    app.host.change_vm(&id, |vm| vm.run = Some("2".into()));
+    wait_until(|| count.load(Ordering::Relaxed) > tries);
+    wait_until(is_lost);
+
+    app.host.change_vm(&id, |vm| vm.state = VmState::Off);
+    wait_until(|| !is_lost());
+}
+
+#[gtk::test]
+fn fullscreen_leaves_only_the_console() {
+    let (app, vm, _) = open_vm(VmState::Running);
+    let imp = app.view.imp();
+    let console = console(&app);
+    let toolbar = || console.is_fullscreen() && has_text(&console, "web");
+    let check = |is_fullscreen: bool| {
+        settle();
+        assert_eq!(app.view.is_fullscreen(), is_fullscreen);
+        assert_eq!(console.is_fullscreen(), is_fullscreen);
+        assert_eq!(imp.content.reveals_top_bars(), !is_fullscreen);
+        assert_eq!(imp.split_view.shows_sidebar(), !is_fullscreen);
+    };
+    check(false);
+    app.run("win.fullscreen");
+    check(true);
+    wait_until(toolbar);
+    app.run("win.fullscreen");
+    check(false);
+
+    // Everything else needs the rest of the window.
+    app.run("win.fullscreen");
+    app.run("win.show-details");
+    check(false);
+    app.run("win.fullscreen");
+    check(true);
+    let page = app.view.current_tab().unwrap().vm_page().unwrap();
+    assert_eq!(page.visible_view().as_deref(), Some("console"));
+    app.run("win.home");
+    check(false);
+    assert!(!app.is_enabled("fullscreen"));
+
+    app.view.open(Node::Vm(vm), true);
+    app.run("win.fullscreen");
+    app.run("win.close-tab");
+    settle();
+    assert!(!app.view.is_fullscreen());
+    assert!(imp.content.reveals_top_bars());
+}
+
+#[gtk::test]
+fn the_buttons_move_on_a_narrow_window() {
+    let (app, _, _) = open_vm(VmState::Running);
+    let console = console(&app);
+    let bar = app.view.imp().header.get();
+    let header = || console.imp().header.clone();
+    assert!(header().is_ancestor(&bar));
+    app.window.set_default_size(420, 600);
+    wait_until(|| app.view.imp().split_view.is_collapsed());
+    settle();
+    assert!(header().is_ancestor(&console));
+    app.window.set_default_size(1200, 700);
+    wait_until(|| !app.view.imp().split_view.is_collapsed());
+    settle();
+    assert!(header().is_ancestor(&bar));
+}
+
+#[gtk::test]
+fn one_way_to_release_the_input_stays() {
+    set_up();
+    let app = App::new(FakeProvider::full_capabilities());
+    let preferences = VcPreferences::default();
+    preferences.present(Some(&app.view));
+    let imp = preferences.imp();
+    let can_clear = || {
+        [&imp.capture_clear, &imp.toggle_clear]
+            .map(|clear| clear.is_visible() && clear.is_sensitive())
+    };
+    assert_eq!(can_clear(), [true, true]);
+    imp.toggle_clear.emit_clicked();
+    assert_eq!(can_clear(), [false, false]);
+    let settings = crate::console::capture_settings();
+    assert_eq!(settings.toggle, None);
+    assert_eq!(Some(settings.release()), settings.capture);
+    settings::app().reset("console-toggle-shortcut");
+    assert_eq!(can_clear(), [true, true]);
+    preferences.force_close();
+}
+
+#[gtk::test]
+fn start_options_need_a_host_that_can_do_them() {
+    let (app, _, _) = open_vm(VmState::Off);
+    // The host cannot do it, so it must not be there at all.
+    let mut capabilities = FakeProvider::full_capabilities();
+    let start_options = [PowerAction::StartPaused, PowerAction::StartWithNewNvram];
+    capabilities
+        .power
+        .retain(|action| !start_options.contains(action));
+    app.host.set_capabilities(capabilities);
+    app.host.lose_connection();
+    wait_until(|| app.connection.state() == ConnectionState::Lost);
+    wait_until(|| app.connection.state() == ConnectionState::Connected);
+    settle();
+    assert!(has_text(&console(&app), "Start"));
+    assert!(!has_text(&console(&app), "Start Options"));
+}

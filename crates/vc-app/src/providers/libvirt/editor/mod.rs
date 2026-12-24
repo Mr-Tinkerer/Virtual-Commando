@@ -46,6 +46,7 @@ use virtual_commando_xml::{
 
 use self::changes::{Group, Undo};
 use self::form::Form;
+pub use self::other::usb_label;
 use super::devices::{self, Description};
 use crate::library::{VcVm, watch};
 use crate::logging::steps::{self, N_, Step};

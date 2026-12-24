@@ -132,7 +132,7 @@ Selecting a connection row in the sidebar (for example "This Computer") opens th
   - Take Snapshot (Ctrl+M) and Revert to Current Snapshot.
   - **View switcher** in the center: Console, Details, Snapshots (Ctrl+1/2/3).
   - Send Keys menu, USB devices menu (lists host USB devices with checkboxes for redirection), Fullscreen, Settings (opens the hardware editor, Ctrl+D), "⋮" menu (Clone, Export, Rename, Move to Folder, Delete…).
-- **Status bar** (console view only): how to capture and release input, guest resolution, device activity icons (disk, CD, network, USB, sound; hover for details, click for a quick menu such as Eject or Disconnect), and the guest agent indicator.
+- **Status bar** (console view only): how to capture and release input, guest resolution, device activity icons (disk, CD, network, USB, sound; hover for details, click for a quick menu such as Eject or Disconnect), and the guest agent indicator. In a narrow window, Send Keys, USB devices and Fullscreen move from the header to this bar, and the bar only has icons.
 - **Console backend:** every VM uses `spice-gtk` ("Compatible") by default for now, and remote VMs always do. Local VMs can opt into `libmks (Beta)` ("Fast"), which the UI always labels as beta (doc 01). Users can switch in two places:
   - **Preferences › Console** sets the default for all local VMs: Compatible (SPICE), the default, or Fast · libmks (Beta).
   - **VM Settings › Display › Console type** overrides it for one VM (mockup below). It shows the current app default, and it's greyed out for remote VMs, which always use SPICE.
@@ -141,7 +141,7 @@ Selecting a connection row in the sidebar (for example "This Computer") opens th
 
   ![Console type setting](mockups/06c-console-type.png)
 - **Input capture:** both styles work out of the box. Capture by clicking inside, pressing Ctrl+G (Workstation) or pressing Ctrl+Alt (virt-manager). Release with Ctrl+Alt, which works in both styles. Each key is configurable in Preferences, and either one can be turned off. While captured, the status bar hint turns green and says how to release. App shortcuts don't fire while captured, except the release combo.
-- **When the VM is off**, the console area shows the last frame dimmed with a large "Start" pill button and a "Start Options" link (start paused, reset NVRAM, boot menu). When suspended, the button says "Restore" with "Discard Saved State" below.
+- **When the VM is off**, the console area shows the last frame dimmed with a large "Start" pill button and a "Start Options" link (start paused, reset the UEFI settings; the boot menu is a setting of the VM, under Boot, because libvirt can't turn it on for one start). When suspended, the button says "Restore" with "Discard Saved State" below.
 - **Headless VMs** (no graphics device) open on a serial console in a VTE terminal instead (P2).
 
 ![Power menu](mockups/02b-power-menu.png)
@@ -153,7 +153,7 @@ The power menu groups graceful actions first (Shut Down, Reboot, Suspend to Disk
 ![Fullscreen with hover toolbar](mockups/10-fullscreen-console.png)
 
 - Fullscreen (Ctrl+Alt+Enter or F11 when not captured) hides the whole window. Moving the pointer to the top edge reveals a floating OSD toolbar (libadwaita `osd` style): VM name, pause, power menu, snapshot, send keys, USB, scale, the capture state, and Leave Fullscreen.
-- The toolbar hides after 2 s without hover. It can be pinned in Preferences.
+- The toolbar hides after 2 s without hover. It also shows itself for a moment when fullscreen starts. It can be pinned in Preferences.
 - The Send Keys menu (shown open) has the common combos plus a "Custom Key Combo…" recorder and "Paste Clipboard as Keystrokes" for guests without a clipboard agent.
 
 ### 3.4 VM tab · Details

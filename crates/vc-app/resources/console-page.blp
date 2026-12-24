@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+using Gtk 4.0;
+using Adw 1;
+
+template $VcConsolePage: Adw.Bin {
+  child: Box {
+    orientation: vertical;
+
+    Adw.Banner banner {
+      button-label: _("Reconnect");
+    }
+
+    Overlay {
+      vexpand: true;
+
+      child: ScrolledWindow {
+        styles [
+          "console-backdrop",
+        ]
+
+        child: Viewport {
+          scroll-to-focus: false;
+
+          child: $VcSpiceConsole screen {};
+        };
+      };
+
+      [overlay]
+      Box cover {
+        orientation: vertical;
+        visible: false;
+
+        styles [
+          "console-cover",
+        ]
+
+        ScrolledWindow {
+          hscrollbar-policy: never;
+          vexpand: true;
+
+          child: Box {
+            orientation: vertical;
+            valign: center;
+            halign: center;
+            spacing: 12;
+            margin-top: 24;
+            margin-bottom: 24;
+            margin-start: 24;
+            margin-end: 24;
+
+            Adw.Spinner cover_spinner {
+              width-request: 32;
+              height-request: 32;
+            }
+
+            Label cover_title {
+              wrap: true;
+              justify: center;
+
+              styles [
+                "title-2",
+              ]
+            }
+
+            Label cover_text {
+              wrap: true;
+              justify: center;
+              max-width-chars: 50;
+            }
+
+            Button cover_button {
+              halign: center;
+
+              styles [
+                "pill",
+                "suggested-action",
+              ]
+            }
+
+            MenuButton start_options {
+              halign: center;
+              label: _("Start _Options");
+              use-underline: true;
+
+              styles [
+                "flat",
+              ]
+            }
+
+            Button discard {
+              halign: center;
+              label: _("_Discard Saved State");
+              use-underline: true;
+              action-name: "vm.discard-saved-state";
+
+              styles [
+                "flat",
+              ]
+            }
+
+            Button open_settings {
+              halign: center;
+              label: _("Open _Settings");
+              use-underline: true;
+              action-name: "win.vm-settings";
+
+              styles [
+                "flat",
+              ]
+            }
+          };
+        }
+      }
+
+      [overlay]
+      Revealer toolbar_revealer {
+        halign: center;
+        valign: start;
+        transition-type: slide_down;
+        visible: false;
+
+        child: Box toolbar {
+          spacing: 6;
+
+          styles [
+            "osd",
+            "toolbar",
+            "console-toolbar",
+          ]
+
+          Label toolbar_title {
+            ellipsize: end;
+            max-width-chars: 30;
+            margin-start: 6;
+            margin-end: 6;
+
+            styles [
+              "heading",
+            ]
+          }
+
+          Adw.Bin toolbar_power {}
+
+          Separator {}
+
+          MenuButton toolbar_keys {
+            icon-name: "input-keyboard-symbolic";
+            tooltip-text: _("Send Keys");
+            always-show-arrow: true;
+          }
+
+          MenuButton toolbar_usb {
+            icon-name: "media-removable-symbolic";
+            tooltip-text: _("USB Devices");
+          }
+
+          MenuButton toolbar_scaling {
+            icon-name: "zoom-fit-best-symbolic";
+            tooltip-text: _("Scaling");
+          }
+
+          Separator {}
+
+          Box toolbar_hint {
+            spacing: 4;
+          }
+
+          Button {
+            icon-name: "view-restore-symbolic";
+            tooltip-text: _("Leave Fullscreen");
+            action-name: "win.fullscreen";
+          }
+        };
+      }
+    }
+
+    Box status_bar {
+      spacing: 6;
+
+      styles [
+        "console-status",
+      ]
+
+      // It gives way when the window is narrow.
+      ScrolledWindow hint_window {
+        hscrollbar-policy: external;
+        vscrollbar-policy: never;
+        hexpand: true;
+
+        child: Viewport {
+          child: Box hint {
+            spacing: 4;
+          };
+        };
+      }
+
+      MenuButton scaling {
+        direction: up;
+        tooltip-text: _("Scaling");
+
+        styles [
+          "flat",
+        ]
+      }
+
+      Box devices {}
+
+      Box agent {
+        spacing: 4;
+        margin-start: 6;
+        margin-end: 6;
+
+        Image agent_icon {}
+
+        Label {
+          label: _("Guest agent");
+        }
+      }
+    }
+  };
+}

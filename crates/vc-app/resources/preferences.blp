@@ -117,7 +117,86 @@ template $VcPreferences: Adw.PreferencesDialog {
     icon-name: "video-display-symbolic";
 
     Adw.PreferencesGroup {
-      description: _("There is nothing to set yet. These settings arrive together with the console.");
+      title: _("Input Capture");
+      description: _("Clear a shortcut to turn it off. At least one way to release must stay set.");
+
+      Adw.SwitchRow capture_on_click {
+        title: _("Capture when clicking inside the console");
+      }
+
+      Adw.ActionRow capture_row {
+        title: _("Capture shortcut");
+        subtitle: _("Workstation style");
+        activatable: true;
+
+        [suffix]
+        Box capture_keys {
+          spacing: 6;
+        }
+
+        [suffix]
+        Button capture_clear {
+          icon-name: "edit-clear-symbolic";
+          tooltip-text: _("Turn Off");
+          valign: center;
+
+          styles [
+            "flat",
+          ]
+        }
+      }
+
+      Adw.ActionRow toggle_row {
+        title: _("Capture and release shortcut");
+        subtitle: _("virt-manager style · press again to release");
+        activatable: true;
+
+        [suffix]
+        Box toggle_keys {
+          spacing: 6;
+        }
+
+        [suffix]
+        Button toggle_clear {
+          icon-name: "edit-clear-symbolic";
+          tooltip-text: _("Turn Off");
+          valign: center;
+
+          styles [
+            "flat",
+          ]
+        }
+      }
+
+      Adw.SwitchRow system_shortcuts {
+        title: _("Send system shortcuts to the VM");
+        subtitle: _("Alt+Tab, Super and similar keys go to the guest while captured");
+      }
+    }
+
+    Adw.PreferencesGroup {
+      title: _("Display");
+
+      Adw.ComboRow scaling {
+        title: _("Scaling");
+
+        model: StringList {
+          strings [
+            _("Fit to window"),
+            _("100%"),
+          ]
+        };
+      }
+
+      Adw.SwitchRow resize_guest {
+        title: _("Resize guest to match the window");
+        subtitle: _("Needs guest tools in the VM");
+      }
+
+      Adw.SwitchRow keep_toolbar {
+        title: _("Keep the fullscreen toolbar visible");
+        subtitle: _("Otherwise it hides after 2 seconds");
+      }
     }
   }
 

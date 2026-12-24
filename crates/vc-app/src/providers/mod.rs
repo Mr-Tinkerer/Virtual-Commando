@@ -5,8 +5,10 @@
 
 mod libvirt;
 
+use std::pin::Pin;
+
 use gtk::prelude::*;
-use virtual_commando_core::{ProviderId, ProviderRegistry, VmSummary};
+use virtual_commando_core::{ProviderData, ProviderId, ProviderRegistry, VcError, VmSummary};
 
 pub use libvirt::setup;
 
@@ -23,6 +25,59 @@ pub struct HardwareRow {
     pub page: String,
 }
 
+/// The icons in the status bar of the console.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DeviceKind {
+    Disk,
+    /// CD, DVD and floppy drives.
+    Removable,
+    Network,
+    Usb,
+    Sound,
+}
+
+/// What one click does with a device of a running VM.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuickAction {
+    Eject,
+    /// The cable of a network card.
+    PlugIn,
+    Unplug,
+    /// Gives a USB device back to the host.
+    Remove,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusDevice {
+    pub kind: DeviceKind,
+    /// For `ProviderUi::quick_action`.
+    pub id: String,
+    pub title: String,
+    pub summary: String,
+    /// Not an empty drive or a card without a cable.
+    pub is_on: bool,
+    /// Its name in `DeviceActivity` if the provider can measure it.
+    pub activity: Option<String>,
+    /// What `ProviderUi::edit_settings` opens for it.
+    pub page: String,
+    pub action: Option<QuickAction>,
+}
+
+/// A USB device that is plugged into the host.
+#[derive(Clone, Debug)]
+pub struct UsbChoice {
+    pub title: String,
+    /// Short, for the log.
+    pub id: String,
+    /// Whether the VM has it.
+    pub is_connected: bool,
+    /// Only for the provider.
+    pub data: ProviderData,
+}
+
+/// Work for the thread of the UI. It starts when it is first polled.
+pub type Work<T> = Pin<Box<dyn Future<Output = Result<T, VcError>>>>;
+
 pub trait ProviderUi {
     /// Every device worth a line, in the order to show them.
     fn hardware(&self, vm: &VmSummary) -> Vec<HardwareRow>;
@@ -33,6 +88,17 @@ pub trait ProviderUi {
     /// Opens a dialog with all settings of the VM, at the `page` of a
     /// `HardwareRow`.
     fn edit_settings(&self, parent: &gtk::Widget, vm: &VcVm, page: Option<&str>);
+
+    /// The devices of a running VM that the status bar of its console shows.
+    fn status_devices(&self, vm: &VmSummary) -> Vec<StatusDevice>;
+
+    /// If it does not work, the VM stays as it was.
+    fn quick_action(&self, vm: &VcVm, device: &StatusDevice, action: QuickAction) -> Work<()>;
+
+    fn usb_devices(&self, vm: &VcVm) -> Work<Vec<UsbChoice>>;
+
+    /// Gives a device of `usb_devices` to a running VM, or back to the host.
+    fn set_usb(&self, vm: &VcVm, choice: &UsbChoice, is_connected: bool) -> Work<()>;
 }
 
 pub fn register(registry: &mut ProviderRegistry) {

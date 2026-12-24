@@ -75,7 +75,14 @@ pub fn log_changes(is_by_user: impl Fn() -> bool + 'static) {
         };
         let (old, new) = (old.as_ref().map(text).unwrap_or_default(), text(&new));
         // These have a button of their own.
-        let has_button = ["vm-view", "xml-scope", "detailed-logging"].contains(&key);
+        let has_button = [
+            "vm-view",
+            "xml-scope",
+            "detailed-logging",
+            "console-scaling",
+            "console-resize-guest",
+        ]
+        .contains(&key);
         let is_part = steps::current_step().is_some();
         let span = if is_part {
             steps::part("setting")

@@ -5,6 +5,7 @@
   <gresource prefix="/io/github/Mr_Tinkerer/VirtualCommando">
     <file>action-tile.ui</file>
     <file>autostart-group.ui</file>
+    <file>console-page.ui</file>
     <file>first-run.ui</file>
     <file>hardware-editor.ui</file>
     <file>host-card.ui</file>

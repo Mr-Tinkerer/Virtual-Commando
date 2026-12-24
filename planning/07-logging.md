@@ -43,6 +43,7 @@ A step is one deliberate action of the user. It gets the next number of this run
 | Area | Steps |
 |---|---|
 | VMs | Every `vm.…` action: start, pause, shut down, reboot, save, force off, force reset, discard, rename, delete, move to folder, change icon |
+| Console | Capturing and releasing the input (a state change, not a step), Send Keys (a custom combination without its keys), Paste Clipboard as Keystrokes (only how many characters), Reconnect, fullscreen, and what is clicked in the status bar and the USB menu |
 | Settings editor | Opened, device added or removed, Apply (one line for each change), Apply & Reboot, undo of a pending change, XML edited (that it was, not the XML) |
 | Questions | Which dialog was answered and how, such as "Force Off?" → Cancel |
 | Navigation | Tab opened or closed, view switched, first-run check opened |

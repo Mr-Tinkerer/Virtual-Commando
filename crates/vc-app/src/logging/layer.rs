@@ -113,6 +113,7 @@ fn area_of(target: &str) -> &str {
     match (parts.next(), parts.next()) {
         (Some("virtual_commando"), part) => part.unwrap_or("app"),
         (Some("virtual_commando_libvirt"), _) => "libvirt",
+        (Some("virtual_commando_console"), _) => "console",
         (Some("virtual_commando_core"), part) => part.unwrap_or("app"),
         (part, _) => part.unwrap_or(target),
     }

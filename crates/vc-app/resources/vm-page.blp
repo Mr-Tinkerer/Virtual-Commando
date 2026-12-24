@@ -16,11 +16,7 @@ template $VcVmPage: Adw.Bin {
         title: _("Console");
         icon-name: "video-display-symbolic";
 
-        child: Adw.StatusPage {
-          icon-name: "video-display-symbolic";
-          title: _("No Console Yet");
-          description: _("This version can't show the VM's screen. That is one of the next things to be added.");
-        };
+        child: $VcConsolePage console {};
       }
 
       Adw.ViewStackPage {

@@ -3,6 +3,7 @@
 
 mod application;
 mod config;
+mod console;
 mod delete_dialog;
 mod errors;
 mod first_run;

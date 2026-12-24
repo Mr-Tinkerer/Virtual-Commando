@@ -11,7 +11,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gettextrs::{gettext, ngettext};
-use gtk::{CompositeTemplate, gio, glib};
+use gtk::{CompositeTemplate, gdk, gio, glib};
 use virtual_commando_core::{ErrorKind, VcError};
 
 use crate::first_run::VcFirstRun;
@@ -39,6 +39,8 @@ mod imp {
         #[template_child]
         pub sidebar: TemplateChild<VcSidebar>,
         #[template_child]
+        pub content: TemplateChild<adw::ToolbarView>,
+        #[template_child]
         pub header: TemplateChild<adw::HeaderBar>,
         #[template_child]
         pub header_start: TemplateChild<adw::Bin>,
@@ -55,6 +57,9 @@ mod imp {
         #[template_child]
         pub first_run: TemplateChild<VcFirstRun>,
 
+        /// The tab whose console fills the screen, and whether the sidebar was
+        /// there before.
+        pub fullscreen: RefCell<Option<(VcTab, bool)>>,
         pub library: OnceCell<Rc<Library>>,
         pub actions: gio::SimpleActionGroup,
         /// Those of the VM in the current tab.
@@ -326,7 +331,8 @@ impl VcMainView {
             #[weak(rename_to = view)]
             self,
             move |split_view| {
-                split_view.set_show_sidebar(!split_view.is_collapsed());
+                let is_shown = !split_view.is_collapsed() && !view.is_fullscreen();
+                split_view.set_show_sidebar(is_shown);
                 view.update_header();
             }
         ));
@@ -438,6 +444,10 @@ impl VcMainView {
     }
 
     fn current_tab_changed(&self) {
+        let fullscreen = self.imp().fullscreen.borrow().clone();
+        if fullscreen.is_some_and(|(tab, _)| self.current_tab() != Some(tab)) {
+            self.leave_fullscreen();
+        }
         self.update_header();
         if let Some(tab) = self.current_tab() {
             self.imp().sidebar.select(&tab.key());
@@ -474,6 +484,8 @@ impl VcMainView {
         }
         let has_settings = is_shown && tab.vm().is_some_and(|vm| settings_ui(&vm).is_some());
         self.enable("vm-settings", has_settings);
+        let has_console = vm_page.is_some_and(|page| page.has_view("console"));
+        self.enable("fullscreen", is_shown && has_console);
         self.enable("close-tab", !matches!(tab.node(), Node::Home));
 
         // Tells the tabs apart in task bars and window switchers.
@@ -658,6 +670,15 @@ impl VcMainView {
         add("show-console", |view| view.show_vm_view("console"));
         add("show-details", |view| view.show_vm_view("details"));
         add("show-snapshots", |view| view.show_vm_view("snapshots"));
+        add("fullscreen", |view| {
+            let step = match view.is_fullscreen() {
+                true => Step::new("console.leave-fullscreen", N_("Leave fullscreen")),
+                false => Step::new("console.fullscreen", N_("Show the console in fullscreen")),
+            };
+            let vm = view.current_tab().and_then(|tab| tab.vm());
+            let step = vm.iter().fold(step, Step::vm);
+            step.run(|| view.toggle_fullscreen());
+        });
         add("vm-settings", |view| {
             if let Some(vm) = view.current_tab().and_then(|tab| tab.vm()) {
                 let step = Step::new("vm.settings", N_("Open the settings"));
@@ -754,6 +775,66 @@ impl VcMainView {
             }
         ));
         self.imp().toasts.add_toast(toast);
+    }
+
+    // Fullscreen
+
+    pub fn is_fullscreen(&self) -> bool {
+        self.imp().fullscreen.borrow().is_some()
+    }
+
+    fn toggle_fullscreen(&self) {
+        let imp = self.imp();
+        if self.is_fullscreen() {
+            return self.leave_fullscreen();
+        }
+        let Some(tab) = self.current_tab() else {
+            return;
+        };
+        let Some(page) = tab.vm_page().filter(|page| page.has_view("console")) else {
+            return;
+        };
+        page.show_view("console");
+        let had_sidebar = imp.split_view.shows_sidebar();
+        imp.fullscreen.replace(Some((tab, had_sidebar)));
+        imp.split_view.set_show_sidebar(false);
+        imp.content.set_reveal_top_bars(false);
+        page.set_fullscreen(true);
+        if let Some(window) = self.root().and_downcast::<gtk::Window>() {
+            window.fullscreen();
+        }
+    }
+
+    /// Also when the desktop ended it.
+    pub fn leave_fullscreen(&self) {
+        let imp = self.imp();
+        let Some((tab, had_sidebar)) = imp.fullscreen.take() else {
+            return;
+        };
+        if let Some(page) = tab.vm_page() {
+            page.set_fullscreen(false);
+        }
+        imp.content.set_reveal_top_bars(true);
+        // On a narrow window, it would cover the console.
+        imp.split_view
+            .set_show_sidebar(had_sidebar && !imp.split_view.is_collapsed());
+        if let Some(window) = self.root().and_downcast::<gtk::Window>() {
+            window.unfullscreen();
+        }
+    }
+
+    /// The window calls this for all keys, before it uses them itself.
+    pub fn handle_key(
+        &self,
+        is_pressed: bool,
+        key: gdk::Key,
+        keycode: u32,
+        state: gdk::ModifierType,
+    ) -> glib::Propagation {
+        let page = self.current_tab().and_then(|tab| tab.vm_page());
+        page.map_or(glib::Propagation::Proceed, |page| {
+            page.console().handle_key(is_pressed, key, keycode, state)
+        })
     }
 
     fn show_vm_view(&self, name: &str) {

@@ -12,6 +12,7 @@ mod jobs_card;
 mod meter;
 mod notes_group;
 mod os_tile;
+mod power_buttons;
 mod vm_card;
 mod xml_view;
 
@@ -30,6 +31,7 @@ pub use jobs_card::VcJobsCard;
 pub use meter::VcMeter;
 pub use notes_group::VcNotesGroup;
 pub use os_tile::VcOsTile;
+pub use power_buttons::PowerButtons;
 pub use vm_card::VcVmCard;
 pub use xml_view::{VcXmlView, XmlStatus, check_schema};
 

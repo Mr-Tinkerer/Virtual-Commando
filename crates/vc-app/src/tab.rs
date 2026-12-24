@@ -225,7 +225,9 @@ impl VcTab {
     /// For the end of the header bar.
     pub fn end_widget(&self) -> Option<gtk::Widget> {
         let logs = self.logs_page().map(|page| page.end_widget());
-        logs.or_else(|| Some(self.library_page()?.end_widget()))
+        let vm = self.vm_page().and_then(|page| page.end_widget());
+        logs.or(vm)
+            .or_else(|| Some(self.library_page()?.end_widget()))
     }
 
     pub fn logs_page(&self) -> Option<VcLogsPage> {

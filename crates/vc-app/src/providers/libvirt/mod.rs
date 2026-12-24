@@ -5,6 +5,7 @@
 
 mod devices;
 mod editor;
+mod status;
 
 use virtual_commando_core::VmSummary;
 use virtual_commando_libvirt::DomainState;
@@ -12,7 +13,7 @@ pub use virtual_commando_libvirt::setup;
 use virtual_commando_xml::{DomainDef, VideoModel};
 
 use self::devices::Description;
-use super::{HardwareRow, ProviderUi};
+use super::{HardwareRow, ProviderUi, QuickAction, StatusDevice, UsbChoice, Work};
 use crate::library::VcVm;
 
 pub struct LibvirtUi;
@@ -28,6 +29,23 @@ impl ProviderUi for LibvirtUi {
 
     fn edit_settings(&self, parent: &gtk::Widget, vm: &VcVm, page: Option<&str>) {
         editor::open(parent, vm, page);
+    }
+
+    fn status_devices(&self, vm: &VmSummary) -> Vec<StatusDevice> {
+        definition(vm).map(status::devices).unwrap_or_default()
+    }
+
+    fn quick_action(&self, vm: &VcVm, device: &StatusDevice, action: QuickAction) -> Work<()> {
+        let (kind, id) = (device.kind, device.id.clone());
+        Box::pin(status::quick_action(vm.clone(), kind, id, action))
+    }
+
+    fn usb_devices(&self, vm: &VcVm) -> Work<Vec<UsbChoice>> {
+        Box::pin(status::usb_devices(vm.clone()))
+    }
+
+    fn set_usb(&self, vm: &VcVm, choice: &UsbChoice, is_connected: bool) -> Work<()> {
+        Box::pin(status::set_usb(vm.clone(), choice.clone(), is_connected))
     }
 }
 

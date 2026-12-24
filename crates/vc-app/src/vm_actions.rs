@@ -439,6 +439,21 @@ fn only_enabled(entries: &[(String, &str)]) -> gio::Menu {
     menu
 }
 
+/// Other ways to start a VM that is off.
+pub fn start_menu() -> gio::Menu {
+    only_enabled(&[
+        (gettext("Start _Paused"), "vm.start-paused"),
+        (gettext("Start With New _NVRAM…"), "vm.start-with-new-nvram"),
+    ])
+}
+
+/// Whether `start_menu` has anything to offer.
+pub fn has_start_options(vm: &VcVm) -> bool {
+    [PowerAction::StartPaused, PowerAction::StartWithNewNvram]
+        .into_iter()
+        .any(|action| can_power(vm, action))
+}
+
 /// Everything for a VM in the state that it is in now (doc 03, section 4.6).
 /// `is_open` is for the menu of its own tab, which has power buttons already.
 pub fn menu(vm: &VcVm, view: &VcMainView, is_open: bool) -> gio::Menu {

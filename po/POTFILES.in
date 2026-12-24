@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Virtual Commando contributors
 crates/vc-app/resources/autostart-group.blp
+crates/vc-app/resources/console-page.blp
 crates/vc-app/resources/first-run.blp
 crates/vc-app/resources/hardware-editor.blp
 crates/vc-app/resources/host-card.blp
@@ -17,6 +18,10 @@ crates/vc-app/resources/vm-details.blp
 crates/vc-app/resources/vm-page.blp
 crates/vc-app/resources/xml-view.blp
 crates/vc-app/src/application.rs
+crates/vc-app/src/console.rs
+crates/vc-app/src/console/devices.rs
+crates/vc-app/src/console/recorder.rs
+crates/vc-app/src/console/send_keys.rs
 crates/vc-app/src/delete_dialog.rs
 crates/vc-app/src/errors.rs
 crates/vc-app/src/first_run.rs
@@ -36,6 +41,7 @@ crates/vc-app/src/logs_page/row.rs
 crates/vc-app/src/logs_page/unlock.rs
 crates/vc-app/src/main_view.rs
 crates/vc-app/src/os.rs
+crates/vc-app/src/preferences.rs
 crates/vc-app/src/providers/libvirt/devices.rs
 crates/vc-app/src/providers/libvirt/editor/add.rs
 crates/vc-app/src/providers/libvirt/editor/changes.rs
@@ -56,6 +62,7 @@ crates/vc-app/src/providers/libvirt/editor/storage.rs
 crates/vc-app/src/providers/libvirt/editor/video.rs
 crates/vc-app/src/providers/libvirt/editor/xml.rs
 crates/vc-app/src/providers/libvirt/mod.rs
+crates/vc-app/src/providers/libvirt/status.rs
 crates/vc-app/src/rename_dialog.rs
 crates/vc-app/src/report_dialog.rs
 crates/vc-app/src/restart.rs
@@ -72,7 +79,9 @@ crates/vc-app/src/widgets/host_card.rs
 crates/vc-app/src/widgets/job_row.rs
 crates/vc-app/src/widgets/jobs_card.rs
 crates/vc-app/src/widgets/notes_group.rs
+crates/vc-app/src/widgets/power_buttons.rs
 crates/vc-app/src/widgets/xml_view.rs
+crates/vc-console/src/spice.rs
 crates/vc-core/src/error.rs
 crates/vc-core/src/name.rs
 crates/vc-core/src/registry.rs

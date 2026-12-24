@@ -169,7 +169,7 @@ fn a_host_without_an_action_greys_it_out() {
     assert!(app.vm_action("force-off").is_enabled());
     let page = app.view.imp().tab_view.selected_page().unwrap().child();
     let page = page.downcast::<crate::tab::VcTab>().unwrap();
-    let primary = page.vm_page().unwrap().imp().primary.clone();
+    let primary = page.vm_page().unwrap().imp().power.primary.clone();
     assert!(primary.is_mapped());
     assert_eq!(
         primary.tooltip_text().unwrap(),
@@ -274,6 +274,7 @@ fn addresses_show_while_the_vm_runs() {
     wait_until(|| has_text(&app.view, "192.0.2.7"));
 
     app.view.open(app.vm(&id), true);
+    app.run("win.show-details");
     let row = details(&app).imp().address_row.get();
     wait_until(|| has_text(&row, "IP address · from the guest agent · +1"));
     app.host.change_vm(&id, |vm| vm.state = VmState::Off);

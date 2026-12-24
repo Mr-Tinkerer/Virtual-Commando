@@ -6,6 +6,7 @@
 
 use adw::prelude::*;
 use gettextrs::gettext;
+use virtual_commando_console::KeyCombo;
 
 use crate::application::VcApplication;
 
@@ -69,6 +70,9 @@ fn groups() -> [(String, Vec<Shortcut>); 4] {
                 shortcut("vm.save", &["<Control><Shift>s"], || {
                     gettext("Suspend to disk")
                 }),
+                shortcut("win.fullscreen", &["<Control><Alt>Return", "F11"], || {
+                    gettext("Fullscreen")
+                }),
             ],
         ),
         (
@@ -108,6 +112,14 @@ pub fn keys_of(action: &str) -> String {
     let mut shortcuts = groups.iter().flat_map(|(_, shortcuts)| shortcuts);
     let shortcut = shortcuts.find(|shortcut| shortcut.action == action);
     shortcut.map_or_else(String::new, |shortcut| label(shortcut.keys[0]))
+}
+
+/// Whether the app itself uses these keys.
+pub fn is_used(combo: &KeyCombo) -> bool {
+    let groups = groups();
+    let shortcuts = groups.iter().flat_map(|(_, shortcuts)| shortcuts);
+    let mut keys = shortcuts.flat_map(|shortcut| shortcut.keys);
+    keys.any(|keys| KeyCombo::parse(keys) == Some(*combo))
 }
 
 /// How the keys are written on this keyboard, such as "Ctrl+N".

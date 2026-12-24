@@ -23,6 +23,7 @@ sourceview.workspace = true
 tracing.workspace = true
 tracing-journald.workspace = true
 tracing-subscriber.workspace = true
+virtual-commando-console.workspace = true
 virtual-commando-core.workspace = true
 virtual-commando-libvirt.workspace = true
 virtual-commando-xml.workspace = true

@@ -12,7 +12,7 @@
   </developer>
   <description>
     <p>Virtual Commando is a desktop app for managing QEMU/KVM virtual machines through libvirt.</p>
-    <p>This is an early development version. It shows, starts and changes your virtual machines, but cannot create them or show their screen yet.</p>
+    <p>This is an early development version. It shows, starts and changes your virtual machines and shows their screens, but cannot create them yet.</p>
   </description>
   <url type="homepage">https://github.com/Mr-Tinkerer/virtual-commando</url>
   <url type="bugtracker">https://github.com/Mr-Tinkerer/virtual-commando/issues</url>

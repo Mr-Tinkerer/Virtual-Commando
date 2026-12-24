@@ -3,17 +3,17 @@
 
 //! The tab of a VM.
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
-use gettextrs::gettext;
 use gtk::{CompositeTemplate, glib};
 
+use crate::console::VcConsolePage;
 use crate::library::{VcConnection, VcVm, watch};
 use crate::logging::steps::{N_, Step};
 use crate::vm_details::VcVmDetails;
-use crate::{shortcuts, vm_actions};
+use crate::widgets::PowerButtons;
 
 mod imp {
     use super::*;
@@ -28,6 +28,8 @@ mod imp {
         #[template_child]
         pub console_page: TemplateChild<adw::ViewStackPage>,
         #[template_child]
+        pub console: TemplateChild<VcConsolePage>,
+        #[template_child]
         pub snapshots_page: TemplateChild<adw::ViewStackPage>,
         #[template_child]
         pub details: TemplateChild<VcVmDetails>,
@@ -36,9 +38,8 @@ mod imp {
         pub switcher: adw::ViewSwitcher,
         pub title: adw::WindowTitle,
         /// The header bar shows these, so they are not in the template.
-        pub power: gtk::Box,
-        pub primary: gtk::Button,
-        pub power_menu: gtk::MenuButton,
+        pub power: PowerButtons,
+        pub is_narrow: Cell<bool>,
         pub vm: OnceCell<VcVm>,
     }
 
@@ -49,6 +50,7 @@ mod imp {
         type ParentType = adw::Bin;
 
         fn class_init(klass: &mut Self::Class) {
+            VcConsolePage::ensure_type();
             VcVmDetails::ensure_type();
             klass.bind_template();
         }
@@ -76,10 +78,13 @@ impl VcVmPage {
         let _ = imp.vm.set(vm.clone());
         imp.switcher.set_stack(Some(&*imp.stack));
         imp.switcher.set_policy(adw::ViewSwitcherPolicy::Wide);
-        page.set_up_power();
+        imp.console.set_vm(vm);
         imp.details.set_vm(vm);
-        // The console comes first, but it has nothing to show yet.
-        imp.stack.set_visible_child_name("details");
+        imp.stack.connect_visible_child_name_notify(glib::clone!(
+            #[weak]
+            page,
+            move |_| page.view_changed()
+        ));
 
         watch(vm, "changed", &page, Self::update);
         if let Some(connection) = vm.connection() {
@@ -96,39 +101,8 @@ impl VcVmPage {
             }
         ));
         page.update();
+        page.view_changed();
         page
-    }
-
-    fn set_up_power(&self) {
-        let imp = self.imp();
-        imp.power.add_css_class("linked");
-        imp.power_menu.set_icon_name("system-shutdown-symbolic");
-        imp.power_menu.set_always_show_arrow(true);
-        imp.power_menu
-            .set_tooltip_text(Some(&gettext("Power Options")));
-        imp.power_menu
-            .set_menu_model(Some(&vm_actions::power_menu()));
-        imp.power.append(&imp.primary);
-        imp.power.append(&imp.power_menu);
-    }
-
-    fn update_power(&self, vm: &VcVm, connection: &VcConnection) {
-        let imp = self.imp();
-        let primary = vm_actions::primary(vm);
-        imp.primary.set_icon_name(primary.icon);
-        imp.primary.set_action_name(Some(primary.action));
-        let label = &primary.label;
-        imp.primary
-            .update_property(&[gtk::accessible::Property::Label(label)]);
-        let capabilities = connection.capabilities();
-        let tooltip = if connection.provider().is_none() || capabilities.can(primary.power) {
-            let keys = shortcuts::keys_of(primary.action);
-            format!("{label} ({keys})")
-        } else {
-            gettext("{provider} can't do this").replace("{provider}", &connection.provider_name())
-        };
-        imp.primary.set_tooltip_text(Some(&tooltip));
-        imp.power.set_visible(!capabilities.power.is_empty());
     }
 
     fn update(&self) {
@@ -139,7 +113,7 @@ impl VcVmPage {
         };
         imp.title.set_title(&vm.display_name());
         imp.title.set_subtitle(&vm.status_text());
-        self.update_power(vm, &connection);
+        imp.power.update(vm, &connection);
 
         let capabilities = connection.capabilities();
         let has_console = !capabilities.consoles.is_empty() || capabilities.serial_console;
@@ -157,7 +131,9 @@ impl VcVmPage {
     /// On a narrow window, the switcher moves to the bottom.
     pub fn title_widget(&self, is_narrow: bool) -> gtk::Widget {
         let imp = self.imp();
-        imp.switcher_bar.set_reveal(is_narrow);
+        imp.is_narrow.set(is_narrow);
+        imp.console.set_narrow(is_narrow);
+        self.update_switcher_bar();
         if is_narrow {
             imp.title.clone().upcast()
         } else {
@@ -167,7 +143,37 @@ impl VcVmPage {
 
     /// The power buttons.
     pub fn start_widget(&self) -> gtk::Widget {
-        self.imp().power.clone().upcast()
+        self.imp().power.widget.clone().upcast()
+    }
+
+    /// The buttons of the console.
+    pub fn end_widget(&self) -> Option<gtk::Widget> {
+        self.imp().console.header_widget()
+    }
+
+    pub fn console(&self) -> &VcConsolePage {
+        &self.imp().console
+    }
+
+    fn update_switcher_bar(&self) {
+        let imp = self.imp();
+        let is_shown = imp.is_narrow.get() && !imp.console.is_fullscreen();
+        imp.switcher_bar.set_reveal(is_shown);
+    }
+
+    /// Shows only the VM's screen. The rest of the window is up to the caller.
+    pub fn set_fullscreen(&self, is_fullscreen: bool) {
+        self.imp().console.set_fullscreen(is_fullscreen);
+        self.update_switcher_bar();
+    }
+
+    fn view_changed(&self) {
+        let imp = self.imp();
+        let is_console = self.visible_view().as_deref() == Some("console");
+        imp.console.set_current(is_console);
+        if !is_console && imp.console.is_fullscreen() {
+            let _ = self.activate_action("win.fullscreen", None);
+        }
     }
 
     /// Whether this host has the view called `name`.

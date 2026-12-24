@@ -4,6 +4,7 @@
 blueprint_names = [
   'action-tile',
   'autostart-group',
+  'console-page',
   'first-run',
   'hardware-editor',
   'host-card',

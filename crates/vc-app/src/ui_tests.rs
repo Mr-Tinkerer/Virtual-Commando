@@ -4,6 +4,7 @@
 //! The real widgets on a fake provider. They need a display, such as the
 //! virtual one of `xvfb-run`, and the blueprint compiler.
 
+mod console;
 mod logs;
 mod vm_actions;
 mod vm_details;

@@ -93,6 +93,38 @@
       <default>true</default>
       <summary>Whether to ask before closing the window while jobs run</summary>
     </key>
+    <key name="console-capture-on-click" type="b">
+      <default>true</default>
+      <summary>Whether a click inside the console gives the keyboard to the VM</summary>
+    </key>
+    <key name="console-capture-shortcut" type="s">
+      <default>"&lt;Control&gt;g"</default>
+      <summary>Keys that give the keyboard to the VM, or nothing</summary>
+    </key>
+    <key name="console-toggle-shortcut" type="s">
+      <default>"&lt;Control&gt;&lt;Alt&gt;"</default>
+      <summary>Keys that give the keyboard to the VM and take it back, or nothing</summary>
+    </key>
+    <key name="console-system-shortcuts" type="b">
+      <default>true</default>
+      <summary>Whether the VM also gets keys that the desktop would use itself, such as Alt+Tab</summary>
+    </key>
+    <key name="console-scaling" type="s">
+      <choices>
+        <choice value="fit"/>
+        <choice value="one-to-one"/>
+      </choices>
+      <default>"fit"</default>
+      <summary>Whether the VM's screen fits the window or keeps its size</summary>
+    </key>
+    <key name="console-resize-guest" type="b">
+      <default>true</default>
+      <summary>Whether the VM's screen changes its resolution with the window</summary>
+    </key>
+    <key name="console-keep-toolbar" type="b">
+      <default>false</default>
+      <summary>Whether the toolbar of the fullscreen console never hides</summary>
+    </key>
     <key name="detailed-logging" type="b">
       <default>false</default>
       <summary>Whether the log has every small detail, for finding a bug</summary>

@@ -35,7 +35,7 @@ Recommends:     /usr/bin/xmllint
 Virtual Commando is a desktop app for managing QEMU/KVM virtual machines.
 
 This is an early development version. It shows, starts and changes your
-virtual machines, but cannot create them or show their screen yet.
+virtual machines and shows their screens, but cannot create them yet.
 
 %prep
 %autosetup

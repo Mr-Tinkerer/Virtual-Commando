@@ -162,6 +162,7 @@ pub trait Connection: Send + Sync {
     fn delete(&self, vm: &VmSummary, files: Vec<VmFile>) -> JobHandle;
     fn guest_addresses(&self, vm: &VmId) -> BoxFuture<'static, Result<Option<GuestAddresses>, VcError>>;
     fn console_source(&self, vm: &VmId, kind: ConsoleKind) -> BoxFuture<'static, Result<ConsoleSource, VcError>>;
+    fn device_activity(&self, vm: &VmId) -> BoxFuture<'static, Result<DeviceActivity, VcError>>;
     fn as_any(&self) -> &dyn Any;
 
     // Added by the milestone that first needs them:
@@ -179,6 +180,7 @@ pub trait Connection: Send + Sync {
 - **Reaching provider-only methods.** `Connection` has an `as_any(&self) -> &dyn Any` method, so a provider's own `ProviderUi` can downcast to its concrete type (for example `LibvirtConnection`) for calls that aren't in the generic traits.
 - **Optional areas are separate traits** returned as `Option`. A provider without storage pools returns `None` and the Storage page simply doesn't appear for that connection.
 - **Shared types:** `VmId` (opaque and provider-scoped: a UUID for libvirt, the VMID for Proxmox, which is unique in a cluster; the node isn't part of the ID, because it changes when a VM migrates), `VmSummary` (name, display name, state, OS, icon, IPs), `PowerAction`, `SnapshotInfo`, `StatsSample`, `ModelUpdate`, `JobSpec`, `ConsoleSource`, `Capabilities`.
+- **`VmSummary::run`** is different each time that a VM starts. Updates are merged, so a VM that is turned off and on again quickly may never look off. The console sees the new `run`, and connects again.
 - **Provider-specific config is opaque to the core.** `VmSummary` carries a `ProviderData` (`Arc<dyn Any + Send + Sync>`). Only the provider's own crate and its own settings editor downcast it (for libvirt, to `DomainDef` from `vc-xml`). This is what lets a new provider be added without touching the core's types.
 - **Threading is the provider's business**, as long as it follows the contract: no blocking on the caller, results as futures, changes as `ModelUpdate`s. libvirt uses worker threads and its event thread (section 4). A REST provider like Proxmox would use a blocking HTTP client (for example `ureq`) on worker threads, keeping the no-Tokio rule.
 - **Providers without live events poll.** Proxmox has no event stream, so its connection polls the cluster resource list every few seconds and emits the same `ModelUpdate`s. The UI can't tell the difference, apart from the `live_events` capability, which the connection row can show as "updates every 5 s".
@@ -500,15 +502,26 @@ The app reads `features` to show or hide menu items. That is how "USB redirectio
 
 **What M6 does with that:**
 
-- **Only what changed is copied.** The buffers of old textures are used again, and each one knows what it misses (`frames.rs`). GTK also gets the changed area, so it only uploads that.
+- **Only what changed is copied.** The buffers of old textures are used again, and each one knows what it misses (`frames.rs`). GTK also gets the changed area, so it only uploads that. The area is a few pixels larger than what changed, because a scaled picture mixes neighbouring pixels, and GTK would leave lines of the old picture around it.
 - **SPICE asks for one FD per channel** with `open-fd`. The answer can come later, so nothing waits for libvirt on the main thread.
 - **dmabuf frames** become a new `gdk::DmabufTexture` for each frame, because the guest reuses the same buffer. SPICE does not say which modifier the buffer has, so it is `DRM_FORMAT_MOD_INVALID`. The guest may draw the next frame after ours is on the screen (`gl_draw_done`).
 - **Two kinds of pointer.** With a tablet device or the agent, the guest gets positions, the pointer moves freely and the desktop draws it in the guest's shape. Without, it gets motions, and the pointer is locked while the input is captured. GTK can't lock it, so `pointer_lock.rs` uses the pointer-constraints and relative-pointer protocols on Wayland, and moves the pointer back to the middle on X11.
 - **Unsafe code** is limited to the class struct of `ConsoleView`, the shape of the guest's pointer, whose size the bindings don't know for every type, and the FD of a dmabuf.
 
-**Not tested yet,** because the test machine had no GPU, KVM or desktop guest: dmabuf frames, guest cursors, clipboard, guest resize and Wayland. They're on M6's manual KVM checklist.
+### 7.4 The Console tab
 
-### 7.4 Serial and text consoles
+`VcConsolePage` (`vc-app/src/console.rs`) holds a `ConsoleView` and decides when it connects.
+
+- **It connects when the tab is first looked at** and stays connected while the tab is open, also when another tab is in front.
+- **When the connection breaks while the VM runs,** the last picture stays below a Reconnect banner. If the connection to the host was gone too, it reconnects by itself as soon as the host is back.
+- **Fullscreen uses the same widget.** The window hides everything around it, so there is no second connection.
+- **What the status bar and the USB menu show comes from the `ProviderUi`** (`status_devices`, `quick_action`, `usb_devices`, `set_usb`), because only the provider can read its own configuration. For libvirt they go through the same `apply_changes` as the hardware editor.
+- **Activity icons** ask `Connection::device_activity` for byte counts every second while the console shows, and light up when a count changes.
+- **Popovers get their keys.** While a menu or dialog is open, the window doesn't hand keys to the console.
+
+**Not tested yet,** because the test machine had no GPU and no KVM: dmabuf frames, and how all of this feels at full speed.
+
+### 7.5 Serial and text consoles
 
 The provider returns a `SerialSource` (3.5): for libvirt, `vc-libvirt` opens `virDomainOpenConsole` and exposes it as a byte stream. `vc-console` feeds that stream into a `vte4::Terminal`, so `vc-console` still never calls libvirt. The terminal isn't a `ConsoleView`, because it has no screen to scale or grab.
 
