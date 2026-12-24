@@ -103,6 +103,8 @@ static PATH: LazyLock<Regex> = LazyLock::new(|| {
         r#"(?:~|/[^\s"'“”‘’<>,;:()\[\]=/]+)(?:/[^\s"'“”‘’<>,;:()\[\]=/]*)+|/[^\s"'“”‘’<>,;:()\[\]=/]+"#,
     )
 });
+/// A quoted path can have spaces.
+static QUOTED_PATH: LazyLock<Regex> = LazyLock::new(|| pattern(r#"'[/~][^'\n]*'|"[/~][^"\n]*""#));
 static IPV4: LazyLock<Regex> = LazyLock::new(|| pattern(r"\b\d{1,3}(?:\.\d{1,3}){3}\b"));
 static IPV6: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?i)[0-9a-f:]*:[0-9a-f:]*:[0-9a-f:.]*"));
 
@@ -232,10 +234,12 @@ impl Private {
             let kind = NAMES.iter().find(|(name, _)| name == key);
             if let Some((_, kind)) = kind {
                 self.learn(value, kind);
-            } else if value.starts_with('/') {
+            } else if value.starts_with('/') && key != "arguments" {
                 // It can have spaces, which nobody could see later.
                 let stand_in = self.path(value);
-                self.names.insert(value.clone(), stand_in);
+                if stand_in != *value {
+                    self.names.insert(value.clone(), stand_in);
+                }
             }
         }
         let action = record.field("action").unwrap_or_default();
@@ -291,6 +295,12 @@ impl Private {
                 "mac"
             };
             Some(self.stand_in("mac", &mac, kind))
+        });
+        replace(&mut pieces, &QUOTED_PATH, |_, _, found| {
+            let (quote, path) = (&found[..1], &found[1..found.len() - 1]);
+            let hidden = self.path(path);
+            // It can also be a command that starts with a program.
+            (hidden != path).then(|| format!("{quote}{hidden}{quote}"))
         });
         replace(&mut pieces, &PATH, |before, _, found| {
             let is_start = before.is_none_or(|char| !char.is_alphanumeric() && char != '/');
@@ -421,9 +431,20 @@ impl Private {
     }
 
     fn file(&mut self, path: &str, name: &str) -> String {
+        // The longest name fits best.
+        let vm = self
+            .names
+            .iter()
+            .filter(|(vm, stand_in)| {
+                !vm.starts_with('/') && name.contains(vm.as_str()) && !stand_in.starts_with("dir-")
+            })
+            .max_by_key(|(vm, _)| (vm.len(), (*vm).clone()));
         let ending = name.rsplit_once('.').map(|(_, ending)| ending);
         let ending = ending.filter(|ending| {
-            ending.len() <= 6 && ending.chars().all(|char| char.is_ascii_alphanumeric())
+            ending.len() <= 6
+                && ending.chars().all(|char| char.is_ascii_alphanumeric())
+                // The end of "Alpine_3.24" is a part of its name.
+                && vm.is_none_or(|(vm, _)| !name.ends_with(vm.as_str()))
         });
         let lower = ending.unwrap_or_default().to_lowercase();
         let kind = match lower.as_str() {
@@ -435,16 +456,7 @@ impl Private {
             "xml" => "xml",
             _ => "file",
         };
-        // The longest name fits best.
-        let vm = self
-            .names
-            .iter()
-            .filter(|(vm, stand_in)| {
-                !vm.starts_with('/') && name.contains(vm.as_str()) && !stand_in.starts_with("dir-")
-            })
-            .max_by_key(|(vm, _)| (vm.len(), (*vm).clone()))
-            .map(|(_, stand_in)| stand_in.clone());
-        let kind = vm.map_or_else(|| kind.to_owned(), |vm| format!("{vm}-{kind}"));
+        let kind = vm.map_or_else(|| kind.to_owned(), |(_, vm)| format!("{vm}-{kind}"));
         let mut stand_in = self.stand_in("file", path, &kind);
         if !lower.is_empty() {
             stand_in = format!("{stand_in}.{lower}");
@@ -610,6 +622,30 @@ mod tests {
         assert!(private.hide_text("/home/sam/b.iso").starts_with("~/iso-"));
         let hidden = private.hide_text("'/data/My Files/top secret.iso' is gone");
         assert!(hidden.ends_with(".iso' is gone"), "{hidden}");
+    }
+
+    #[test]
+    fn arguments_of_programs_are_hidden() {
+        const LOG: &str = r#"
+2026-12-24T10:00:00.000Z DEBUG - libvirt: VM found vm=Alpine_3.24 os=http://alpinelinux.org/alpinelinux/3.24
+2026-12-24T10:00:01.000Z DEBUG - libvirt: program started program=pkexec arguments="/usr/libexec/virtual-commando/read-qemu-log Alpine_3.24"
+2026-12-24T10:00:01.000Z DEBUG - libvirt: program started program=qemu-img arguments="info '/data/My Files/top secret.iso'"
+"#;
+        let records = Record::parse_all(LOG.trim_start());
+        let mut private = Private::new(Owner::default(), records.iter(), &[]);
+        let arguments = |record| private.hide(record).field("arguments").unwrap().to_owned();
+        let hidden: Vec<_> = records[1..].iter().map(arguments).collect();
+        assert_eq!(
+            hidden,
+            [
+                "/usr/libexec/virtual-commando/read-qemu-log alpinelinux3.24-1",
+                "info '/dir-1/iso-1.iso'"
+            ]
+        );
+        assert_eq!(
+            private.hide_text("HOME=/var/lib/libvirt/qemu/domain-2-Alpine_3.24"),
+            "HOME=/var/lib/libvirt/qemu/alpinelinux3.24-1-file-1"
+        );
     }
 
     #[test]

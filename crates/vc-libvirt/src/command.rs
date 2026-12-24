@@ -52,6 +52,8 @@ pub fn started(command: &Command) {
         let argument = argument.to_string_lossy();
         match argument.char_indices().nth(LONGEST) {
             Some((end, _)) => format!("{}…", &argument[..end]),
+            // Where it ends matters for hiding private paths in a report.
+            None if argument.contains(' ') => format!("'{argument}'"),
             None => argument.into_owned(),
         }
     });
