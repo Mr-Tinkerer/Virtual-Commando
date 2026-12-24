@@ -1,0 +1,385 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+//! What QEMU itself writes about a VM (planning/07-logging.md, section 7). It
+//! often says why a VM did not start or crashed.
+//!
+//! For User VMs, our log gets the end of it. For system VMs, only the
+//! administrator may read it, so our log gets a placeholder. `read_as_admin`
+//! has the text for all placeholders at once.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use gettextrs::gettext;
+use virt::connect::Connect;
+use virt::domain::Domain;
+use virtual_commando_core::{BoxFuture, ErrorDetail, ErrorKind, Time, VcError};
+
+use crate::call::Call;
+use crate::connection::run_on_thread;
+use crate::{command, raw};
+
+/// How many lines our log gets without asking.
+const LINES: usize = 50;
+/// How far our clock and that of the log can be apart, in milliseconds. The
+/// host's events also take a moment.
+const TOLERANCE: i64 = 2_000;
+
+const SCRIPT: &str = include_str!("read_qemu_log.sh");
+
+/// Logs what QEMU said about a VM that did not start or crashed at `to`.
+/// `from` is when it started, if that is known.
+pub fn note(connect: &Connect, domain: &Domain, from: Option<Time>, to: Time) {
+    let uri = connect.uri().unwrap_or_default();
+    let Ok(vm) = domain.name() else { return };
+    for message in raw::messages(domain).unwrap_or_default() {
+        tracing::info!(target: "virtual_commando::qemu", vm, "libvirt noticed\n{message}");
+    }
+    let file = format!("{vm}.log");
+    if uri.ends_with(":///session") && uri.starts_with("qemu") {
+        note_from(&session_folder().join(&file), &vm, from, to);
+    } else if uri.ends_with(":///system") && uri.starts_with("qemu") {
+        let from = from.map(|from| from.to_string());
+        tracing::info!(
+            target: "virtual_commando::qemu", vm, file, from, to = %to, "log locked"
+        );
+    }
+}
+
+fn session_folder() -> PathBuf {
+    let from_home = || {
+        let home = std::env::var_os("HOME").unwrap_or_default();
+        Path::new(&home).join(".cache")
+    };
+    let cache = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from);
+    let cache = cache.filter(|cache| cache.is_absolute());
+    cache.unwrap_or_else(from_home).join("libvirt/qemu/log")
+}
+
+fn note_from(path: &Path, vm: &str, from: Option<Time>, to: Time) {
+    let text = match std::fs::read(path) {
+        Ok(text) => text,
+        Err(error) => {
+            tracing::debug!(
+                target: "virtual_commando::qemu", vm, path = %path.display(),
+                "could not read the log: {error}"
+            );
+            return;
+        }
+    };
+    let text = String::from_utf8_lossy(&text);
+    let lines = part(&text, from, to).unwrap_or_default();
+    let end = &lines[lines.len().saturating_sub(LINES)..];
+    tracing::info!(
+        target: "virtual_commando::qemu", vm, path = %path.display(), lines = end.len(),
+        "log\n{}", end.join("\n")
+    );
+}
+
+/// The time at the start of a line, such as `2026-12-24 18:40:12.101+0000: `,
+/// and the text after it.
+fn time_of(line: &str) -> Option<(Time, &str)> {
+    let (time, text) = line.split_once("+0000: ")?;
+    let time = Time::parse(&format!("{}Z", time.replacen(' ', "T", 1)))?;
+    Some((time, text))
+}
+
+/// The lines of the run of QEMU between `from` and `to`, or `None` if the log
+/// does not have them any more. libvirt writes a line when QEMU starts, and
+/// one when it ends.
+pub fn part(log: &str, from: Option<Time>, to: Time) -> Option<Vec<String>> {
+    struct Run<'a> {
+        start: Option<Time>,
+        end: Option<Time>,
+        lines: Vec<&'a str>,
+    }
+    let mut runs: Vec<Run> = Vec::new();
+    for line in log.lines() {
+        let time = time_of(line);
+        let start = time.filter(|(_, text)| text.starts_with("starting up"));
+        if start.is_some() || runs.is_empty() {
+            runs.push(Run {
+                start: start.map(|(time, _)| time),
+                end: None,
+                lines: Vec::new(),
+            });
+        }
+        let run = runs.last_mut().expect("just added");
+        run.lines.push(line);
+        if let Some((time, text)) = time
+            && text.starts_with("shutting down")
+        {
+            run.end = Some(time);
+        }
+    }
+    let run = runs.into_iter().rev().find(|run| {
+        // The start of the first one can be cut off.
+        run.start.is_none_or(|start| start.0 <= to.0 + TOLERANCE)
+    })?;
+    // Then it is an earlier one, and ours is gone.
+    let earliest = from.unwrap_or(Time(to.0 - 5 * TOLERANCE)).0 - TOLERANCE;
+    if run.end.is_some_and(|end| end.0 < earliest) {
+        return None;
+    }
+    let mut lines: Vec<String> = run.lines.into_iter().map(str::to_owned).collect();
+    while lines.last().is_some_and(|line| line.trim().is_empty()) {
+        lines.pop();
+    }
+    (!lines.is_empty()).then_some(lines)
+}
+
+/// Where Meson installs the script. There is no other way to run it, because a
+/// password dialog for a whole shell would ask for too much.
+fn installed_script() -> Option<PathBuf> {
+    let path = Path::new(option_env!("VC_HELPER_DIR")?).join("read-qemu-log");
+    let is_same = std::fs::read(&path).is_ok_and(|script| script == SCRIPT.as_bytes());
+    is_same.then_some(path)
+}
+
+/// Reads QEMU's logs of these system VMs, after asking for the administrator's
+/// password once. VMs without a log are not in the result.
+pub fn read_as_admin(
+    vms: Vec<String>,
+) -> BoxFuture<'static, Result<HashMap<String, String>, VcError>> {
+    run_on_thread(Call::read("read QEMU's logs").asks_user(), move || {
+        let script = installed_script().ok_or_else(|| {
+            VcError::new(
+                ErrorKind::Unsupported,
+                gettext("This only works when Virtual Commando is installed."),
+            )
+        })?;
+        read_with(&mut Command::new("pkexec"), &script, vms)
+    })
+}
+
+fn read_with(
+    pkexec: &mut Command,
+    script: &Path,
+    vms: Vec<String>,
+) -> Result<HashMap<String, String>, VcError> {
+    // One odd name would make the script refuse all.
+    let names: HashSet<String> = vms
+        .into_iter()
+        .filter(|name| !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\n']))
+        .collect();
+    if names.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let failed = |message: String, code: String| {
+        let text = gettext("QEMU's logs could not be read.");
+        VcError::new(ErrorKind::Failed, text).with_detail(ErrorDetail {
+            message,
+            source: "read-qemu-log".into(),
+            code,
+        })
+    };
+    let output = command::output(pkexec.arg(script).args(&names))
+        .map_err(|error| failed(error.to_string(), "start".into()))?;
+    let errors = String::from_utf8_lossy(&output.stderr);
+    match output.status.code() {
+        Some(0) => Ok(split(&String::from_utf8_lossy(&output.stdout))),
+        Some(code) if command::was_refused(code, &errors) => Err(VcError::new(
+            ErrorKind::AccessDenied,
+            gettext("QEMU's logs need the administrator's password, which was not entered."),
+        )),
+        Some(code) if command::cannot_ask(code, &errors) => Err(VcError::new(
+            ErrorKind::Unsupported,
+            command::no_password_dialog(),
+        )),
+        code => Err(failed(
+            errors.trim().into(),
+            code.map_or_else(|| "signal".into(), |code| code.to_string()),
+        )),
+    }
+}
+
+/// Reads what the script prints.
+fn split(output: &str) -> HashMap<String, String> {
+    let mut logs = HashMap::new();
+    let mut current: Option<(String, String)> = None;
+    for line in output.lines() {
+        if let Some(name) = line.strip_prefix("vm ") {
+            logs.extend(current.replace((name.into(), String::new())));
+        } else if let (Some((_, log)), Some(line)) = (&mut current, line.strip_prefix(' ')) {
+            log.push_str(line);
+            log.push('\n');
+        }
+    }
+    logs.extend(current);
+    logs.retain(|_, log| !log.trim().is_empty());
+    logs
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    use super::*;
+
+    fn time(text: &str) -> Time {
+        Time::parse(&format!("2026-12-24T{text}.000Z")).unwrap()
+    }
+
+    const LOG: &str = "\
+2026-12-24 10:00:00.000+0000: starting up libvirt version: 12.0.0
+LC_ALL=C \\
+first
+2026-12-24 11:00:00.000+0000: shutting down, reason=destroyed
+2026-12-24 12:00:00.000+0000: starting up libvirt version: 12.0.0
+second
+2026-12-24 12:00:01.000+0000: shutting down, reason=failed
+2026-12-24 13:00:00.000+0000: starting up libvirt version: 12.0.0
+third
+
+";
+
+    fn found(from: Option<&str>, to: &str) -> Option<String> {
+        let lines = part(LOG, from.map(time), time(to))?;
+        lines
+            .into_iter()
+            .find(|line| ["first", "second", "third"].contains(&line.as_str()))
+    }
+
+    #[test]
+    fn the_right_run_is_found() {
+        // It started before the app did.
+        assert_eq!(found(None, "11:00:01").as_deref(), Some("first"));
+        // The start failed.
+        assert_eq!(
+            found(Some("11:59:59"), "12:00:01").as_deref(),
+            Some("second")
+        );
+        // The host's event came later than QEMU's start.
+        assert_eq!(
+            found(Some("13:00:05"), "13:30:00").as_deref(),
+            Some("third")
+        );
+        let lines = part(LOG, None, time("13:30:00")).unwrap();
+        assert_eq!(lines.len(), 2, "without empty lines at the end");
+    }
+
+    #[test]
+    fn a_run_that_is_gone_is_not_mixed_up_with_another() {
+        assert_eq!(part(LOG, Some(time("12:30:00")), time("12:40:00")), None);
+        assert_eq!(part(LOG, None, time("12:40:00")), None);
+        assert_eq!(part(LOG, None, time("09:00:00")), None);
+        assert_eq!(part("", None, time("09:00:00")), None);
+    }
+
+    #[test]
+    fn a_run_without_its_start_still_counts() {
+        let (_, cut) = LOG.split_once("LC_ALL").unwrap();
+        let lines = part(cut, None, time("11:00:00")).unwrap();
+        assert!(lines.contains(&"first".to_owned()));
+        assert_eq!(part(cut, None, time("11:30:00")), None);
+    }
+
+    /// The script with another folder, and that folder.
+    struct Logs(PathBuf);
+
+    impl Logs {
+        fn new(name: &str) -> Self {
+            let root = std::env::temp_dir().join(format!("vc-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(root.join("qemu")).unwrap();
+            let place = "folder=/var/log/libvirt/qemu\n";
+            assert!(SCRIPT.contains(place));
+            let folder = format!("folder='{}'\n", root.join("qemu").display());
+            let script = root.join("read-qemu-log");
+            fs::write(&script, SCRIPT.replace(place, &folder)).unwrap();
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+            Self(root)
+        }
+
+        fn add(&self, name: &str, text: &str) {
+            fs::write(self.0.join("qemu").join(name), text).unwrap();
+        }
+
+        fn script(&self) -> PathBuf {
+            self.0.join("read-qemu-log")
+        }
+
+        fn read(&self, names: &[&str]) -> HashMap<String, String> {
+            // Runs it without a password.
+            let names = names.iter().map(|&name| name.into()).collect();
+            read_with(&mut Command::new("env"), &self.script(), names).unwrap()
+        }
+    }
+
+    impl Drop for Logs {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn one_call_reads_all_files_of_all_vms() {
+        let logs = Logs::new("qemu-logs");
+        logs.add("my vm.log.1", "oldest\n");
+        logs.add("my vm.log.0", "old\nvm web\n");
+        logs.add("my vm.log", "new\n no line break");
+        logs.add("web.log", "other");
+        logs.add("mail.log", "not asked for");
+        let read = logs.read(&["my vm", "web", "missing", "../web", ".", ""]);
+        assert_eq!(read.len(), 2);
+        assert_eq!(
+            read["my vm"].trim_end(),
+            "oldest\nold\nvm web\nnew\n no line break"
+        );
+        assert_eq!(read["web"].trim_end(), "other");
+    }
+
+    #[test]
+    fn only_the_end_of_a_long_log_is_read() {
+        let logs = Logs::new("qemu-long");
+        logs.add(
+            "web.log",
+            &format!("{}the end", "0123456789\n".repeat(1_000_000)),
+        );
+        let log = &logs.read(&["web"])["web"];
+        assert!(log.len() <= 8_000_002, "{}", log.len());
+        assert!(log.trim_end().ends_with("the end"));
+    }
+
+    #[test]
+    fn the_script_only_reads_logs() {
+        let logs = Logs::new("qemu-strict");
+        let secret = logs.0.join("secret.log");
+        fs::write(&secret, "secret").unwrap();
+        symlink(&secret, logs.0.join("qemu/link.log")).unwrap();
+        fs::create_dir(logs.0.join("qemu/folder.log")).unwrap();
+        logs.add("web.log", "fine");
+        let run = |names: &[&str]| {
+            let output = Command::new(logs.script()).args(names).output().unwrap();
+            (
+                output.status.code(),
+                String::from_utf8(output.stdout).unwrap(),
+            )
+        };
+        for bad in ["../secret", "/etc/passwd", ".hidden", "", "a\nb", "a/b"] {
+            assert_eq!(run(&["web", bad]), (Some(2), String::new()), "{bad:?}");
+        }
+        assert_eq!(run(&[]).0, Some(2));
+        let (code, text) = run(&["link", "folder", "web"]);
+        assert_eq!(code, Some(0));
+        assert!(!text.contains("secret"), "{text}");
+        assert!(text.contains(" fine"));
+    }
+
+    #[test]
+    fn a_closed_password_dialog_is_explained() {
+        let logs = Logs::new("qemu-refused");
+        let pkexec = logs.0.join("pkexec");
+        fs::write(&pkexec, "#!/bin/sh\nexit 126\n").unwrap();
+        fs::set_permissions(&pkexec, fs::Permissions::from_mode(0o755)).unwrap();
+        let result = read_with(
+            &mut Command::new(pkexec),
+            &logs.script(),
+            vec!["web".into()],
+        );
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::AccessDenied);
+    }
+}

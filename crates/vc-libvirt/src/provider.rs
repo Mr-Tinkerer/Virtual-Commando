@@ -7,6 +7,7 @@ use virtual_commando_core::{
     AuthBroker, BoxFuture, Connection, Provider, ProviderId, Uri, VcError,
 };
 
+use crate::call::Call;
 use crate::connection::{LibvirtConnection, run_on_thread};
 use crate::events::start_event_loop;
 
@@ -46,7 +47,7 @@ impl Provider for LibvirtProvider {
         auth: AuthBroker,
     ) -> BoxFuture<'static, Result<Arc<dyn Connection>, VcError>> {
         let uri = uri.clone();
-        run_on_thread(move || {
+        run_on_thread(Call::read("connect"), move || {
             start_event_loop();
             let connection = LibvirtConnection::open_blocking(uri, auth)?;
             Ok(Arc::new(connection) as Arc<dyn Connection>)

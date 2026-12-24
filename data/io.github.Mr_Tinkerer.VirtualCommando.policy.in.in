@@ -19,4 +19,15 @@
     </defaults>
     <annotate key="org.freedesktop.policykit.exec.path">@helperdir@/rename-files</annotate>
   </action>
+  <!-- Only reads, so it does not ask again for a few minutes. -->
+  <action id="io.github.Mr_Tinkerer.VirtualCommando.read-qemu-log">
+    <description>Read QEMU's logs of virtual machines</description>
+    <message>Authentication is needed to copy QEMU's logs into the log of Virtual Commando</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">@helperdir@/read-qemu-log</annotate>
+  </action>
 </policyconfig>

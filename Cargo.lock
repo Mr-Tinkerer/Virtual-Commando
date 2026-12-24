@@ -1253,6 +1253,7 @@ dependencies = [
  "gettext-rs",
  "libc",
  "tracing",
+ "tracing-subscriber",
  "virt",
  "virtual-commando-core",
  "virtual-commando-xml",

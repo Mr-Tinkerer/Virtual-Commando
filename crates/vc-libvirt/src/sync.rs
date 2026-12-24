@@ -4,20 +4,22 @@
 //! Keeps the app's list of VMs up to date. One thread for each connection
 //! owns the list, so updates always go out in the right order.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::mpsc::{Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use gettextrs::gettext;
 use virt::connect::Connect;
 use virt::error::ErrorNumber;
-use virtual_commando_core::{ErrorDetail, ErrorKind, ModelUpdate, ObjectKind, VcError, VmId};
+use virtual_commando_core::{ErrorDetail, ErrorKind, ModelUpdate, ObjectKind, Time, VcError, VmId};
 
+use crate::call::Call;
 use crate::domain::{DomainState, lookup};
 use crate::error::from_virt;
 use crate::events::{CloseReason, Event, Sink, Subscription};
 use crate::workers::WorkerPool;
+use crate::{options, qemu_log};
 
 /// How long to collect events before reading what changed, so that a burst of
 /// them causes one update.
@@ -40,10 +42,26 @@ pub enum Message {
 pub struct Shared {
     /// `None` while disconnected.
     pub connect: Mutex<Option<Connect>>,
+    /// Of every VM, because the log should not only have IDs.
+    pub names: Mutex<HashMap<VmId, String>>,
     pub workers: WorkerPool,
 }
 
 impl Shared {
+    /// For the log. Empty if it is not known.
+    pub fn name_of(&self, vm: &VmId) -> String {
+        let names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
+        names.get(vm).cloned().unwrap_or_default()
+    }
+
+    fn set_name(&self, vm: &VmId, name: Option<&str>) {
+        let mut names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
+        match name {
+            Some(name) => names.insert(vm.clone(), name.into()),
+            None => names.remove(vm),
+        };
+    }
+
     pub fn connect(&self) -> Option<Connect> {
         self.connect.lock().unwrap().clone()
     }
@@ -57,6 +75,10 @@ pub struct Sync {
     generation: u64,
     subscription: Option<Subscription>,
     vms: BTreeMap<VmId, Arc<DomainState>>,
+    /// The networks and pools that are in the log.
+    logged: HashSet<(&'static str, String, String)>,
+    /// When a VM started, if we saw it.
+    starts: HashMap<VmId, Time>,
 }
 
 /// What a batch of events says to read again.
@@ -80,6 +102,8 @@ impl Sync {
             generation: 0,
             subscription: None,
             vms: BTreeMap::new(),
+            logged: HashSet::new(),
+            starts: HashMap::new(),
         }
     }
 
@@ -127,6 +151,13 @@ impl Sync {
         }
         if let Some(connect) = self.shared.connect() {
             self.refresh(&connect, batch.vms);
+        }
+        let has_new = batch
+            .objects
+            .iter()
+            .any(|kind| matches!(kind, ObjectKind::Network | ObjectKind::StoragePool));
+        if let Some(connect) = self.shared.connect().filter(|_| has_new) {
+            self.log_objects(&connect);
         }
         for kind in batch.objects {
             self.send(ModelUpdate::ObjectsChanged(kind));
@@ -184,7 +215,32 @@ impl Sync {
             self.remove(&id);
         }
         self.refresh(connect, ids);
+        self.log_objects(connect);
         Ok(())
+    }
+
+    /// Logs what each network and storage pool is, once. A report needs that to
+    /// replace their names with what they are.
+    fn log_objects(&mut self, connect: &Connect) {
+        let networks = options::networks(connect).unwrap_or_default();
+        let networks = networks.into_iter().map(|(network, _)| {
+            let mode = network
+                .mode
+                .map_or("isolated".into(), |mode| mode.to_string());
+            ("network", network.name, mode)
+        });
+        let pools = options::pools(connect).unwrap_or_default().into_iter();
+        let pools = pools.map(|pool| {
+            let kind = pool.kind.map_or("unknown".into(), |kind| kind.to_string());
+            ("pool", pool.name, kind)
+        });
+        for object in networks.chain(pools) {
+            if !self.logged.contains(&object) {
+                let (what, name, kind) = &object;
+                tracing::debug!(name, kind, "{what} found");
+                self.logged.insert(object);
+            }
+        }
     }
 
     fn sink(&self) -> Sink {
@@ -202,7 +258,8 @@ impl Sync {
             .into_iter()
             .map(|id| {
                 let connect = connect.clone();
-                let read = self.shared.workers.run({
+                let call = Call::poll("read VM").vm(self.shared.name_of(&id), id.as_str());
+                let read = self.shared.workers.run(call, {
                     let id = id.clone();
                     move || match lookup(&connect, &id) {
                         Ok(domain) => DomainState::read(&domain),
@@ -215,17 +272,19 @@ impl Sync {
             .collect();
         for (id, read) in reads {
             match read.wait_blocking() {
-                Ok(Some(state)) => self.update(state),
+                Ok(Some(state)) => self.update(connect, state),
                 Ok(None) => self.remove(&id),
                 // Keep what we know. If the connection is gone, the close
-                // event is on its way.
-                Err(error) => tracing::warn!("Could not read VM {id}: {}", error.full_text()),
+                // event is on its way. The call has logged the error.
+                Err(_) => {}
             }
         }
     }
 
-    fn update(&mut self, state: DomainState) {
+    fn update(&mut self, connect: &Connect, state: DomainState) {
         let state = Arc::new(state);
+        self.shared.set_name(&state.id, Some(&state.name));
+        self.log_state(connect, &state);
         let summary = state.summary();
         match self.vms.insert(state.id.clone(), Arc::clone(&state)) {
             None => self.send(ModelUpdate::Added(summary)),
@@ -234,14 +293,72 @@ impl Sync {
         }
     }
 
+    /// Logs what is new. A step of the user can be the reason, but libvirt does
+    /// not tell which.
+    fn log_state(&mut self, connect: &Connect, new: &DomainState) {
+        let (vm, id) = (new.name.as_str(), new.id.as_str());
+        let Some(old) = self.vms.get(&new.id) else {
+            let os = new.definition().and_then(|definition| definition.os_id());
+            let title = new.definition().and_then(|definition| definition.title());
+            let state = &new.state;
+            tracing::debug!(vm, id, title, ?state, reason = new.reason, os, "VM found");
+            if let Some(definition) = new.definition() {
+                let is_efi = definition
+                    .firmware()
+                    .map(|firmware| format!("{firmware:?}"));
+                tracing::debug!(
+                    vm,
+                    id,
+                    vcpus = definition.vcpus(),
+                    memory_mib = definition.memory().map(|bytes| bytes / 1024 / 1024),
+                    machine = definition.element().get("os/type@machine"),
+                    firmware = is_efi,
+                    devices = definition.devices().count(),
+                    "VM hardware"
+                );
+            }
+            return;
+        };
+        let title = |state: &DomainState| {
+            let title = state.definition().and_then(|definition| definition.title());
+            title.map(str::to_owned)
+        };
+        let new_title = title(new);
+        if old.name != new.name || title(old) != new_title {
+            tracing::info!(vm, id, old = old.name, title = new_title, "VM renamed");
+        }
+        let (was_active, is_active) = (old.state.is_active(), new.state.is_active());
+        if old.state != new.state || (is_active && old.reason != new.reason) {
+            tracing::info!(
+                vm, id, from = ?old.state, to = ?new.state, reason = new.reason, "state changed"
+            );
+        }
+        if !was_active && is_active {
+            self.starts.insert(new.id.clone(), Time::now());
+        }
+        if was_active && !is_active {
+            let start = self.starts.remove(&new.id);
+            // "failed" is a start that did not work.
+            if matches!(new.reason.as_str(), "crashed" | "failed")
+                && let Ok(domain) = lookup(connect, &new.id)
+            {
+                tracing::error!(target: "virtual_commando::qemu", vm, id, "the VM crashed");
+                qemu_log::note(connect, &domain, start, Time::now());
+            }
+        }
+    }
+
     fn remove(&mut self, id: &VmId) {
-        if self.vms.remove(id).is_some() {
+        if let Some(old) = self.vms.remove(id) {
+            tracing::info!(vm = old.name, id = id.as_str(), "VM gone");
+            self.shared.set_name(id, None);
+            self.starts.remove(id);
             self.send(ModelUpdate::Removed(id.clone()));
         }
     }
 
     fn lose(&mut self, error: VcError) {
-        tracing::warn!("Lost the libvirt connection: {}", error.full_text());
+        tracing::warn!("connection lost\n{}", error.log_text());
         self.detach();
         // Ignore what is still in the inbox from this connection.
         self.generation += 1;

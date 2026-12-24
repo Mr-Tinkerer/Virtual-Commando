@@ -22,6 +22,8 @@ pub struct DomainState {
     pub id: VmId,
     pub name: String,
     pub state: VmState,
+    /// Why it is in that state, as libvirt calls it. Only for the log.
+    pub reason: String,
     pub persistent: bool,
     pub autostart: Autostart,
     pub has_managed_save: bool,
@@ -49,7 +51,7 @@ impl DomainState {
     }
 
     fn try_read(domain: &Domain) -> Result<Self, Failure> {
-        let state = state(domain)?;
+        let (state, reason) = state(domain)?;
         let persistent = domain.is_persistent()?;
         let live = if state.is_active() {
             Some(definition(domain, 0)?)
@@ -73,6 +75,7 @@ impl DomainState {
             id: VmId::new(domain.uuid_string()?),
             name: domain.name()?,
             state,
+            reason,
             persistent,
             // Transient domains have neither.
             autostart: if persistent {
@@ -177,9 +180,10 @@ fn with_original_cpu(domain: &Domain, live: &DomainDef, inactive: &DomainDef) ->
     running
 }
 
-fn state(domain: &Domain) -> Result<VmState, Error> {
-    let (state, _reason) = domain.state()?;
-    Ok(match state.known() {
+/// The state, and the reason for it.
+fn state(domain: &Domain) -> Result<(VmState, String), Error> {
+    let (state, reason) = domain.state()?;
+    let state = match state.known() {
         Some(State::Running | State::Blocked) => VmState::Running,
         Some(State::Paused) => VmState::Paused,
         Some(State::PMSuspended) => VmState::Asleep,
@@ -190,7 +194,14 @@ fn state(domain: &Domain) -> Result<VmState, Error> {
         // virt 0.5.0 hides failures of this call. The state then stays at -1.
         None if state.to_raw() == u32::MAX => return Err(Error::last_error()),
         None => VmState::Unknown,
-    })
+    };
+    Ok((state, reason_name(&format!("{reason:?}"))))
+}
+
+/// `Known(Shutoff(Known(Crashed)))` is "crashed".
+fn reason_name(reason: &str) -> String {
+    let inner = reason.rsplit('(').next().unwrap_or(reason);
+    inner.trim_end_matches(')').to_lowercase()
 }
 
 fn autostart(domain: &Domain) -> Result<Autostart, Error> {
@@ -226,7 +237,7 @@ pub fn power(connect: &Connect, domain: &Domain, action: PowerAction) -> Result<
         PowerAction::ForceReset => domain.reset(),
         PowerAction::Pause => domain.suspend(),
         PowerAction::Resume => match state(domain) {
-            Ok(VmState::Asleep) => domain.pm_wakeup(0),
+            Ok((VmState::Asleep, _)) => domain.pm_wakeup(0),
             _ => domain.resume(),
         },
         PowerAction::Save => domain.managed_save(0),
@@ -235,12 +246,12 @@ pub fn power(connect: &Connect, domain: &Domain, action: PowerAction) -> Result<
     result.map_err(|error| {
         // Not every driver has a separate error code for this.
         let wrong_state = error.code().is(ErrorNumber::InternalError)
-            && state(domain).is_ok_and(|state| !makes_sense(action, state));
+            && state(domain).is_ok_and(|(state, _)| !makes_sense(action, state));
         if wrong_state {
             return invalid_state().with_detail(detail(&error));
         }
         let explained = match (action, state(domain)) {
-            (PowerAction::Start, Ok(state)) if !state.is_active() => {
+            (PowerAction::Start, Ok((state, _))) if !state.is_active() => {
                 start_error::explain(connect, domain, &error)
             }
             _ => None,

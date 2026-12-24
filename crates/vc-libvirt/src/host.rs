@@ -25,7 +25,15 @@ pub fn capabilities(connect: &Connect) -> Result<Capabilities, Error> {
     let driver = connect.driver_type()?;
     let qemu = driver == "QEMU";
     let console_kinds = consoles(connect);
-    tracing::info!("Connected to the {driver} driver of libvirt {host_version}");
+    tracing::info!(
+        uri = connect.uri().unwrap_or_default(),
+        driver,
+        libvirt = dotted(host_version),
+        // Of QEMU for most.
+        hypervisor = connect.hyp_version().ok().map(dotted),
+        our_libvirt = Connect::version().ok().map(dotted),
+        "connected"
+    );
 
     Ok(Capabilities {
         software: software(&driver, host_version, connect.hyp_version().ok()),
@@ -148,4 +156,10 @@ pub fn console_kind(graphics_type: &str) -> Option<ConsoleKind> {
         "vnc" => Some(ConsoleKind::Vnc),
         _ => None,
     }
+}
+
+/// 12000001 is "12.0.1".
+fn dotted(number: u32) -> String {
+    let (major, minor) = (number / 1_000_000, number / 1000 % 1000);
+    format!("{major}.{minor}.{}", number % 1000)
 }

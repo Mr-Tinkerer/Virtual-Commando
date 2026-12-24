@@ -9,11 +9,13 @@ use std::fs;
 use std::io;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use gettextrs::gettext;
 use virtual_commando_core::{BoxFuture, ErrorDetail, ErrorKind, VcError};
 
+use crate::call::Call;
+use crate::command;
 use crate::connection::run_on_thread;
 use crate::error::{FIX_JOIN_GROUP, FIX_START_SERVICE};
 
@@ -49,13 +51,16 @@ pub struct Fix {
 
 /// Looks at this computer. Works without libvirt.
 pub fn check() -> BoxFuture<'static, Result<Vec<Check>, VcError>> {
-    run_on_thread(|| Ok(Computer::this().check()))
+    run_on_thread(
+        Call::read("check computer"),
+        || Ok(Computer::this().check()),
+    )
 }
 
 /// The fix with this ID, if it applies to this computer. For the `FixIt` of
 /// an error.
 pub fn find_fix(id: &'static str) -> BoxFuture<'static, Result<Option<Fix>, VcError>> {
-    run_on_thread(move || {
+    run_on_thread(Call::read("find fix"), move || {
         let checks = Computer::this().check();
         Ok(checks
             .into_iter()
@@ -73,7 +78,7 @@ impl Fix {
     /// Asks for the password through polkit, and runs the command.
     pub fn run(&self) -> BoxFuture<'static, Result<(), VcError>> {
         let fix = self.clone();
-        run_on_thread(move || fix.run_blocking("pkexec"))
+        run_on_thread(Call::change("fix"), move || fix.run_blocking("pkexec"))
     }
 
     fn run_blocking(&self, pkexec: &str) -> Result<(), VcError> {
@@ -87,10 +92,7 @@ impl Fix {
                 code,
             })
         };
-        let output = Command::new(pkexec)
-            .args(&self.command)
-            .stdin(Stdio::null())
-            .output()
+        let output = command::output(Command::new(pkexec).args(&self.command))
             .map_err(|error| failed(error.to_string(), "start".into()))?;
         match output.status.code() {
             Some(0) => Ok(()),
@@ -334,9 +336,7 @@ fn is_listening(socket: &Path) -> bool {
 }
 
 fn id(args: &[&str]) -> String {
-    Command::new("id")
-        .args(args)
-        .output()
+    command::output(Command::new("id").args(args))
         .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
         .unwrap_or_default()
 }

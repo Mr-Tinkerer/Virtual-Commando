@@ -13,10 +13,10 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Once};
 
 use virt::connect::Connect;
-use virt::error::{Error, clear_error_callback};
+use virt::error::Error;
 use virt::sys;
 
-use crate::event_loop;
+use crate::{event_loop, raw};
 
 /// Something that happened on the host. It only says what to read again,
 /// except for `Closed`.
@@ -83,7 +83,7 @@ pub fn start_event_loop() {
     static STARTED: Once = Once::new();
     STARTED.call_once(|| {
         // Otherwise libvirt prints every error, besides returning it.
-        clear_error_callback();
+        raw::follow_messages();
         event_loop::start().expect("could not start the libvirt event loop");
     });
 }
@@ -371,7 +371,6 @@ type Subject = *const sys::virDomainEventGraphicsSubject;
 domain_callback!(on_reboot => Rebooted, ());
 domain_callback!(on_clock => ClockChanged, (c_longlong));
 domain_callback!(on_watchdog => Watchdog, (c_int));
-domain_callback!(on_io_error => IoError, (Text, Text, c_int, Text));
 domain_callback!(on_graphics => Graphics, (c_int, Address, Address, Text, Subject));
 domain_callback!(on_block_job => BlockJob, (Text, c_int, c_int));
 domain_callback!(on_disk_change => DiskChanged, (Text, Text, Text, c_int));
@@ -386,7 +385,78 @@ domain_callback!(on_tunable => TunableChanged, (sys::virTypedParameterPtr, c_int
 domain_callback!(on_agent => AgentChanged, (c_int, c_int));
 domain_callback!(on_job_completed => JobCompleted, (sys::virTypedParameterPtr, c_int));
 domain_callback!(on_metadata => MetadataChanged, (c_int, Text));
-domain_callback!(on_memory_failure => MemoryFailure, (c_int, c_int, c_uint));
+
+/// The name of a VM, for the log.
+///
+/// # Safety
+///
+/// `domain` must be valid.
+unsafe fn domain_name(domain: sys::virDomainPtr) -> Option<String> {
+    // SAFETY: promised by the caller. The name is valid as long as the domain.
+    unsafe {
+        let name = sys::virDomainGetName(domain);
+        (!name.is_null()).then(|| CStr::from_ptr(name).to_string_lossy().into_owned())
+    }
+}
+
+/// The only word about a disk that does not work any more comes with this.
+unsafe extern "C" fn on_io_error(
+    _connect: sys::virConnectPtr,
+    domain: sys::virDomainPtr,
+    path: Text,
+    device: Text,
+    action: c_int,
+    reason: Text,
+    opaque: *mut c_void,
+) {
+    // SAFETY: libvirt passes texts that are valid until this returns, or null.
+    let text = |text: Text| unsafe {
+        let text = (!text.is_null()).then(|| CStr::from_ptr(text).to_string_lossy());
+        text.filter(|text| !text.is_empty())
+            .map(|text| text.into_owned())
+    };
+    let (path, device, reason) = (text(path), text(device), text(reason));
+    let action = match action as sys::virDomainEventIOErrorAction {
+        sys::VIR_DOMAIN_EVENT_IO_ERROR_NONE => "ignored",
+        sys::VIR_DOMAIN_EVENT_IO_ERROR_PAUSE => "VM paused",
+        sys::VIR_DOMAIN_EVENT_IO_ERROR_REPORT => "reported to the guest",
+        _ => "unknown",
+    };
+    // SAFETY: libvirt passes a valid domain and our own `opaque`.
+    unsafe {
+        let vm = domain_name(domain);
+        deliver(opaque, || {
+            tracing::error!(
+                target: "virtual_commando::qemu", vm, device, path, reason, action, "disk error"
+            );
+            None
+        });
+        deliver_domain(domain, DomainEvent::IoError, opaque);
+    }
+}
+
+/// The host's memory is broken.
+unsafe extern "C" fn on_memory_failure(
+    _connect: sys::virConnectPtr,
+    domain: sys::virDomainPtr,
+    recipient: c_int,
+    action: c_int,
+    flags: c_uint,
+    opaque: *mut c_void,
+) {
+    // SAFETY: libvirt passes a valid domain and our own `opaque`.
+    unsafe {
+        let vm = domain_name(domain);
+        deliver(opaque, || {
+            tracing::error!(
+                target: "virtual_commando::qemu", vm, recipient, action, flags,
+                "hardware memory error"
+            );
+            None
+        });
+        deliver_domain(domain, DomainEvent::MemoryFailure, opaque);
+    }
+}
 
 /// Defines a callback for something else than a domain. The rules are the same.
 macro_rules! object_callback {

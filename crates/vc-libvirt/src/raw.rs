@@ -5,7 +5,7 @@
 
 #![allow(unsafe_code)]
 
-use std::ffi::{CStr, c_int};
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::net::IpAddr;
 use std::ptr;
 
@@ -28,6 +28,54 @@ pub fn set_autostart_once(domain: &Domain, once: bool) -> Result<(), Error> {
         return Err(Error::last_error());
     }
     Ok(())
+}
+
+/// What libvirt has noticed about a VM, such as settings that QEMU will drop.
+pub fn messages(domain: &Domain) -> Result<Vec<String>, Error> {
+    let mut messages: *mut *mut c_char = ptr::null_mut();
+    // SAFETY: the domain is valid, and `messages` lives longer than the call.
+    let count = unsafe { sys::virDomainGetMessages(domain.as_ptr(), &raw mut messages, 0) };
+    if count < 0 {
+        return Err(Error::last_error());
+    }
+    let mut found = Vec::new();
+    for index in 0..count as usize {
+        // SAFETY: libvirt returned an array with `count` texts that belong to
+        // us. We free each once, after reading it.
+        unsafe {
+            let message = *messages.add(index);
+            found.push(CStr::from_ptr(message).to_string_lossy().into_owned());
+            libc::free(message.cast());
+        }
+    }
+    // SAFETY: the array itself belongs to us too, and came from malloc.
+    unsafe { libc::free(messages.cast()) };
+    Ok(found)
+}
+
+/// Sends the messages that libvirt would print to our log. Its errors are also
+/// returned by the call that failed, so these are only details.
+pub fn follow_messages() {
+    // SAFETY: the handler has the right signature and is there forever.
+    unsafe { sys::virSetErrorFunc(ptr::null_mut(), Some(on_message)) };
+}
+
+/// libvirt calls it on any thread, and it must not call libvirt itself.
+unsafe extern "C" fn on_message(_: *mut c_void, error: sys::virErrorPtr) {
+    // SAFETY: libvirt passes an error that is valid during this call.
+    let message = unsafe {
+        let text = error
+            .as_ref()
+            .map_or(ptr::null_mut(), |error| error.message);
+        (!text.is_null()).then(|| CStr::from_ptr(text).to_string_lossy())
+    };
+    // Panics must not reach libvirt's C code.
+    let _ = std::panic::catch_unwind(|| {
+        tracing::debug!(
+            "libvirt says: {}",
+            message.as_deref().unwrap_or("no message")
+        );
+    });
 }
 
 /// The addresses of all network cards, each with the MAC address of its card,

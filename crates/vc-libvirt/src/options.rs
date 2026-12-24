@@ -143,7 +143,7 @@ fn addresses(connect: &Connect) -> Vec<HostAddress> {
 }
 
 /// With the bridge that libvirt made for it.
-fn networks(connect: &Connect) -> Result<Vec<(NetworkOption, Option<String>)>, Error> {
+pub fn networks(connect: &Connect) -> Result<Vec<(NetworkOption, Option<String>)>, Error> {
     let mut found = Vec::new();
     for network in connect.list_all_networks(0)? {
         let Ok(xml) = network.xml_desc(0) else {

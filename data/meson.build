@@ -46,6 +46,12 @@ install_data(
   install_dir: helperdir,
   install_mode: 'rwxr-xr-x',
 )
+install_data(
+  '../crates/vc-libvirt/src/read_qemu_log.sh',
+  rename: 'read-qemu-log',
+  install_dir: helperdir,
+  install_mode: 'rwxr-xr-x',
+)
 
 install_data(app_id + '.gschema.xml', install_dir: datadir / 'glib-2.0' / 'schemas')
 install_data(app_id + '.mime.xml', rename: app_id + '.xml', install_dir: datadir / 'mime' / 'packages')

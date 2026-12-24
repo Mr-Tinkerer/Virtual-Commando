@@ -7,6 +7,8 @@
 //! cannot make a blocking libvirt call.
 
 mod apply;
+mod call;
+mod command;
 mod connection;
 mod console;
 mod delete;
@@ -19,6 +21,7 @@ mod manage;
 mod open;
 mod options;
 mod provider;
+pub mod qemu_log;
 mod raw;
 mod rename;
 pub mod setup;

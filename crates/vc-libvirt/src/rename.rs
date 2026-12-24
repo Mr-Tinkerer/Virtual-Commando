@@ -11,6 +11,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, PoisonError};
+use std::time::Instant;
 
 use gettextrs::gettext;
 use virt::connect::Connect;
@@ -29,7 +30,7 @@ use crate::delete::{Users, source_path, with_volume};
 use crate::domain::{has_managed_save, lookup};
 use crate::error::from_virt;
 use crate::manage::change;
-use crate::raw;
+use crate::{command, raw};
 
 fn virt(error: Error) -> VcError {
     from_virt(&error)
@@ -488,12 +489,6 @@ fn installed_script() -> Option<PathBuf> {
     is_same.then_some(path)
 }
 
-/// Whether `pkexec` did not run anything because the user closed the password
-/// dialog, which some desktops report as a wrong password.
-fn was_refused(code: i32, message: &str) -> bool {
-    code == 126 || (code == 127 && message.contains("Not authorized"))
-}
-
 /// Has moved the files, and moves them back when it is dropped.
 struct Mover {
     process: Child,
@@ -536,6 +531,8 @@ impl Mover {
             let name = name.to_string_lossy();
             command.arg(format!("(to {name})"));
         }
+        command::started(&command);
+        let start = Instant::now();
         let mut process = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -554,11 +551,21 @@ impl Mover {
         if let Some(mut errors) = process.stderr.take() {
             let _ = errors.read_to_string(&mut message);
         }
-        match process.wait().ok().and_then(|status| status.code()) {
-            Some(code) if program == "pkexec" && was_refused(code, &message) => Err(VcError::new(
-                ErrorKind::Failed,
-                gettext("Moving them needs the administrator's password, which was not entered."),
-            )),
+        let code = process.wait().ok().and_then(|status| status.code());
+        command::ended(&command, start, code, &message);
+        match code {
+            Some(code) if program == "pkexec" && command::was_refused(code, &message) => {
+                Err(VcError::new(
+                    ErrorKind::Failed,
+                    gettext(
+                        "Moving them needs the administrator's password, which was not entered.",
+                    ),
+                ))
+            }
+            Some(code) if program == "pkexec" && command::cannot_ask(code, &message) => {
+                let text = command::no_password_dialog();
+                Err(VcError::new(ErrorKind::Unsupported, text))
+            }
             // Someone made it after the app looked.
             _ if message.contains("already exists") => {
                 let text = gettext("Another file already has the new name.");
@@ -576,7 +583,13 @@ impl Mover {
         if let Some(mut input) = self.process.stdin.take() {
             input.write_all(text.as_bytes())?;
         }
-        Ok(self.process.wait()?.success())
+        let status = self.process.wait()?;
+        tracing::debug!(
+            answer = text.trim(),
+            code = status.code(),
+            "renaming files ended"
+        );
+        Ok(status.success())
     }
 
     /// The new names stay.
@@ -695,6 +708,7 @@ fn refresh_pools(connect: &Connect, moves: &[Move]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::command::was_refused;
 
     #[test]
     fn a_vm_is_renamed_once_at_a_time() {

@@ -9,17 +9,19 @@ use std::thread;
 
 use async_channel::Receiver;
 use gettextrs::gettext;
+use tracing::Span;
 use virt::connect::Connect;
 use virt::error::Error;
 use virtual_commando_core::job::{self, JobContext, JobHandle, JobSpec};
 use virtual_commando_core::{
     AppMetadata, AuthBroker, Autostart, BoxFuture, Capabilities, Connection, ConsoleKind,
     ConsoleSource, DeletePlan, ErrorKind, GuestAddresses, HostInfo, ModelUpdate, NewName,
-    PowerAction, ProviderId, RenameFile, Uri, VcError, VmFile, VmId, VmSummary,
+    PowerAction, ProviderId, RenameFile, Time, Uri, VcError, VmFile, VmId, VmSummary,
 };
 use virtual_commando_xml::{DiskSource, DomainDef, VolumeDef};
 
 use crate::apply::{self, ApplyReport, DomainEdit};
+use crate::call::Call;
 use crate::delete::source_path;
 use crate::domain::{lookup, power};
 use crate::error::from_virt;
@@ -28,7 +30,7 @@ use crate::provider::PROVIDER_ID;
 use crate::rename;
 use crate::sync::{Message, Shared, Sync};
 use crate::workers::WorkerPool;
-use crate::{console, delete, host, manage, open, ssd};
+use crate::{console, delete, host, manage, open, qemu_log, ssd};
 
 /// Calls to one host that can run at the same time.
 const WORKERS: usize = 4;
@@ -54,6 +56,7 @@ impl LibvirtConnection {
 
         let shared = Arc::new(Shared {
             connect: Mutex::new(None),
+            names: Mutex::default(),
             workers: WorkerPool::new(WORKERS).map_err(thread_error)?,
         });
         let (sync, inbox) = mpsc::channel();
@@ -81,7 +84,10 @@ impl LibvirtConnection {
     /// `apply_changes`.
     pub fn edit(&self, vm: &VmId) -> BoxFuture<'static, Result<DomainEdit, VcError>> {
         let id = vm.clone();
-        self.call(move |connect| Ok(DomainEdit::new(apply::read_for_edit(connect, &id)?)))
+        let call = self.about(Call::read("read settings"), vm);
+        self.call(call, move |connect| {
+            Ok(DomainEdit::new(apply::read_for_edit(connect, &id)?))
+        })
     }
 
     /// Stores the changes, and makes as many of them as possible in the
@@ -91,22 +97,30 @@ impl LibvirtConnection {
         vm: &VmId,
         edit: DomainEdit,
     ) -> BoxFuture<'static, Result<ApplyReport, VcError>> {
-        self.change(vm, move |connect, id| apply::apply(connect, id, &edit))
+        self.change("apply settings", vm, move |connect, id| {
+            apply::apply(connect, id, &edit)
+        })
     }
 
-    /// Runs `call` on a worker, when no other call changes a VM. Reads the VM
+    /// Adds the VM to what the log says about a call.
+    fn about(&self, call: Call, vm: &VmId) -> Call {
+        call.vm(self.shared.name_of(vm), vm.as_str())
+    }
+
+    /// Runs `work` on a worker, when no other call changes a VM. Reads the VM
     /// again afterwards, because not every change has an event.
     fn change<T: Send + 'static>(
         &self,
+        name: &'static str,
         vm: &VmId,
-        call: impl FnOnce(&Connect, &VmId) -> Result<T, VcError> + Send + 'static,
+        work: impl FnOnce(&Connect, &VmId) -> Result<T, VcError> + Send + 'static,
     ) -> BoxFuture<'static, Result<T, VcError>> {
         let (id, sync) = (vm.clone(), self.sync.clone());
         let applying = Arc::clone(&self.applying);
-        self.call(move |connect| {
+        self.call(self.about(Call::change(name), vm), move |connect| {
             // A panic in another call leaves nothing half done here.
             let _guard = applying.lock().unwrap_or_else(PoisonError::into_inner);
-            let result = call(connect, &id);
+            let result = work(connect, &id);
             let _ = sync.send(Message::Refresh(id));
             result
         })
@@ -135,7 +149,8 @@ impl LibvirtConnection {
     /// What there is to choose from for the settings of a VM.
     pub fn host_options(&self, vm: &VmId) -> BoxFuture<'static, Result<HostOptions, VcError>> {
         let id = vm.clone();
-        self.call(move |connect| options::read(connect, &id))
+        let call = self.about(Call::read("read choices"), vm);
+        self.call(call, move |connect| options::read(connect, &id))
     }
 
     /// The IP addresses of one network card of a running VM.
@@ -145,25 +160,32 @@ impl LibvirtConnection {
         mac: &str,
     ) -> BoxFuture<'static, Result<Option<GuestAddresses>, VcError>> {
         let (id, mac) = (vm.clone(), mac.to_owned());
-        self.call(move |connect| manage::guest_addresses(connect, &id, Some(&mac)))
+        let call = self.about(Call::poll("read card addresses"), vm);
+        self.call(call, move |connect| {
+            manage::guest_addresses(connect, &id, Some(&mac))
+        })
     }
 
     /// The storage pools that are running.
     pub fn pools(&self) -> BoxFuture<'static, Result<Vec<PoolOption>, VcError>> {
-        self.call(|connect| options::pools(connect).map_err(|error| from_virt(&error)))
+        self.call(Call::read("list pools"), |connect| {
+            options::pools(connect).map_err(|error| from_virt(&error))
+        })
     }
 
     /// The disk images and other files in a storage pool.
     pub fn volumes(&self, pool: &str) -> BoxFuture<'static, Result<Vec<VolumeDef>, VcError>> {
         let pool = pool.to_owned();
-        self.call(move |connect| options::volumes(connect, &pool))
+        self.call(Call::read("list volumes"), move |connect| {
+            options::volumes(connect, &pool)
+        })
     }
 
     /// Whether an image is on an SSD of this computer, or would be, if it does
     /// not exist yet.
     pub fn is_on_ssd(&self, source: &DiskSource) -> BoxFuture<'static, Result<bool, VcError>> {
         let source = source.clone();
-        self.call(move |connect| {
+        self.call(Call::read("look for an SSD"), move |connect| {
             let is_local = connect.uri().is_ok_and(|uri| uri.contains(":///"));
             let path = source_path(connect, &source).filter(|_| is_local);
             Ok(path.is_some_and(|path| ssd::is_on_ssd(Path::new(&path))))
@@ -172,26 +194,29 @@ impl LibvirtConnection {
 
     pub fn disk_sizes(&self, vm: &VmId) -> BoxFuture<'static, Result<Vec<DiskSize>, VcError>> {
         let id = vm.clone();
-        self.call(move |connect| options::disk_sizes(connect, &id))
+        let call = self.about(Call::read("read disk sizes"), vm);
+        self.call(call, move |connect| options::disk_sizes(connect, &id))
     }
 
-    /// Runs `call` on a worker.
+    /// Runs `work` on a worker.
     fn call<T: Send + 'static>(
         &self,
-        call: impl FnOnce(&Connect) -> Result<T, VcError> + Send + 'static,
+        call: Call,
+        work: impl FnOnce(&Connect) -> Result<T, VcError> + Send + 'static,
     ) -> BoxFuture<'static, Result<T, VcError>> {
-        call_on(&self.shared, call)
+        call_on(&self.shared, call, work)
     }
 }
 
-/// Starts `call` on a worker, and returns a future for its result.
+/// Starts `work` on a worker, and returns a future for its result.
 pub fn call_on<T: Send + 'static>(
     shared: &Arc<Shared>,
-    call: impl FnOnce(&Connect) -> Result<T, VcError> + Send + 'static,
+    call: Call,
+    work: impl FnOnce(&Connect) -> Result<T, VcError> + Send + 'static,
 ) -> BoxFuture<'static, Result<T, VcError>> {
     // The worker must not keep the pool alive, or its threads would never end.
     let weak = Arc::downgrade(shared);
-    let result = shared.workers.run(move || with_connect(&weak, call));
+    let result = shared.workers.run(call, move || with_connect(&weak, work));
     Box::pin(result.wait())
 }
 
@@ -248,7 +273,7 @@ impl Connection for LibvirtConnection {
         let (uri, auth) = (self.uri.clone(), self.auth.clone());
         let capabilities = Arc::clone(&self.capabilities);
         let (shared, sync) = (Arc::downgrade(&self.shared), self.sync.clone());
-        run_on_thread(move || {
+        run_on_thread(Call::change("reconnect"), move || {
             let (connect, new_capabilities) = open_and_check(&uri, &auth)?;
             *capabilities.lock().unwrap() = Arc::new(new_capabilities);
             if let Some(shared) = shared.upgrade() {
@@ -265,9 +290,28 @@ impl Connection for LibvirtConnection {
             return Box::pin(std::future::ready(Err(VcError::unsupported())));
         }
         let (id, sync) = (vm.clone(), self.sync.clone());
-        self.call(move |connect| {
+        let name = match action {
+            PowerAction::Start => "start",
+            PowerAction::ShutDown => "shut down",
+            PowerAction::Reboot => "reboot",
+            PowerAction::ForceOff => "force off",
+            PowerAction::ForceReset => "force reset",
+            PowerAction::Pause => "pause",
+            PowerAction::Resume => "resume",
+            PowerAction::Save => "save state",
+            PowerAction::DiscardSavedState => "discard saved state",
+        };
+        let call = self.about(Call::change(name), vm);
+        self.call(call, move |connect| {
             let domain = lookup(connect, &id).map_err(|error| from_virt(&error))?;
-            power(connect, &domain, action)?;
+            let from = Time::now();
+            power(connect, &domain, action).inspect_err(|error| {
+                // Otherwise it was refused before QEMU did anything.
+                let has_run = error.kind() != ErrorKind::InvalidState;
+                if action == PowerAction::Start && has_run {
+                    qemu_log::note(connect, &domain, Some(from), Time::now());
+                }
+            })?;
             // libvirt has no event for saved states.
             if matches!(action, PowerAction::Save | PowerAction::DiscardSavedState) {
                 let _ = sync.send(Message::Refresh(id));
@@ -285,7 +329,7 @@ impl Connection for LibvirtConnection {
         if autostart == Autostart::Once && !has_once {
             return Box::pin(std::future::ready(Err(VcError::unsupported())));
         }
-        self.change(vm, move |connect, id| {
+        self.change("set autostart", vm, move |connect, id| {
             manage::set_autostart(connect, id, autostart, has_once)
         })
     }
@@ -295,7 +339,12 @@ impl Connection for LibvirtConnection {
         vm: &VmId,
         change: AppMetadata,
     ) -> BoxFuture<'static, Result<(), VcError>> {
-        self.change(vm, |connect, id| {
+        let name = match change {
+            AppMetadata::Folder(_) => "set folder",
+            AppMetadata::Icon(_) => "set icon",
+            AppMetadata::Notes(_) => "set notes",
+        };
+        self.change(name, vm, |connect, id| {
             manage::set_app_metadata(connect, id, change)
         })
     }
@@ -306,7 +355,8 @@ impl Connection for LibvirtConnection {
         name: &str,
     ) -> BoxFuture<'static, Result<Vec<RenameFile>, VcError>> {
         let (id, name) = (vm.clone(), name.to_owned());
-        self.call(move |connect| rename::plan(connect, &id, &name))
+        let call = self.about(Call::read("plan rename"), vm);
+        self.call(call, move |connect| rename::plan(connect, &id, &name))
     }
 
     fn rename(
@@ -316,7 +366,7 @@ impl Connection for LibvirtConnection {
         name: Option<NewName>,
     ) -> BoxFuture<'static, Result<(), VcError>> {
         let title = display_name.to_owned();
-        self.change(vm, move |connect, id| {
+        self.change("rename", vm, move |connect, id| {
             rename::rename(connect, id, &title, name)
         })
     }
@@ -345,7 +395,8 @@ impl Connection for LibvirtConnection {
 
     fn delete_plan(&self, vm: &VmId) -> BoxFuture<'static, Result<DeletePlan, VcError>> {
         let id = vm.clone();
-        self.call(move |connect| delete::plan(connect, &id))
+        let call = self.about(Call::read("plan delete"), vm);
+        self.call(call, move |connect| delete::plan(connect, &id))
     }
 
     fn delete(&self, vm: &VmSummary, files: Vec<VmFile>) -> JobHandle {
@@ -366,7 +417,10 @@ impl Connection for LibvirtConnection {
         vm: &VmId,
     ) -> BoxFuture<'static, Result<Option<GuestAddresses>, VcError>> {
         let id = vm.clone();
-        self.call(move |connect| manage::guest_addresses(connect, &id, None))
+        let call = self.about(Call::poll("read addresses"), vm);
+        self.call(call, move |connect| {
+            manage::guest_addresses(connect, &id, None)
+        })
     }
 
     fn console_source(
@@ -379,7 +433,8 @@ impl Connection for LibvirtConnection {
         }
         let id = vm.clone();
         let shared = Arc::downgrade(&self.shared);
-        self.call(move |connect| {
+        let call = self.about(Call::read("find console"), vm);
+        self.call(call, move |connect| {
             let domain = lookup(connect, &id).map_err(|error| from_virt(&error))?;
             if !domain.is_active().map_err(|error| from_virt(&error))? {
                 return Err(VcError::new(
@@ -405,7 +460,9 @@ impl Connection for LibvirtConnection {
     }
 
     fn host_info(&self) -> BoxFuture<'static, Result<HostInfo, VcError>> {
-        self.call(|connect| host::info(connect).map_err(|error| from_virt(&error)))
+        self.call(Call::poll("read host"), |connect| {
+            host::info(connect).map_err(|error| from_virt(&error))
+        })
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -415,13 +472,15 @@ impl Connection for LibvirtConnection {
 
 /// For work that can take minutes, such as waiting for a password.
 pub fn run_on_thread<T: Send + 'static>(
+    call: Call,
     work: impl FnOnce() -> Result<T, VcError> + Send + 'static,
 ) -> BoxFuture<'static, Result<T, VcError>> {
     let (sender, result) = async_channel::bounded(1);
+    let step = Span::current();
     let spawned = thread::Builder::new()
         .name("vc-connect".into())
         .spawn(move || {
-            let _ = sender.try_send(work());
+            let _ = sender.try_send(step.in_scope(|| call.run(work)));
         });
     Box::pin(async move {
         spawned.map_err(|error| VcError::internal(format!("could not start a thread: {error}")))?;
