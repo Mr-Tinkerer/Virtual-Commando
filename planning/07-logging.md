@@ -317,7 +317,7 @@ The text is inserted into the log files themselves, where the placeholder was. I
 - **Size:** the whole part is inserted, up to the 8 MB that the script prints for each VM. It counts towards the 100 MB of 4.1.
 - **Save Report** takes the text from the file, with the same stand-ins as the rest.
 
-The path for system VMs, `/var/log/libvirt/qemu/<name>.log`, is checked on Ubuntu 26.04 only. There the file belongs to root with mode `0600`.
+The path for system VMs, `/var/log/libvirt/qemu/<name>.log`, is checked on Ubuntu 26.04, where the file belongs to root with mode `0600`, and on a distro based on Arch.
 
 ## 8. Where the code goes
 
@@ -397,4 +397,6 @@ On Ubuntu 26.04 with libvirt 12.0, QEMU 10.2 and polkit 127, with throwaway syst
 - A VM that was renamed after its crash, and a log that was deleted.
 - `kill -9`, the error dialog, Show in Logs, Save Report, light and dark.
 
-Not checked yet: real KVM, other distros, Wayland, a crash of a user VM, and desktops without a password dialog.
+The owner checked a crash and the unlocking with a real KVM guest on Wayland, on a distro based on Arch with libvirt 12.10 and QEMU 11.2.
+
+Not checked yet: Debian and Fedora, a crash of a user VM, and desktops without a password dialog.
