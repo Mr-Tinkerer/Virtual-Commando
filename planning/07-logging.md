@@ -47,7 +47,7 @@ A step is one deliberate action of the user. It gets the next number of this run
 | Questions | Which dialog was answered and how, such as "Force Off?" → Cancel |
 | Navigation | Tab opened or closed, view switched, first-run check opened |
 | Connections | Reconnect |
-| Preferences | Key and new value |
+| Preferences | Opened. Each changed setting is a side step. |
 | Jobs | Cancel |
 
 **Side steps.** A step that has parts numbers them `#2.1`, `#2.2` and so on:
@@ -57,10 +57,12 @@ A step is one deliberate action of the user. It gets the next number of this run
 | Apply | Each changed setting |
 | Apply & Reboot | Each changed setting, then shut down, wait, start |
 | Delete | The VM, and each file |
+| Preferences | Each changed setting, with its key, old and new value |
 | Rename and other jobs with a plan | Each step of the plan |
 
 - A side step logs its own result if it has one. When one fails, it is clear which part it was, and the step counts as failed.
 - Changes that are stored together have no result of their own. It is logged once, with the number of the step. A hot-plug has one, because each device is plugged in by itself.
+- Preferences apply at once and have no Apply button, so their step lasts from opening the dialog to closing it, and side steps are added as settings change. A setting that is changed elsewhere, such as by "Don't ask again", is a side step of the step that it belongs to. One that is changed outside the app, such as with `gsettings`, has no step.
 - There is only one level. What follows from a side step carries its number (`#2.1`), and what belongs to the whole step carries `#2`.
 - A step without parts has none.
 
@@ -351,7 +353,7 @@ They go into AGENTS.md with part 7:
 - **Steps:** on `test:///`, starting a VM that already runs gives an error whose lines all have the step's number, also with two steps at the same time.
 - **Panics** on the main, worker and job threads are in the file.
 - **Secrets:** a display password that is set, changed and applied appears nowhere in the log at `trace`.
-- **Side steps:** applying two changes gives `#n.1` and `#n.2`, and a failed hot-plug is on the right one.
+- **Side steps:** applying two changes gives `#n.1` and `#n.2`, so does changing two preferences without closing the dialog, and a failed hot-plug is on the right one.
 - **The script for QEMU's log** refuses paths, links, folders and names such as `../x`. Its folder can be changed for the test only by editing the script's text, not by an argument.
 - **Private details:** a fixture with names, paths, addresses and messages of libvirt that contain them.
 - **UI:** the Logs page and the error dialog with `FakeProvider`, light and dark.
