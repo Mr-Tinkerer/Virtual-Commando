@@ -7,7 +7,7 @@ pkgdesc='Manage QEMU/KVM virtual machines through libvirt'
 arch=(x86_64)
 url='https://github.com/Mr-Tinkerer/virtual-commando'
 license=(GPL-3.0-or-later)
-depends=(adwaita-icon-theme dconf glib2 glibc gtk4 gtksourceview5 hicolor-icon-theme libadwaita libgcc libvirt)
+depends=(adwaita-icon-theme dconf glib2 glibc gtk4 gtksourceview5 hicolor-icon-theme libadwaita libgcc libusb libvirt spice-gtk wayland)
 optdepends=('libxml2: check XML while you edit it'
             'polkit: change what needs the administrator'
             'qemu-img: rename disks that have snapshots')

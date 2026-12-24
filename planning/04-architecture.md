@@ -450,12 +450,19 @@ If only the title, the description or `<metadata>` changed, step 2 uses `virDoma
 
 | Kind | Members |
 |---|---|
-| Methods | `connect(source)`, `disconnect()`, `send_keys(&[Key])` (Ctrl+Alt+Del, Ctrl+Alt+Fn, custom), `grab()`, `release()`, `set_scale_mode(Fit / OneToOne / ResizeGuest)`, `screenshot() -> gdk::Texture`, `monitors()` |
-| Properties | `state` (connecting, connected, disconnected, failed), `grabbed`, `guest-size`, `capabilities` |
-| Signals | `disconnected(reason)`, `error(message)`, `grab-changed` |
-| `capabilities` flags | clipboard, audio, usb-redirect, file-drag-drop, smartcard, resize-guest, multi-monitor |
+| Methods | `open(source)`, `close()`, `send_keys(&[key])` (Ctrl+Alt+Del, Ctrl+Alt+Fn, custom) and `type_text(text)`, both with Linux key codes, `grab_input()`, `release_input()`, `set_scaling(Fit / OneToOne)`, `set_resizes_guest(bool)`, `set_capture_settings(…)`, `handle_key(…)`, `screenshot() -> gdk::Texture` |
+| Properties | `state` (closed, connecting, connected, disconnected with an error if it wasn't in order), `is_grabbed`, `guest_size`, `features` |
+| Signals | `changed` (state, guest size or features), `grab-changed` |
+| `features` flags | agent, clipboard, audio, usb-redirect, file-drag-drop, smartcard, resize-guest, multi-monitor |
 
-The app reads `capabilities` to show or hide menu items. That is how "USB redirection needs SPICE · Switch this VM to SPICE" appears only for libmks (Beta) consoles, without the tab knowing which backend it has.
+A subclass implements `ConsoleViewImpl` (`open`, `close`, `key`, `grab_changed`, `layout_changed`, `screenshot`) and draws the guest's screen. The base class does the rest: the state, where the picture goes and which shortcuts capture and release the input.
+
+- **The window hands all of its keys to `handle_key` first**, in the capture phase. While the input is captured, the console keeps them, so no shortcut of the app runs. Only those in `set_reserved_shortcuts` still do, such as leaving fullscreen.
+- **Modifiers alone, such as Ctrl+Alt, count when they are released**, and only if nothing else was pressed meanwhile. So Ctrl+Alt+Del never captures or releases.
+- **When the window loses the focus, capturing pauses.** All keys are released in the guest, and capturing goes on when the window has the focus again. A menu does the same.
+- **The last picture stays** after the connection ends, until there is a new one.
+
+The app reads `features` to show or hide menu items. That is how "USB redirection needs SPICE · Switch this VM to SPICE" appears only for libmks (Beta) consoles, without the tab knowing which backend it has.
 
 ### 7.2 Opening a console
 
@@ -490,6 +497,14 @@ The app reads `capabilities` to show or hide menu items. That is how "USB redire
 - **Redraw once per frame, not once per event.** The guest sent 460 updates while we drew 19 frames. Copying a full 1280×800 frame took about 1.5 ms in a debug build, so 4K needs partial updates (`gdk::MemoryTextureBuilder`).
 - **GTK gives us hardware keycodes, and SPICE wants PC scancodes.** We need a full keycode table; `keycodemapdb`, which QEMU and spice-gtk use, is the source.
 - **Size:** as expected, so M6 stays one milestone.
+
+**What M6 does with that:**
+
+- **Only what changed is copied.** The buffers of old textures are used again, and each one knows what it misses (`frames.rs`). GTK also gets the changed area, so it only uploads that.
+- **SPICE asks for one FD per channel** with `open-fd`. The answer can come later, so nothing waits for libvirt on the main thread.
+- **dmabuf frames** become a new `gdk::DmabufTexture` for each frame, because the guest reuses the same buffer. SPICE does not say which modifier the buffer has, so it is `DRM_FORMAT_MOD_INVALID`. The guest may draw the next frame after ours is on the screen (`gl_draw_done`).
+- **Two kinds of pointer.** With a tablet device or the agent, the guest gets positions, the pointer moves freely and the desktop draws it in the guest's shape. Without, it gets motions, and the pointer is locked while the input is captured. GTK can't lock it, so `pointer_lock.rs` uses the pointer-constraints and relative-pointer protocols on Wayland, and moves the pointer back to the middle on X11.
+- **Unsafe code** is limited to the class struct of `ConsoleView`, the shape of the guest's pointer, whose size the bindings don't know for every type, and the FD of a dmabuf.
 
 **Not tested yet,** because the test machine had no GPU, KVM or desktop guest: dmabuf frames, guest cursors, clipboard, guest resize and Wayland. They're on M6's manual KVM checklist.
 

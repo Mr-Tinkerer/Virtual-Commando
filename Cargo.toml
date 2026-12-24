@@ -28,6 +28,8 @@ virtual-commando-console = { path = "crates/vc-console" }
 adw = { package = "libadwaita", version = "0.9", features = ["v1_7"] }
 async-channel = "2.5"
 futures = { version = "0.3", default-features = false, features = ["executor"] }
+gdk-wayland = { package = "gdk4-wayland", version = "0.11", features = ["wayland_crate"] }
+gdk-x11 = { package = "gdk4-x11", version = "0.11" }
 gettext-rs = { version = "0.9", features = ["gettext-system"] }
 # Only for the version. The code uses it through `gtk::glib`.
 glib = { version = "0.22", features = ["v2_74"] }
@@ -38,10 +40,14 @@ proptest = { version = "1", default-features = false, features = ["std"] }
 quick-xml = "0.43"
 regex = "1"
 sourceview = { package = "sourceview5", version = "0.11", features = ["v5_16"] }
+spice-client-glib = "0.8"
 tracing = "0.1"
 tracing-journald = "0.3"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 virt = "0.5"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+x11rb = { version = "0.13", default-features = false }
 
 [workspace.lints.rust]
 # vc-libvirt opts out where it calls libvirt directly (doc 04, section 4.1).

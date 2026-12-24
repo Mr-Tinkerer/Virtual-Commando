@@ -2,4 +2,18 @@
 // SPDX-FileCopyrightText: 2026 Virtual Commando contributors
 
 //! The console widgets (doc 04, section 7). This crate never calls libvirt.
-//! Empty until milestone M6.
+
+mod combo;
+mod frames;
+mod keys;
+mod layout;
+mod pointer_lock;
+mod spice;
+mod typing;
+mod view;
+
+pub use combo::KeyCombo;
+pub use keys::{KEY_BACKSPACE, KEY_DELETE, KEY_F, KEY_LEFTALT, KEY_LEFTCTRL, KEY_PRINT, from_gtk};
+pub use layout::Scaling;
+pub use spice::SpiceConsole;
+pub use view::{CaptureSettings, ConsoleFeatures, ConsoleState, ConsoleView};

@@ -14,6 +14,8 @@ Build-Depends:
  libglib2.0-dev,
  libgtk-4-dev (>= 4.18),
  libgtksourceview-5-dev (>= 5.16),
+ libspice-client-glib-2.0-dev (>= 0.42),
+ libusb-1.0-0-dev,
  libvirt-dev (>= 11.3),
  meson (>= 1.7),
 Standards-Version: 4.7.2
@@ -27,7 +29,7 @@ Depends:
  dconf-gsettings-backend | gsettings-backend,
  ${misc:Depends},
  ${shlibs:Depends},
-Recommends: libxml2-utils, pkexec, qemu-utils
+Recommends: libxml2-utils, pkexec, qemu-system-modules-spice, qemu-utils
 Description: Manage QEMU/KVM virtual machines through libvirt
  Virtual Commando is a desktop app for managing QEMU/KVM virtual machines.
  .

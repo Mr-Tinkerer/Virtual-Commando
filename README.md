@@ -23,16 +23,16 @@ A Linux desktop app for managing QEMU/KVM virtual machines through libvirt. It a
 
 ## Building
 
-You need Rust 1.92, Meson 1.7, Blueprint 0.16, GTK 4.18, libadwaita 1.7, GtkSourceView 5.16 and libvirt 11.3, or newer. Debian 13 has everything except a new enough Rust, which you can get from [rustup](https://rustup.rs). On Ubuntu 26.04:
+You need Rust 1.92, Meson 1.7, Blueprint 0.16, GTK 4.18, libadwaita 1.7, GtkSourceView 5.16, spice-gtk 0.42 and libvirt 11.3, or newer. Debian 13 has everything except a new enough Rust, which you can get from [rustup](https://rustup.rs). On Ubuntu 26.04:
 
 ```sh
-sudo apt install build-essential blueprint-compiler cargo desktop-file-utils gettext libadwaita-1-dev libgtk-4-dev libgtksourceview-5-dev libvirt-dev meson
+sudo apt install build-essential blueprint-compiler cargo desktop-file-utils gettext libadwaita-1-dev libgtk-4-dev libgtksourceview-5-dev libspice-client-glib-2.0-dev libusb-1.0-0-dev libvirt-dev meson
 ```
 
 On Arch:
 
 ```sh
-sudo pacman -S --needed base-devel blueprint-compiler desktop-file-utils gettext glib2-devel gtk4 gtksourceview5 libadwaita libvirt meson rust
+sudo pacman -S --needed base-devel blueprint-compiler desktop-file-utils gettext glib2-devel gtk4 gtksourceview5 libadwaita libusb libvirt meson rust spice-gtk
 ```
 
 If you use rustup, run `rustup default stable` first. Without a default toolchain, Meson stops with an error about `cargo --version`.
