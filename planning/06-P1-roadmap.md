@@ -220,7 +220,7 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 **Builds:** what [07 · Logging](07-logging.md) describes. Mockups: 14, 14-dark, 14b to 14e.
 
 - A log file for each run in `$XDG_STATE_HOME/virtual-commando/logs/`, always on, with limits for size and number.
-- Numbered steps with side steps: each action of the user, its parts, and everything that follows from it through workers, jobs and libvirt calls. Messages of GTK, libvirt and other programs, panics, and runs that did not end properly.
+- Numbered steps with side steps: each action of the user, what it performs at once, and everything that follows from it through workers, jobs and libvirt calls. Messages of GTK, libvirt and other programs, panics, and runs that did not end properly.
 - The Logs page, the last steps in error dialogs, and Save Report with private details replaced.
 - QEMU's own log next to the step or crash it belongs to. For system VMs, a placeholder that the administrator's password replaces.
 - Rules for logging in AGENTS.md, which every later milestone follows.
