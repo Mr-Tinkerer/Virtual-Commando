@@ -907,8 +907,8 @@ def logs(dark=False):
         _log_step("21:04:37", 1, "tab-new", "Opened the tab", "", vm="win11-dev"),
         _log_step("21:04:52", 2, "preferences-system", "Opened the settings", "", vm="win11-dev"),
         _log_step("21:05:30", 3, "object-select", "Applied 2 changes", "Done · 0.2 s", "ok", [
-            ("21:05:30.114", "INFO", "Network card 1: network lan-bridge → default"),
-            ("21:05:30.114", "INFO", "Memory: 8 GiB → 12 GiB"),
+            ("21:05:30.114", "#3.1", "Network card 1: network lan-bridge → default"),
+            ("21:05:30.114", "#3.2", "Memory: 8 GiB → 12 GiB"),
             ("21:05:30.301", "DEBUG", "virDomainDefineXMLFlags took 187 ms"),
         ], vm="win11-dev"),
         _log_step("21:05:41", 4, "media-playback-start", "Start", "Failed · 0.4 s", "error", [
@@ -920,6 +920,7 @@ def logs(dark=False):
         _log_step("21:06:20", 5, "media-playback-start", "Start", "Done · 1.1 s", "ok", vm="fedora-43-ws"),
         _log_step("21:06:21", None, "media-playback-start", "Shut off → Running", "reported by libvirt", vm="fedora-43-ws"),
     ]
+    lines[5] = lines[5].replace('<div style="height:8px;', f'<div style="padding:4px 14px 6px 154px;background:rgba(224,27,36,.07)">{btn("Show QEMU Log…", cls="small")}</div><div style="height:8px;')
     lst = f'<div class="card" style="overflow:hidden">{"".join(lines)}</div>'
     foot = f'''<div style="display:flex;align-items:center;gap:8px;margin-top:14px" class="caption"><span class="dim">Logs stay on this computer. Passwords and what you type into a VM are never logged.</span></div>'''
     body = f'<div style="flex:1;overflow:hidden;padding:20px 32px;background:var(--window-bg)">{bar}{lst}{foot}</div>'
@@ -945,18 +946,47 @@ def log_error(dark=False):
 def log_report(dark=False):
     lines = ["Virtual Commando report", "Version    0.1.0 (Arch package)", "System     Arch Linux, Linux 6.18, KDE Plasma, Wayland",
              "Libraries  GTK 4.22, libadwaita 1.9, libvirt 12.0.0, QEMU 10.2", "", "Steps before the last problem",
-             "  #2  21:04:52  Opened the settings of vm-1", "  #3  21:05:30  Applied 2 changes to vm-1",
-             "        Network card 1: network net-2 → net-1", "        Memory: 8 GiB → 12 GiB",
-             "  #4  21:05:41  Start vm-1", "        FAILED  network 'net-1' is not active", "", "Full log", "  21:02:11.402  INFO   started pid=4121"]
+             "  #2  21:04:52  Opened the settings of win11-1", "  #3  21:05:30  Applied 2 changes to win11-1",
+             "        #3.1  Network card 1: network bridge-1 → nat-1", "        #3.2  Memory: 8 GiB → 12 GiB",
+             "  #4  21:05:41  Start win11-1", "        FAILED  network 'nat-1' is not active", "", "Full log", "  21:02:11.402  INFO   started pid=4121"]
     prev = "<br>".join(l.replace(" ", "&nbsp;") for l in lines)
     d = f'''<div class="headerbar" style="height:50px">{btn("Cancel")}<span class="htitle">Save Report</span><span class="spacer"></span>{btn("Copy")}{btn("Save…", cls="suggested")}</div>
       <div style="padding:14px 24px;overflow:hidden">
       {group("", [row("What to include", "The session and everything that led up to the problem", "", dropdown("This session")),
-                  row("Hide private details", "Replaces names of VMs, users, hosts and files, and IP and MAC addresses, with stand-ins such as vm-1", "", switch(True))], style="margin-bottom:16px")}
+                  row("Hide private details", "Replaces names of VMs, users, hosts and files, and IP and MAC addresses, with stand-ins that keep the type, such as win11-1", "", switch(True))], style="margin-bottom:16px")}
       <div class="ghead"><div class="gtitle">Preview</div><div class="dim caption">report.txt · 38 KB</div></div>
       <div class="card mono" style="padding:12px 14px;font-size:12px;line-height:19px;height:318px;overflow:hidden">{prev}</div>
       <div class="dim caption" style="margin-top:12px">Read it before you share it. A name inside a message of another program can be missed.</div></div>'''
     return with_dialog(d, 400, 120, 640, 620, dark, logs)
+
+def logs_menu(dark=False):
+    html = home(dark)
+    pop = f'''<div class="popover" style="left:200px;top:64px;width:280px">
+      <div class="mi">Check This Computer</div>
+      <div class="mi hl">Logs<span class="acc">Ctrl+Shift+L</span></div>
+      <div class="sep"></div>
+      <div class="mi">Preferences<span class="acc">Ctrl+,</span></div>
+      <div class="mi">Keyboard Shortcuts<span class="acc">Ctrl+?</span></div>
+      <div class="mi">About Virtual Commando</div>
+    </div>'''
+    return html.replace("</body>", pop + "</body>")
+
+def qemu_log(dark=False):
+    lines = ["2026-12-24 20:12:03.511+0000: starting up libvirt version: 12.0.0, qemu version: 10.2.0",
+             "LC_ALL=C PATH=/usr/bin HOME=/var/lib/libvirt/qemu/domain-7-win11-dev \\",
+             "/usr/bin/qemu-system-x86_64 \\", "-name guest=win11-dev,debug-threads=on \\",
+             "-machine pc-q35-10.2,usb=off,smm=on,dump-guest-core=off \\", "-accel kvm \\", "-m size=12582912k \\",
+             "-smp 8,sockets=1,cores=4,threads=2 \\", "…", "char device redirected to /dev/pts/3 (label charserial0)",
+             "2026-12-24T20:14:48.902611Z qemu-system-x86_64: warning: guest updated active QH",
+             "2026-12-24 20:15:02.118+0000: shutting down, reason=crashed"]
+    txt = "<br>".join(f'<span style="{"color:var(--error-text);font-weight:600" if "crashed" in l else ""}">{l}</span>' for l in lines)
+    d = f'''<div class="headerbar" style="height:50px">{btn(icon="edit-copy", cls="flat")}<span class="htitle">QEMU Log<span class="sub">win11-dev</span></span><span class="spacer"></span>{window_controls()}</div>
+      <div style="padding:10px 24px;overflow:hidden">
+      <div style="display:flex;align-items:center;margin-bottom:12px">{dropdown("Last start · 21:12")}<span class="spacer"></span>{entry(placeholder="Search", icon="system-search", style="width:220px")}</div>
+      <div class="card mono" style="padding:14px 16px;font-size:12px;line-height:21px;height:330px;overflow:hidden;white-space:pre">{txt}</div>
+      <div style="display:flex;align-items:center;gap:12px;margin-top:14px"><span style="flex:1">Include in the next report</span>{switch(True)}</div>
+      <div class="dim caption" style="margin-top:8px">/var/log/libvirt/qemu/win11-dev.log · read with the administrator's password, not saved</div></div>'''
+    return with_dialog(d, 340, 150, 760, 545, dark, logs)
 
 PAGES = {
     "01-home": (home, False),
@@ -997,4 +1027,6 @@ PAGES = {
     "14-logs-dark": (logs, True),
     "14b-error-with-steps": (log_error, False),
     "14c-save-report": (log_report, False),
+    "14d-open-logs": (logs_menu, False),
+    "14e-qemu-log": (qemu_log, False),
 }

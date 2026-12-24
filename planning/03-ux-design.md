@@ -294,7 +294,7 @@ Shown on first launch, and again whenever a required check fails. Each check is 
 
 Opened from the main menu or Ctrl+,. It's a dialog (`AdwPreferencesDialog`) with four pages in a view switcher across the top. Every setting applies straight away, so there's no Apply button.
 
-- **General:** style (System, Light or Dark), "Use system title bar", OS logos (download status, Check for Updates, Remove), startup behaviour (reopen tabs, auto-connect saved connections, keep running in the background), and **Ask Before** switches for forcing off, reverting a snapshot, discarding a saved state, and closing with jobs running. Deleting a VM or storage always asks and has no switch.
+- **General:** a row that opens the Logs page, style (System, Light or Dark), "Use system title bar", OS logos (download status, Check for Updates, Remove), startup behaviour (reopen tabs, auto-connect saved connections, keep running in the background), and **Ask Before** switches for forcing off, reverting a snapshot, discarding a saved state, and closing with jobs running. Deleting a VM or storage always asks and has no switch.
 - **Console:** the default console type (Compatible/SPICE, the default, or Fast · libmks (Beta), with the per-VM override and remote rule explained underneath). Input capture has a click-to-capture switch, the Workstation **capture shortcut** (Ctrl+G), the virt-manager **capture and release shortcut** (Ctrl+Alt), and "Send system shortcuts to the VM". Clicking a shortcut records a new one, and the clear button turns it off. The app won't let both release paths be cleared. Display has default scaling, resize-guest-with-window, and pinning the fullscreen toolbar.
 - **New VMs:** the wizard's defaults (connection, storage pool, network, firmware, disk format), the unattended-install username and "copy time zone and keyboard layout", and where downloaded ISOs go.
 - **Monitoring:** the stats polling interval, which stats to collect, how much history the Performance graphs keep, thumbnail refresh rate (with a pause for remote connections), and desktop notifications.
@@ -332,7 +332,7 @@ Drag an `.ova` onto the window → Import wizard → check the hardware mapping 
 ### 4.6 VM context menu (right-click / "⋮")
 The "⋮" menu leaves out Open in New Tab and the power actions, because the header has them already.
 
-Open in New Tab · Open in New Window (P2) · Start / Shut Down / … · Take Snapshot · Settings · Change Icon… · Clone… · Export… · Move to Folder · Rename · Copy XML (P3) · Delete…
+Open in New Tab · Open in New Window (P2) · Start / Shut Down / … · Take Snapshot · Settings · Change Icon… · Clone… · Export… · Move to Folder · Rename · Copy XML (P3) · Show Logs · Delete…
 
 ---
 

@@ -14,9 +14,11 @@ It is called **M5.5** because M0 to M13 are taken and other docs refer to them.
 
 - **Every step gets a number.** A step is something the user did, such as Start or Apply. Everything the app does because of it carries that number, down to the libvirt call and the error.
 - **The log is always on and kept on disk,** for the last 10 runs of the app and at most 50 MB.
-- **A Logs page** shows the steps as a list. Each opens to show its technical lines.
+- **Side steps** (`#2.1`, `#2.2`) are the parts of a step, such as each change of an Apply.
+- **A Logs page,** opened from the main menu, shows the steps as a list. Each opens to show its technical lines.
 - **Error dialogs show the steps before the error.**
-- **Save Report** writes one text file for a bug report, with private details replaced.
+- **Save Report** writes one text file for a bug report, with private details replaced by stand-ins that keep the type.
+- **QEMU's own log** can be read in the app, also for system VMs, after entering the administrator's password.
 - **Crashes leave a trace.** The app says at the next start that it did not close properly, and leads to that log.
 
 ## 1. What there is today
@@ -47,6 +49,20 @@ A step is one deliberate action of the user. It gets the next number of this run
 | Connections | Reconnect |
 | Preferences | Key and new value |
 | Jobs | Cancel |
+
+**Side steps.** A step that has parts numbers them `#2.1`, `#2.2` and so on:
+
+| Step | Its side steps |
+|---|---|
+| Apply | Each changed setting |
+| Apply & Reboot | Each changed setting, then shut down, wait, start |
+| Delete | The VM, and each file |
+| Rename and other jobs with a plan | Each step of the plan |
+
+- A side step logs its own result if it has one. When one fails, it is clear which part it was, and the step counts as failed.
+- Changes that are stored together have no result of their own. It is logged once, with the number of the step. A hot-plug has one, because each device is plugged in by itself.
+- There is only one level. What follows from a side step carries its number (`#2.1`), and what belongs to the whole step carries `#2`.
+- A step without parts has none.
 
 Not a step: moving the pointer, typing in a search field, selecting a row, resizing.
 
@@ -94,7 +110,7 @@ Polling (host load, IP addresses, storage pools) logs at `trace`. If it fails, i
 
 ## 3. How a step is followed
 
-A step is a `tracing` span named `step`, with the fields `n`, `action` (such as `vm.start`) and `vm`. `tracing` adds the open spans to every event, so code below the step doesn't need to know about it.
+A step is a `tracing` span named `step`, with the fields `n`, `action` (such as `vm.start`) and `vm`. A side step is a span named `part` inside it, with the field `n`. `tracing` adds the open spans to every event, so code below the step doesn't need to know about it.
 
 Spans don't cross threads and awaits by themselves. Three places take care of that, and all other code goes through them:
 
@@ -125,6 +141,10 @@ Spans don't cross threads and awaits by themselves. Three places take care of th
 Plain text that a person can read, and that we can read back for the Logs page. One format serves the file, the page and the report.
 
 ```
+2026-12-24T20:05:30.114Z INFO  #3 step: Apply changes action=vm.apply vm=win11-dev count=2
+2026-12-24T20:05:30.114Z INFO  #3.1 editor: change device="Network card 1" setting=network old=lan-bridge new=default
+2026-12-24T20:05:30.114Z INFO  #3.2 editor: change device=Memory setting=size old="8 GiB" new="12 GiB"
+2026-12-24T20:05:30.301Z INFO  #3 libvirt: call finished name=define vm=win11-dev ms=187
 2026-12-24T20:05:41.020Z INFO  #4 step: Start action=vm.start vm=win11-dev
 2026-12-24T20:05:41.020Z DEBUG #4 libvirt: call name=start vm=win11-dev
 2026-12-24T20:05:41.433Z ERROR #4 libvirt: call failed name=start ms=413 kind=InvalidState
@@ -160,10 +180,20 @@ This also covers crashes in C libraries, which no panic hook sees. Everything wr
 ![Logs](mockups/14-logs.png)
 ![Logs, dark](mockups/14-logs-dark.png)
 
-A tab like Networks and Storage, opened from the main menu (**Logs**) or with Ctrl+Shift+L.
+A tab like Networks and Storage. There are five ways to it:
+
+| From | Leads to |
+|---|---|
+| Main menu (☰ at the top of the sidebar) → **Logs**, or Ctrl+Shift+L | The steps of this run |
+| "⋮" menu or right-click on a VM → **Show Logs** | The same, filtered to that VM |
+| Error dialog → Details → **Show in Logs** | The step that failed |
+| Toast after a run that did not end properly → **Show Log** | That run |
+| Preferences › General → **Logs** | The steps of this run |
+
+![Logs in the main menu](mockups/14d-open-logs.png)
 
 - **Three views:** *Steps* (default) has steps, state changes and problems. *Problems* has only warnings and errors. *Everything* is every line in order.
-- **A step opens** to show its technical lines. Steps that failed are open from the start, and red with the word "Failed".
+- **A step opens** to show its side steps and technical lines. Steps that failed are open from the start, and red with the word "Failed".
 - **Filters:** by VM and by text. The search covers the closed lines too.
 - **Earlier runs** are in the dropdown on the left. A run that didn't end properly is marked there.
 - **New lines appear at the bottom,** and the page follows them unless the user has scrolled up.
@@ -191,19 +221,25 @@ Writes one `.txt` file, because it can be attached to a GitHub issue and read wi
 
 **Contents:** versions and system, the last problem with the 20 steps before it, the state and hardware summary of the VM concerned, the first-run checks, then the whole log. The user picks this run, an earlier one, or the last 10 minutes.
 
-**Hide private details** is on by default. The same thing always gets the same stand-in, so the report still makes sense:
+**Hide private details** is on by default. The same thing always gets the same stand-in, so the report still makes sense. **A stand-in keeps the type of the thing,** because that often explains the problem:
 
 | Private | Becomes |
 |---|---|
-| Names of VMs, networks, pools and folders | `vm-1`, `net-1`, `pool-1`, `folder-1` |
+| VMs | The operating system and a number: `win11-1`, `fedora44-1`. `linux-1` or `vm-1` if only that is known. |
+| Networks | The mode: `nat-1`, `bridge-1`, `isolated-1`, `routed-1`. `net-1` if it is not known. |
+| Storage pools | The type: `dir-pool-1` |
+| Folders of the library | `folder-1` |
 | User name, home folder, host name | `user`, `~`, `host` |
-| Names of files that aren't part of the system | `disk-1.qcow2` (the ending stays) |
-| IPv4 and IPv6 addresses | `ip-1`. Loopback and "any" addresses stay, because they explain errors. |
-| MAC addresses and UUIDs | `mac-1`, `uuid-1` |
+| Names of files that aren't part of the system | The VM, use and ending: `win11-1-disk-1.qcow2`, `iso-1.iso` |
+| IPv4 and IPv6 addresses | `private-ip-1`, `public-ip-1`, `private-ipv6-1`. Loopback and "any" addresses stay, because they explain errors. |
+| MAC addresses | `qemu-mac-1` for QEMU's own range (`52:54:00`), otherwise `mac-1` |
+| UUIDs | `uuid-1` |
 | Hosts and users in connection addresses | `qemu+ssh://user@host-1/system` |
 
+- **The type comes from what the app knows,** such as the libosinfo ID of the VM and the forward mode of the network, and never from the name. A VM called `win11-dev` that runs Fedora becomes `fedora44-1`.
+- **Changed types:** a thing keeps the stand-in of the type it had first in the report.
 - **Names come from fields and from the library,** and are then replaced everywhere, also inside messages of libvirt. That is why names have to be logged as fields (`vm = %name`) and not only in the text.
-- **Names that are ordinary words** (a network called `default`) are only replaced as whole words, and `default` itself stays.
+- **Names that are ordinary words** (a network called `default`) are only replaced as whole words, and always as `nat-1` or the like.
 - **It can't be perfect,** so the dialog shows the whole text before it is saved and says so.
 
 The tests treat a leak as a bug of severity high.
@@ -211,8 +247,21 @@ The tests treat a leak as a bug of severity high.
 ## 7. QEMU's own log
 
 - **`qemu:///session`:** `$XDG_CACHE_HOME/libvirt/qemu/log/<name>.log` belongs to the user. When a VM fails to start or crashes, its last 50 lines since that start are added to the step.
-- **`qemu:///system`:** `/var/log/libvirt/qemu/<name>.log` normally belongs to root. The app says where it is, and doesn't ask for a password by itself. libvirt already puts the end of it into the error when a start fails. Reading it with the administrator's password can come with P2.
+- **`qemu:///system`:** `/var/log/libvirt/qemu/<name>.log` normally belongs to root. **Show QEMU Log…** asks for the administrator's password and then shows it.
+- **Remote connections** (P2) have the file on the other computer, so the button is hidden there.
 - **`virDomainGetMessages`** returns what libvirt noticed about a VM, such as deprecated settings and I/O errors. It works without root, is older than our minimum libvirt, and is read after a crash or a pause that the user didn't ask for.
+
+![QEMU's log](mockups/14e-qemu-log.png)
+
+**Show QEMU Log…** is on every failed step of a VM, and in the menu of the Logs page when it is filtered to one VM. For session VMs it opens without a password.
+
+- **The password goes to polkit's own dialog,** never to the app. `pkexec` runs a small installed script, `read-qemu-log`, with its own polkit action, so that the dialog says what it is for. This is how renaming files works already.
+- **The app never asks by itself.** The dialog only appears after a click.
+- **Wrong password:** polkit asks again. **Cancelled or not allowed:** the page says that the log needs the administrator's password. **No file yet:** it says that the VM has not been started.
+- **The action uses `auth_admin_keep`,** so reading it again within a few minutes needs no password.
+- **The script runs as root, so it does one thing.** It takes the name of a VM and not a path, refuses names with `/` or that start with `.`, doesn't follow links, reads only a normal file directly in `/var/log/libvirt/qemu/`, and prints at most the last 1 MB. It never writes.
+- **What was read stays in memory** until the app quits. It isn't copied into our log file, which has no such protection. "Include in the next report" adds it there, with the stand-ins.
+- Run from the source folder without installing, the script is missing. The page then says that this needs the installed app, instead of running a shell as root.
 
 Both paths are the first thing to check on the supported distros, because they come from libvirt's defaults and were not tried yet.
 
@@ -221,7 +270,7 @@ Both paths are the first thing to check on the supported distros, because they c
 | Crate | New or changed |
 |---|---|
 | `vc-core` | `job.rs`: span and log lines. `error.rs`: the step of an error. |
-| `vc-libvirt` | `workers.rs`: names, span, timing. `error.rs`: `virSetErrorFunc`, so that libvirt's messages go to `tracing` at `debug` instead of stderr. The handler is `unsafe`, runs on any thread, and must not call libvirt. A `command.rs` for running other programs, used by `rename.rs` and `setup.rs`. |
+| `vc-libvirt` | `workers.rs`: names, span, timing. `error.rs`: `virSetErrorFunc`, so that libvirt's messages go to `tracing` at `debug` instead of stderr. The handler is `unsafe`, runs on any thread, and must not call libvirt. A `command.rs` for running other programs, used by `rename.rs` and `setup.rs`. `qemu_log.rs` and `read_qemu_log.sh`, with an action in the polkit file. |
 | `vc-app` | `logging/`: `mod.rs` (outputs and filters), `record.rs` (write and read the format), `file.rs` (thread, limits, old files), `steps.rs`, `report.rs`, `private.rs` (stand-ins). `logs_page.rs` and `report_dialog.rs` for the UI. `errors.rs`: the steps. |
 
 - GLib and GTK messages come in through `glib::log_set_writer_func`, which can only be set once per process. The UI tests, which make GTK criticals fatal, don't set it.
@@ -236,16 +285,17 @@ Each part is useful alone and gets its own commits.
 |---|---|---|
 | 1 | **File:** format, writer, limits, panic hook, unclean end, `SIGTERM` | A run leaves a readable file, and `kill -9` is noticed at the next start |
 | 2 | **Steps:** spans through workers, jobs and futures. Every action, answer and change. | A failed start has the same number from the click to libvirt's error |
-| 3 | **Everything else:** calls, subprocesses, GLib, libvirt, QEMU's log | Nothing of ours goes to stderr outside `tracing` |
+| 3 | **Everything else:** calls, subprocesses, GLib, libvirt | Nothing of ours goes to stderr outside `tracing` |
 | 4 | **Logs page** with earlier runs | The views, filters and search work with 50,000 lines without stutter |
 | 5 | **Error dialog and Save Report** with stand-ins | A report of a VM with known names has none of them |
-| 6 | **Rules:** AGENTS.md and CONTRIBUTING.md on what to log, and the bug template asks for a report | Later milestones follow them |
+| 6 | **QEMU's log** with the password | It opens for a user and a system VM, and cancelling is explained |
+| 7 | **Rules:** AGENTS.md and CONTRIBUTING.md on what to log, and the bug template asks for a report | Later milestones follow them |
 
 ### Rules for later milestones
 
-They go into AGENTS.md with part 6:
+They go into AGENTS.md with part 7:
 
-- A new action of the user is a step.
+- A new action of the user is a step. If it has parts, they are side steps.
 - Work goes through `WorkerPool::run`, `job` or the subprocess helper, which log it. Give it a name.
 - Log names, paths and addresses as fields.
 - Never log what section 2.4 lists.
@@ -258,6 +308,8 @@ They go into AGENTS.md with part 6:
 - **Steps:** on `test:///`, starting a VM that already runs gives an error whose lines all have the step's number, also with two steps at the same time.
 - **Panics** on the main, worker and job threads are in the file.
 - **Secrets:** a display password that is set, changed and applied appears nowhere in the log at `trace`.
+- **Side steps:** applying two changes gives `#n.1` and `#n.2`, and a failed hot-plug is on the right one.
+- **The script for QEMU's log** refuses paths, links, folders and names such as `../x`. Its folder can be changed for the test only by editing the script's text, not by an argument.
 - **Private details:** a fixture with names, paths, addresses and messages of libvirt that contain them.
 - **UI:** the Logs page and the error dialog with `FakeProvider`, light and dark.
 - **Smoke test of the packages:** the log file exists and ends with `session ended`.
@@ -268,11 +320,11 @@ They go into AGENTS.md with part 6:
 1. Make a VM fail to start. The error dialog shows the steps before it, and Show in Logs opens at the failed one with libvirt's message.
 2. Kill the app. The next start says so and opens that run.
 3. Save a report. Someone who wasn't there can say from the file alone what was done, what failed and why, and it holds no real names or addresses.
-4. All of it works without a terminal.
+4. QEMU's log of a system VM opens after entering the administrator's password.
+5. All of it works without a terminal.
 
 ## 12. Not in this milestone
 
 - The event log panel (P2) and libvirt's daemon log filters (P3).
 - Sending reports anywhere, or any telemetry.
 - A log from inside the guest.
-- Reading root's QEMU log.
