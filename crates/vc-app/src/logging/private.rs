@@ -125,6 +125,9 @@ pub struct Private {
     counts: HashMap<String, usize>,
     /// Names and their stand-ins.
     names: HashMap<String, String>,
+    /// The stand-ins of networks and pools, by message and name. libvirt calls
+    /// the first one of both "default".
+    found: HashMap<(String, String), String>,
     /// Every key of `names`, the longest first.
     pattern: Option<Regex>,
 }
@@ -141,6 +144,7 @@ impl Private {
             stand_ins: HashMap::new(),
             counts: HashMap::new(),
             names: HashMap::new(),
+            found: HashMap::new(),
             pattern: None,
         };
         // What they are comes first, because a VM can be in the log before.
@@ -181,6 +185,19 @@ impl Private {
         }
     }
 
+    /// Elsewhere in the text, the first thing with that name wins.
+    fn learn_found(&mut self, record: &Record, kind: &str) {
+        let name = record.field("name").unwrap_or_default();
+        let key = (record.message.clone(), name.to_owned());
+        if !name.is_empty() && !self.found.contains_key(&key) {
+            let stand_in = self.next(kind);
+            self.names
+                .entry(name.into())
+                .or_insert_with(|| stand_in.clone());
+            self.found.insert(key, stand_in);
+        }
+    }
+
     fn next(&mut self, kind: &str) -> String {
         let count = self.counts.entry(kind.into()).or_default();
         *count += 1;
@@ -200,9 +217,9 @@ impl Private {
                     "route" => "routed",
                     kind => kind,
                 };
-                self.learn(field("name"), kind);
+                self.learn_found(record, kind);
             }
-            "pool found" => self.learn(field("name"), &format!("{}-pool", field("kind"))),
+            "pool found" => self.learn_found(record, &format!("{}-pool", field("kind"))),
             _ => {}
         }
     }
@@ -262,10 +279,14 @@ impl Private {
 
     pub fn hide(&mut self, record: &Record) -> Record {
         let mut record = record.clone();
+        let name = record.field("name").unwrap_or_default().to_owned();
+        let found = self.found.get(&(record.message.clone(), name)).cloned();
         record.message = self.hide_text(&record.message);
         for (key, value) in &mut record.fields {
-            // It has the address of a public list.
-            if key != "os" {
+            if let Some(found) = found.as_ref().filter(|_| key == "name") {
+                value.clone_from(found);
+            } else if key != "os" {
+                // That one has the address of a public list.
                 *value = self.hide_text(value);
             }
         }
@@ -646,6 +667,21 @@ mod tests {
             private.hide_text("HOME=/var/lib/libvirt/qemu/domain-2-Alpine_3.24"),
             "HOME=/var/lib/libvirt/qemu/alpinelinux3.24-1-file-1"
         );
+    }
+
+    #[test]
+    fn things_with_the_same_name_keep_their_type() {
+        const LOG: &str = "\
+2026-12-24T10:00:00.000Z DEBUG - libvirt: network found name=default kind=nat
+2026-12-24T10:00:00.000Z DEBUG - libvirt: pool found name=default kind=dir
+2026-12-24T10:00:00.000Z DEBUG - libvirt: pool found name=fast kind=dir
+2026-12-24T10:00:09.000Z DEBUG - libvirt: pool found name=default kind=dir
+";
+        let records = Record::parse_all(LOG);
+        let mut private = Private::new(Owner::default(), records.iter(), &[]);
+        let name = |record| private.hide(record).field("name").unwrap().to_owned();
+        let names: Vec<_> = records.iter().map(name).collect();
+        assert_eq!(names, ["nat-1", "dir-pool-1", "dir-pool-2", "dir-pool-1"]);
     }
 
     #[test]

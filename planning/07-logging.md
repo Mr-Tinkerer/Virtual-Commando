@@ -249,6 +249,7 @@ If logs of QEMU are still locked, the dialog says how many and offers **Unlock A
 - **The type comes from what the app knows,** such as the libosinfo ID of the VM and the forward mode of the network, and never from the name. A VM called `win11-dev` that runs Fedora becomes `fedora44-1`.
 - **Changed types:** a thing keeps the stand-in of the type it had first in the report.
 - **Names come from fields and from the library,** and are then replaced everywhere, also inside messages of libvirt. That is why names have to be logged as fields (`vm = %name`) and not only in the text.
+- **Things of different types can share a name,** such as libvirt's first network and first storage pool, which are both `default`. Each keeps its type where it is found. Elsewhere in the text nobody can tell them apart, and the first one wins.
 - **Names that are ordinary words** (a network called `default`) are only replaced as whole words, and always as `nat-1` or the like.
 - **It can't be perfect,** so the dialog shows the whole text before it is saved and says so.
 
