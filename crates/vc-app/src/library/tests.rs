@@ -260,7 +260,7 @@ fn a_job_keeps_its_vm_busy() {
             (store.add(handle, Some((&vm, "Copying…".into()))), context)
         };
 
-        let (job, context) = start("Copied");
+        let (job, mut context) = start("Copied");
         assert_eq!(vm.status_text(), "Copying…");
         assert_eq!((job.fraction(), job.status()), (None, String::new()));
         context.plan(vec![JobStep::default(); 4]);

@@ -5,14 +5,18 @@
 //! `JobContext` and reports to whoever holds the `JobHandle`. Most run on
 //! their own thread with `spawn`. Others can use `channel` directly.
 
+use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
+use std::time::Instant;
 
 use async_channel::{Receiver, Sender};
+use tracing::Span;
+use tracing::span::EnteredSpan;
 
-use crate::VcError;
+use crate::{ErrorKind, VcError};
 
 /// Unique while the app runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -109,6 +113,59 @@ pub struct JobContext {
     updates: Sender<JobUpdate>,
     last_permille: Option<u32>,
     is_finished: bool,
+    log: JobLog,
+}
+
+/// Every job is in the log, as part of the step that started it. Each step of
+/// its plan is a side step there.
+#[derive(Debug)]
+struct JobLog {
+    start: Instant,
+    /// Where it was started.
+    outer: Span,
+    /// The step of the plan that it is working on.
+    part: Span,
+    titles: Vec<String>,
+    /// Whether it has a thread for itself, so that all that the thread logs
+    /// can belong to the current part.
+    has_thread: bool,
+}
+
+thread_local! {
+    /// The current part of the job that this thread is for.
+    static PART: RefCell<Option<EnteredSpan>> = const { RefCell::new(None) };
+}
+
+impl JobLog {
+    fn plan(&mut self, steps: &[JobStep]) {
+        self.titles = steps.iter().map(|step| step.title.clone()).collect();
+    }
+
+    fn step(&mut self, index: usize) {
+        let title = self.titles.get(index).map_or("", String::as_str);
+        PART.take();
+        self.part = tracing::error_span!(
+            target: "virtual_commando::step", parent: &self.outer, "part", title
+        );
+        tracing::info!(parent: &self.part, n = index + 1, title, "step of the job started");
+        if self.has_thread {
+            PART.set(Some(self.part.clone().entered()));
+        }
+    }
+
+    fn finish(&self, result: &Result<(), VcError>) {
+        PART.take();
+        let ms = self.start.elapsed().as_millis() as u64;
+        match result {
+            Ok(()) => tracing::info!(parent: &self.outer, ms, "job finished"),
+            Err(error) if error.kind() == ErrorKind::Cancelled => {
+                tracing::info!(parent: &self.part, ms, "job cancelled");
+            }
+            Err(error) => tracing::error!(
+                parent: &self.part, ms, kind = ?error.kind(), "job failed\n{}", error.log_text()
+            ),
+        }
+    }
 }
 
 impl JobContext {
@@ -121,11 +178,19 @@ impl JobContext {
         let _ = self.updates.try_send(update);
     }
 
-    pub fn plan(&self, steps: Vec<JobStep>) {
+    /// What belongs to the current step of the plan, for the log. Jobs with
+    /// their own thread do not need it.
+    pub fn span(&self) -> &Span {
+        &self.log.part
+    }
+
+    pub fn plan(&mut self, steps: Vec<JobStep>) {
+        self.log.plan(&steps);
         self.send(JobUpdate::Plan(steps));
     }
 
-    pub fn step(&self, index: usize) {
+    pub fn step(&mut self, index: usize) {
+        self.log.step(index);
         self.send(JobUpdate::Step(index));
     }
 
@@ -144,6 +209,7 @@ impl JobContext {
 
     pub fn finish(mut self, result: Result<(), VcError>) {
         self.is_finished = true;
+        self.log.finish(&result);
         self.send(JobUpdate::Finished(result));
     }
 }
@@ -152,6 +218,7 @@ impl Drop for JobContext {
     fn drop(&mut self) {
         if !self.is_finished {
             let error = VcError::internal("a job ended without a result");
+            self.log.finish(&Err(error.clone()));
             self.send(JobUpdate::Finished(Err(error)));
         }
     }
@@ -161,6 +228,8 @@ impl Drop for JobContext {
 /// mostly waits for the VM.
 pub fn channel(spec: JobSpec) -> (JobHandle, JobContext) {
     static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    tracing::info!(title = spec.title, "job started");
+    let outer = Span::current();
     let (sender, updates) = async_channel::unbounded();
     let handle = JobHandle {
         id: JobId(NEXT_ID.fetch_add(1, Ordering::Relaxed)),
@@ -173,6 +242,13 @@ pub fn channel(spec: JobSpec) -> (JobHandle, JobContext) {
         updates: sender,
         last_permille: None,
         is_finished: false,
+        log: JobLog {
+            start: Instant::now(),
+            part: outer.clone(),
+            outer,
+            titles: Vec::new(),
+            has_thread: false,
+        },
     };
     (handle, context)
 }
@@ -183,7 +259,10 @@ where
     F: FnOnce(&mut JobContext) -> Result<(), VcError> + Send + 'static,
 {
     let (handle, mut context) = channel(spec);
+    context.log.has_thread = true;
+    let outer = context.log.outer.clone();
     let run = move || {
+        let _step = outer.enter();
         let result = catch_unwind(AssertUnwindSafe(|| work(&mut context)))
             .unwrap_or_else(|_| Err(VcError::internal("a job panicked")));
         context.finish(result);

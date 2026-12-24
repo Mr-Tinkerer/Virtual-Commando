@@ -149,6 +149,17 @@ impl VcError {
             None => self.0.summary.clone(),
         }
     }
+
+    /// What the log says about it, below a line of its own.
+    pub fn log_text(&self) -> String {
+        match &self.0.detail {
+            Some(detail) => format!(
+                "source={:?} code={:?}\n{}",
+                detail.source, detail.code, detail.message
+            ),
+            None => self.0.summary.clone(),
+        }
+    }
 }
 
 impl fmt::Display for VcError {

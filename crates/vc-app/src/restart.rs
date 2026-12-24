@@ -32,7 +32,7 @@ pub fn restart(view: &VcMainView, vm: &VcVm) {
 /// Separate from `restart`, so that the tests don't have to wait.
 pub fn restart_with(view: &VcMainView, vm: &VcVm, patience: Duration) {
     let name = vm.display_name();
-    let (handle, context) = job::channel(JobSpec {
+    let (handle, mut context) = job::channel(JobSpec {
         title: gettext("Restarting “{vm}”").replace("{vm}", &name),
         done: gettext("“{vm}” runs with its new settings").replace("{vm}", &name),
         can_cancel: true,
@@ -50,7 +50,7 @@ pub fn restart_with(view: &VcMainView, vm: &VcVm, patience: Duration) {
         .add(handle, Some((vm, gettext("Restarting…"))));
     let (view, vm) = (view.downgrade(), vm.clone());
     glib::spawn_future_local(async move {
-        let result = run(&view, &vm, &context, patience).await;
+        let result = run(&view, &vm, &mut context, patience).await;
         context.finish(result);
     });
 }
@@ -68,7 +68,7 @@ fn is_off(vm: &VcVm) -> bool {
 async fn run(
     view: &glib::WeakRef<VcMainView>,
     vm: &VcVm,
-    job: &JobContext,
+    job: &mut JobContext,
     patience: Duration,
 ) -> Result<(), VcError> {
     job.step(0);

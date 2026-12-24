@@ -583,7 +583,7 @@ fn jobs_show_in_the_sidebar() {
     app.start();
     let card = app.view.imp().sidebar.imp().jobs.get();
     assert!(!card.is_mapped());
-    let (handle, context) = job::channel(JobSpec {
+    let (handle, mut context) = job::channel(JobSpec {
         title: "Copying web".into(),
         done: "web was copied".into(),
         can_cancel: true,

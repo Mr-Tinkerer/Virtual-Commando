@@ -16,6 +16,7 @@ mod provider;
 mod registry;
 #[cfg(feature = "test-support")]
 pub mod test_support;
+mod time;
 mod uri;
 
 pub use auth::AuthBroker;
@@ -33,4 +34,5 @@ pub use name::{
 };
 pub use provider::{BoxFuture, Connection, Provider, ProviderId};
 pub use registry::ProviderRegistry;
+pub use time::Time;
 pub use uri::Uri;

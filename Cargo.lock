@@ -1241,6 +1241,7 @@ dependencies = [
  "async-channel",
  "futures",
  "gettext-rs",
+ "tracing",
  "virtual-commando-core",
 ]
 
