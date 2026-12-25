@@ -13,7 +13,8 @@ use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, graphene};
 use virtual_commando_core::{ConsoleSource, VcError};
 
-use crate::combo::{ModifierTracker, modifiers_of};
+use self::imp::Grab;
+use crate::combo::{self, ModifierTracker, modifiers_of};
 use crate::layout::{Placement, Scaling};
 use crate::{KeyCombo, keys, typing};
 
@@ -38,6 +39,8 @@ pub enum ConsoleState {
 pub struct ConsoleFeatures {
     /// The guest's agent for the display is running.
     pub agent: bool,
+    /// The guest knows where the pointer is, so it can follow the user's.
+    pub free_pointer: bool,
     pub clipboard: bool,
     pub audio: bool,
     pub usb_redirect: bool,
@@ -47,36 +50,35 @@ pub struct ConsoleFeatures {
     pub multi_monitor: bool,
 }
 
-/// How the keyboard is given to the VM and taken back.
+/// How the input is given to the VM and taken back. Without that, the VM still
+/// gets the mouse while it is over the console, and what the user types into
+/// it, but nothing that belongs to the desktop.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CaptureSettings {
-    pub on_click: bool,
-    /// Only captures, so that the guest can use it too. If there is no
-    /// `toggle`, it also releases.
-    pub capture: Option<KeyCombo>,
-    pub toggle: Option<KeyCombo>,
-    /// Whether Alt+Tab and the like go to the guest.
+    /// Gives all input to the VM, or takes it back. There always is one, or
+    /// the user would be stuck.
+    pub capture: KeyCombo,
+    /// Only keeps the mouse inside the console, or frees it.
+    pub mouse_lock: Option<KeyCombo>,
+    /// Whether Alt+Tab and the like go to the guest while it has all input.
     pub system_shortcuts: bool,
+}
+
+impl CaptureSettings {
+    /// Ctrl+Alt.
+    pub const CAPTURE: KeyCombo = KeyCombo {
+        modifiers: gdk::ModifierType::CONTROL_MASK.union(gdk::ModifierType::ALT_MASK),
+        key: None,
+    };
 }
 
 impl Default for CaptureSettings {
     fn default() -> Self {
         Self {
-            on_click: true,
-            capture: KeyCombo::parse("<Control>g"),
-            toggle: KeyCombo::parse("<Control><Alt>"),
+            capture: Self::CAPTURE,
+            mouse_lock: KeyCombo::parse("<Control>g"),
             system_shortcuts: true,
         }
-    }
-}
-
-impl CaptureSettings {
-    /// There always is one, or the user would be stuck.
-    pub fn release(&self) -> KeyCombo {
-        self.toggle.or(self.capture).unwrap_or(KeyCombo {
-            modifiers: gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK,
-            key: None,
-        })
     }
 }
 
@@ -95,15 +97,23 @@ mod imp {
         pub(super) capture: RefCell<CaptureSettings>,
         /// Shortcuts of the app that work even while the input is captured.
         pub(super) reserved: RefCell<Vec<KeyCombo>>,
-        pub(super) is_grabbed: Cell<bool>,
+        pub(super) grab: Cell<Grab>,
         /// The window lost the focus, and capturing goes on when it is back.
-        pub(super) is_suspended: Cell<bool>,
+        pub(super) suspended: Cell<Option<Grab>>,
         /// The keys that the guest believes are held down.
         pub(super) pressed: RefCell<Vec<u32>>,
         pub(super) modifiers: RefCell<ModifierTracker>,
         /// Counts what was typed for the user, so that a new text or closing
         /// the console stops the one before.
         pub(super) typing: Cell<u32>,
+    }
+
+    /// What only the VM gets.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Grab {
+        pub keyboard: bool,
+        /// The pointer cannot leave the console.
+        pub mouse: bool,
     }
 
     /// The functions that each console has to bring.
@@ -113,7 +123,7 @@ mod imp {
         pub(super) open: fn(&super::ConsoleView, ConsoleSource),
         pub(super) close: fn(&super::ConsoleView),
         pub(super) key: fn(&super::ConsoleView, u32, bool),
-        pub(super) grab_changed: fn(&super::ConsoleView, bool),
+        pub(super) grab_changed: fn(&super::ConsoleView),
         pub(super) layout_changed: fn(&super::ConsoleView),
         pub(super) screenshot: fn(&super::ConsoleView) -> Option<gdk::Texture>,
     }
@@ -137,7 +147,7 @@ mod imp {
             class.open = |_, _| {};
             class.close = |_| {};
             class.key = |_, _, _| {};
-            class.grab_changed = |_, _| {};
+            class.grab_changed = |_| {};
             class.layout_changed = |_| {};
             class.screenshot = |_| None;
         }
@@ -167,8 +177,8 @@ mod imp {
                 #[weak]
                 view,
                 move |_| {
-                    if view.imp().is_suspended.take() {
-                        view.grab_input();
+                    if let Some(grab) = view.imp().suspended.take() {
+                        view.set_grab(grab);
                     }
                 }
             ));
@@ -206,7 +216,6 @@ mod imp {
         }
 
         fn unmap(&self) {
-            self.is_suspended.set(false);
             self.obj().release_input();
             self.parent_unmap();
         }
@@ -216,10 +225,11 @@ mod imp {
         fn focus_left(&self) {
             self.modifiers.borrow_mut().reset();
             let view = self.obj();
-            if !self.is_grabbed.get() {
+            let grab = self.grab.get();
+            view.release_input();
+            if grab == Grab::default() {
                 return;
             }
-            view.release_input();
             // GTK sets the new focus only after this.
             glib::idle_add_local_once(glib::clone!(
                 #[weak]
@@ -232,9 +242,9 @@ mod imp {
                     let in_popover = root
                         .focus()
                         .is_some_and(|focus| focus.ancestor(gtk::Popover::static_type()).is_some());
-                    let has_it_again = view.imp().is_grabbed.get();
+                    let has_it_again = view.imp().grab.get() != Grab::default();
                     if (!is_active || in_popover) && view.is_mapped() && !has_it_again {
-                        view.imp().is_suspended.set(true);
+                        view.imp().suspended.set(Some(grab));
                         view.emit_by_name::<()>("grab-changed", &[]);
                     }
                 }
@@ -260,7 +270,8 @@ pub trait ConsoleViewImpl:
     fn close(&self);
     /// By its Linux key code.
     fn key(&self, key: u32, is_pressed: bool);
-    fn grab_changed(&self, is_grabbed: bool);
+    /// See `is_grabbed` and `is_mouse_locked`.
+    fn grab_changed(&self);
     /// The space or the settings for it are different.
     fn layout_changed(&self);
     fn screenshot(&self) -> Option<gdk::Texture>;
@@ -282,7 +293,7 @@ unsafe impl<T: ConsoleViewImpl> IsSubclassable<T> for ConsoleView {
         class.open = |view, source| imp::<T>(view).open(source);
         class.close = |view| imp::<T>(view).close();
         class.key = |view, key, is_pressed| imp::<T>(view).key(key, is_pressed);
-        class.grab_changed = |view, is_grabbed| imp::<T>(view).grab_changed(is_grabbed);
+        class.grab_changed = |view| imp::<T>(view).grab_changed();
         class.layout_changed = |view| imp::<T>(view).layout_changed();
         class.screenshot = |view| imp::<T>(view).screenshot();
     }
@@ -377,42 +388,93 @@ impl ConsoleView {
         self.imp().reserved.replace(shortcuts);
     }
 
+    /// Whether the VM has all input.
     pub fn is_grabbed(&self) -> bool {
-        self.imp().is_grabbed.get()
+        self.imp().grab.get().keyboard
     }
 
-    /// Gives the keyboard to the VM.
+    /// Whether the pointer cannot leave the console.
+    pub fn is_mouse_locked(&self) -> bool {
+        self.imp().grab.get().mouse
+    }
+
+    /// Gives all input to the VM.
     pub fn grab_input(&self) {
+        self.set_grab(Grab {
+            keyboard: true,
+            mouse: true,
+        });
+    }
+
+    /// The VM still gets the mouse and the keyboard, but the desktop comes
+    /// first.
+    pub fn release_input(&self) {
+        self.imp().suspended.take();
+        self.release_keys();
+        self.set_grab(Grab::default());
+    }
+
+    /// Keeps the pointer inside the console, or frees it.
+    pub fn lock_mouse(&self, is_locked: bool) {
+        self.set_grab(Grab {
+            mouse: is_locked,
+            ..self.imp().grab.get()
+        });
+    }
+
+    fn set_grab(&self, grab: Grab) {
         let imp = self.imp();
-        if !self.is_connected() || !self.is_mapped() || imp.is_grabbed.replace(true) {
+        let old = imp.grab.get();
+        let is_possible = self.is_connected() && self.is_mapped();
+        if grab == old || (grab != Grab::default() && !is_possible) {
             return;
         }
-        imp.is_suspended.set(false);
-        self.grab_focus();
-        if imp.capture.borrow().system_shortcuts
+        imp.grab.set(grab);
+        if grab != Grab::default() {
+            imp.suspended.take();
+            self.grab_focus();
+        }
+        if grab.keyboard != old.keyboard
             && let Some(toplevel) = self.toplevel()
         {
-            toplevel.inhibit_system_shortcuts(gdk::Event::NONE);
+            if !grab.keyboard {
+                toplevel.restore_system_shortcuts();
+            } else if imp.capture.borrow().system_shortcuts {
+                toplevel.inhibit_system_shortcuts(gdk::Event::NONE);
+            }
         }
-        (self.class().as_ref().grab_changed)(self, true);
+        (self.class().as_ref().grab_changed)(self);
         self.emit_by_name::<()>("grab-changed", &[]);
     }
 
-    pub fn release_input(&self) {
-        let imp = self.imp();
-        if !imp.is_grabbed.replace(false) {
-            return;
+    /// Returns whether `combo` is one of the shortcuts for capturing.
+    fn run_shortcut(&self, is_combo: impl Fn(KeyCombo) -> bool) -> bool {
+        let settings = self.capture_settings();
+        if is_combo(settings.capture) {
+            // Something has to free a mouse that a click locked.
+            let is_stuck = self.is_mouse_locked() && settings.mouse_lock.is_none();
+            if self.is_grabbed() || is_stuck {
+                self.release_input();
+            } else {
+                self.grab_input();
+            }
+        } else if settings.mouse_lock.is_some_and(is_combo) {
+            self.lock_mouse(!self.is_mouse_locked());
+        } else {
+            return false;
         }
-        self.release_keys();
-        if let Some(toplevel) = self.toplevel() {
-            toplevel.restore_system_shortcuts();
-        }
-        (self.class().as_ref().grab_changed)(self, false);
-        self.emit_by_name::<()>("grab-changed", &[]);
+        true
+    }
+
+    /// Whether the VM gets a key that is pressed. Without capturing, that takes
+    /// a click into the console first, and Super stays with the desktop.
+    fn takes_key(&self, key: gdk::Key, modifiers: gdk::ModifierType) -> bool {
+        let held = modifiers | combo::modifier(key).unwrap_or(gdk::ModifierType::empty());
+        self.is_grabbed() || (self.has_focus() && !held.contains(gdk::ModifierType::SUPER_MASK))
     }
 
     /// The window has to call this for all of its keys, before it handles them
-    /// itself. While the input is captured, they all belong to the VM.
+    /// itself, because the VM comes first.
     pub fn handle_key(
         &self,
         is_pressed: bool,
@@ -424,7 +486,6 @@ impl ConsoleView {
         if !self.is_connected() || !self.is_mapped() {
             return glib::Propagation::Proceed;
         }
-        let settings = self.capture_settings();
         let modifiers = modifiers_of(state);
         let code = keys::from_gtk(keycode);
         if is_pressed {
@@ -433,43 +494,29 @@ impl ConsoleView {
                 imp.modifiers.borrow_mut().reset();
             }
             imp.modifiers.borrow_mut().press(keycode, key);
-            let is_combo = |combo: Option<KeyCombo>| {
-                combo.is_some_and(|combo| combo.is_pressed(key, modifiers))
-            };
-            if self.is_grabbed() {
-                if is_combo(Some(settings.release())) {
-                    self.release_input();
-                    return glib::Propagation::Stop;
-                }
-                let reserved = imp.reserved.borrow();
-                if reserved.iter().any(|combo| is_combo(Some(*combo))) {
-                    return glib::Propagation::Proceed;
-                }
-                drop(reserved);
-                self.key(code, true);
+            if self.run_shortcut(|combo| combo.is_pressed(key, modifiers)) {
                 return glib::Propagation::Stop;
             }
-            if is_combo(settings.capture) || is_combo(settings.toggle) {
-                self.grab_input();
-                return glib::Propagation::Stop;
+            let mut reserved = imp.reserved.borrow().clone().into_iter();
+            if reserved.any(|combo| combo.is_pressed(key, modifiers))
+                || !self.takes_key(key, modifiers)
+            {
+                return glib::Propagation::Proceed;
             }
-            return glib::Propagation::Proceed;
+            self.key(code, true);
+            return glib::Propagation::Stop;
         }
 
         let combo = imp.modifiers.borrow_mut().release(keycode);
-        let was_grabbed = self.is_grabbed();
         // Also if it was pressed before the input was released.
-        if imp.pressed.borrow().contains(&code) {
+        let is_for_guest = imp.pressed.borrow().contains(&code);
+        if is_for_guest {
             self.key(code, false);
         }
-        if combo.is_some() {
-            if was_grabbed && combo == Some(settings.release()) {
-                self.release_input();
-            } else if !was_grabbed && (combo == settings.toggle || combo == settings.capture) {
-                self.grab_input();
-            }
+        if let Some(combo) = combo {
+            self.run_shortcut(|shortcut| shortcut == combo);
         }
-        if was_grabbed {
+        if is_for_guest {
             glib::Propagation::Stop
         } else {
             glib::Propagation::Proceed
@@ -569,7 +616,6 @@ impl ConsoleView {
 
     fn stop_input(&self) {
         self.stop_typing();
-        self.imp().is_suspended.set(false);
         self.release_input();
         self.imp().pressed.borrow_mut().clear();
     }
@@ -627,12 +673,26 @@ impl ConsoleView {
         })
     }
 
+    /// The part that is not scrolled out of view, in the window's surface.
+    pub(crate) fn visible_area(&self) -> Option<graphene::Rect> {
+        let native = self.native()?;
+        let mut area = self.compute_bounds(&native)?;
+        let mut parent = self.parent();
+        while let Some(widget) = parent {
+            area = area.intersection(&widget.compute_bounds(&native)?)?;
+            parent = widget.parent();
+        }
+        let (x, y) = native.surface_transform();
+        Some(area.offset_r(x as f32, y as f32))
+    }
+
     /// The user clicked into the picture.
     pub(crate) fn clicked(&self) {
         self.imp().modifiers.borrow_mut().spoil();
         self.grab_focus();
-        if self.imp().capture.borrow().on_click {
-            self.grab_input();
+        if !self.features().free_pointer {
+            // It is of no use without that.
+            self.lock_mouse(true);
         }
     }
 

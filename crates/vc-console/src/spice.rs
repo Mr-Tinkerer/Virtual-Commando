@@ -319,13 +319,17 @@ mod imp {
         /// Holds the pointer if the guest only understands motions.
         pub(super) fn update_lock(&self) {
             let view = self.obj();
-            let takes_shortcuts = view.capture_settings().system_shortcuts;
-            let needed = if !view.is_grabbed() {
-                None
-            } else if !self.is_absolute.get() {
+            // Without a lock, it only is one while the desktop could move the
+            // window with the mouse.
+            let takes_drags = || {
+                view.is_grabbed()
+                    && view.capture_settings().system_shortcuts
+                    && view.holds_window_key()
+            };
+            let needed = if view.is_mouse_locked() && !self.is_absolute.get() {
                 Some(LockKind::Locked)
-            } else if takes_shortcuts && view.holds_window_key() {
-                Some(LockKind::Confined)
+            } else if view.is_mouse_locked() || takes_drags() {
+                view.visible_area().map(LockKind::Confined)
             } else {
                 None
             };
@@ -359,7 +363,7 @@ mod imp {
             let cursor = if !view.is_connected() {
                 None
             } else if !self.is_absolute.get() {
-                view.is_grabbed().then(no_cursor).flatten()
+                view.is_mouse_locked().then(no_cursor).flatten()
             } else if self.pointer_is_hidden.get() {
                 no_cursor()
             } else {
@@ -459,10 +463,9 @@ mod imp {
             }
         }
 
-        fn grab_changed(&self, is_grabbed: bool) {
-            if is_grabbed {
-                self.obj().sync_locks();
-            } else {
+        fn grab_changed(&self) {
+            let view = self.obj();
+            if !view.is_grabbed() && !view.is_mouse_locked() {
                 self.release_buttons();
             }
             self.update_lock();
@@ -477,6 +480,8 @@ mod imp {
                     move || {
                         imp.resize.take();
                         imp.ask_for_size();
+                        // The pointer may have more or less space now.
+                        imp.update_lock();
                     }
                 ),
             );
@@ -645,7 +650,7 @@ impl SpiceConsole {
         tracing::debug!("SPICE channel {name}: {event:?}");
         match event {
             Event::Opened if is_main => self.set_state(ConsoleState::Connected),
-            Event::Opened if channel.is::<spice::InputsChannel>() && self.is_grabbed() => {
+            Event::Opened if channel.is::<spice::InputsChannel>() && self.has_focus() => {
                 self.sync_locks();
             }
             Event::Closed if is_main => self.imp().finish(None),
@@ -679,7 +684,7 @@ impl SpiceConsole {
             view.set_features(ConsoleFeatures {
                 agent,
                 resize_guest: agent,
-                ..Default::default()
+                ..view.features()
             });
         }));
         main.connect_main_mouse_update(current!(view, |main| {
@@ -687,6 +692,10 @@ impl SpiceConsole {
             tracing::debug!("The guest's pointer is absolute: {is_absolute}");
             view.imp().is_absolute.set(is_absolute);
             view.imp().update_lock();
+            view.set_features(ConsoleFeatures {
+                free_pointer: is_absolute,
+                ..view.features()
+            });
             view.queue_draw();
         }));
     }
@@ -927,6 +936,13 @@ impl SpiceConsole {
 
     fn add_controllers(&self) {
         let view = self;
+        view.connect_has_focus_notify(|view| {
+            // The user can start typing, and another window may have changed
+            // Caps Lock.
+            if view.has_focus() {
+                view.sync_locks();
+            }
+        });
         let motion = gtk::EventControllerMotion::new();
         motion.connect_enter(glib::clone!(
             #[weak]
@@ -972,9 +988,9 @@ impl SpiceConsole {
         self.add_controller(scroll);
     }
 
-    /// An absolute pointer works without capturing the input.
+    /// An absolute pointer works without locking it.
     fn takes_pointer(&self) -> bool {
-        self.is_connected() && (self.imp().is_absolute.get() || self.is_grabbed())
+        self.is_connected() && (self.imp().is_absolute.get() || self.is_mouse_locked())
     }
 
     fn button_event(&self, event: &gdk::Event) -> glib::Propagation {
@@ -1001,7 +1017,7 @@ impl SpiceConsole {
         if is_pressed {
             self.clicked();
         }
-        // The click that captures a pointer without a position means nothing
+        // The click that locks a pointer without a position means nothing
         // to the guest.
         if had_pointer {
             self.imp().send_button(button as i32, is_pressed);

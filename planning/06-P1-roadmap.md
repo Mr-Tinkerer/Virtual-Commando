@@ -237,7 +237,7 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 - **A provider fills in the status bar and the USB menu** through `ProviderUi::status_devices`, `quick_action`, `usb_devices` and `set_usb`.
 - **`VmSummary` has `displays`, `has_nvram` and `run`,** and `Connection` has `device_activity`, which M12 can use for its graphs.
 - **`PowerButtons`** in `widgets/` is the pair of power buttons. The header and the fullscreen toolbar both use it.
-- **Shortcuts of the app don't work while the input is captured,** except those in `set_reserved_shortcuts`: fullscreen for now.
+- **Shortcuts of the app don't work while the input is captured or after a click into the console,** except those in `set_reserved_shortcuts`: fullscreen for now.
 - **The boot menu is not a start option,** because libvirt can't turn it on for one start. It is a setting of the VM.
 - **Snapshots in the fullscreen toolbar** come with M10, and the Console Type group in Preferences with M12. Clipboard sharing and sound are P2.
 - **The hint in the status bar is cut off** when the window has no room for it.
@@ -248,7 +248,7 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 - `ConsoleView` abstract widget: methods, properties, signals and `capabilities` flags exactly as doc 04 §7.1, so M12 only adds a subclass.
 - `SpiceConsole` on the `spice-client-glib` crate: session opened from `ConsoleSource::Fd` (`virDomainOpenGraphicsFD` in `vc-libvirt`), display channel frames to `gdk::MemoryTexture`, or `gdk::DmabufTexture` if they can't be copied from the graphics card, keyboard and pointer through `SpiceInputsChannel`, agent channel for guest resize. Built from scratch (M0 ruled out rdw).
 - Scale modes Fit, 100% and Resize guest to window (default on when vdagent is present).
-- Input capture both ways from doc 03 §3.2: click, Ctrl+G, Ctrl+Alt; release with Ctrl+Alt; all configurable in Preferences › Console with the rule that both release paths can't be cleared; "Send system shortcuts to the VM"; app shortcuts suppressed while captured.
+- Input capture from doc 03 §3.2: the free mode, all input with Ctrl+Alt and in fullscreen, locking the mouse with Ctrl+G; both configurable in Preferences › Console, where only Ctrl+G can be cleared; "Send system shortcuts to the VM"; app shortcuts suppressed while the VM gets the keys.
 - Send Keys menu (Ctrl+Alt+Del, Ctrl+Alt+Fn, custom combo recorder). "Paste Clipboard as Keystrokes" is included because it needs no agent.
 - Fullscreen (Ctrl+Alt+Enter, F11) with the OSD hover toolbar, 2 s auto-hide, pin option.
 - Status bar: capture hint, guest resolution, device activity icons, agent indicator.

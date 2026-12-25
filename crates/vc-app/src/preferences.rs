@@ -5,7 +5,7 @@ use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gettextrs::gettext;
 use gtk::{CompositeTemplate, glib};
-use virtual_commando_console::KeyCombo;
+use virtual_commando_console::{CaptureSettings, KeyCombo};
 
 use crate::library::watch;
 use crate::{console, settings, shortcuts};
@@ -35,19 +35,17 @@ mod imp {
         #[template_child]
         pub rename_others: TemplateChild<adw::ComboRow>,
         #[template_child]
-        pub capture_on_click: TemplateChild<adw::SwitchRow>,
-        #[template_child]
         pub capture_row: TemplateChild<adw::ActionRow>,
         #[template_child]
         pub capture_keys: TemplateChild<gtk::Box>,
         #[template_child]
-        pub capture_clear: TemplateChild<gtk::Button>,
+        pub capture_reset: TemplateChild<gtk::Button>,
         #[template_child]
-        pub toggle_row: TemplateChild<adw::ActionRow>,
+        pub mouse_lock_row: TemplateChild<adw::ActionRow>,
         #[template_child]
-        pub toggle_keys: TemplateChild<gtk::Box>,
+        pub mouse_lock_keys: TemplateChild<gtk::Box>,
         #[template_child]
-        pub toggle_clear: TemplateChild<gtk::Button>,
+        pub mouse_lock_clear: TemplateChild<gtk::Button>,
         #[template_child]
         pub system_shortcuts: TemplateChild<adw::SwitchRow>,
         #[template_child]
@@ -87,7 +85,6 @@ mod imp {
                 ("ask-revert-snapshot", &self.ask_revert),
                 ("ask-discard-saved-state", &self.ask_discard),
                 ("ask-close-with-jobs", &self.ask_close),
-                ("console-capture-on-click", &self.capture_on_click),
                 ("console-system-shortcuts", &self.system_shortcuts),
                 ("console-resize-guest", &self.resize_guest),
                 ("console-keep-toolbar", &self.keep_toolbar),
@@ -134,54 +131,44 @@ fn bind_choices(key: &str, row: &adw::ComboRow, choices: &'static [&'static str]
 }
 
 /// The settings with the keys that capture input.
-const CAPTURE: &str = "console-capture-shortcut";
-const TOGGLE: &str = "console-toggle-shortcut";
+const CAPTURE: &str = "console-toggle-shortcut";
+const MOUSE_LOCK: &str = "console-mouse-lock-shortcut";
 
 #[gtk::template_callbacks]
 impl VcPreferences {
     fn set_up_shortcuts(&self) {
         let imp = self.imp();
-        for (key, other, row, clear) in [
-            (CAPTURE, TOGGLE, &imp.capture_row, &imp.capture_clear),
-            (TOGGLE, CAPTURE, &imp.toggle_row, &imp.toggle_clear),
+        for (key, other, row) in [
+            (CAPTURE, MOUSE_LOCK, &imp.capture_row),
+            (MOUSE_LOCK, CAPTURE, &imp.mouse_lock_row),
         ] {
             row.connect_activated(move |row| record_shortcut(row, key, other));
-            clear.connect_clicked(move |_| save_shortcut(key, ""));
             let signal = format!("changed::{key}");
             watch(&settings::app(), &signal, self, Self::update_shortcuts);
         }
+        // It cannot be off, because the user must be able to leave the console.
+        imp.capture_reset
+            .connect_clicked(|_| settings::app().reset(CAPTURE));
+        imp.mouse_lock_clear
+            .connect_clicked(|_| save_shortcut(MOUSE_LOCK, ""));
         self.update_shortcuts();
     }
 
     fn update_shortcuts(&self) {
         let imp = self.imp();
         let settings = console::capture_settings();
-        for (combo, other, keys, clear) in [
-            (
-                settings.capture,
-                settings.toggle,
-                &imp.capture_keys,
-                &imp.capture_clear,
-            ),
-            (
-                settings.toggle,
-                settings.capture,
-                &imp.toggle_keys,
-                &imp.toggle_clear,
-            ),
-        ] {
-            match combo {
-                Some(combo) => console::show_keys(keys, &combo.names()),
-                None => {
-                    console::show_keys(keys, &[]);
-                    let off = gtk::Label::new(Some(&gettext("Off")));
-                    off.add_css_class("dim-label");
-                    keys.append(&off);
-                }
-            }
-            clear.set_visible(combo.is_some());
-            // The user must be able to leave the console again.
-            clear.set_sensitive(other.is_some());
+        console::show_keys(&imp.capture_keys, &settings.capture.names());
+        let is_changed = settings.capture != CaptureSettings::CAPTURE;
+        // The other shortcut may use the keys now.
+        let is_free = settings.mouse_lock != Some(CaptureSettings::CAPTURE);
+        imp.capture_reset.set_visible(is_changed && is_free);
+        let keys = settings.mouse_lock.map(|combo| combo.names());
+        imp.mouse_lock_clear.set_visible(keys.is_some());
+        console::show_keys(&imp.mouse_lock_keys, keys.as_deref().unwrap_or_default());
+        if keys.is_none() {
+            let off = gtk::Label::new(Some(&gettext("Off")));
+            off.add_css_class("dim-label");
+            imp.mouse_lock_keys.append(&off);
         }
     }
 

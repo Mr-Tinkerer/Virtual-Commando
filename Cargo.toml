@@ -48,7 +48,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 virt = "0.5"
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
-x11rb = { version = "0.13", default-features = false }
+x11rb = { version = "0.13", default-features = false, features = ["xfixes"] }
 
 [workspace.lints.rust]
 # vc-libvirt opts out where it calls libvirt directly (doc 04, section 4.1).

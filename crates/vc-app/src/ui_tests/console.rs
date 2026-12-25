@@ -320,18 +320,21 @@ fn one_way_to_release_the_input_stays() {
     let preferences = VcPreferences::default();
     preferences.present(Some(&app.view));
     let imp = preferences.imp();
-    let can_clear = || {
-        [&imp.capture_clear, &imp.toggle_clear]
-            .map(|clear| clear.is_visible() && clear.is_sensitive())
-    };
-    assert_eq!(can_clear(), [true, true]);
-    imp.toggle_clear.emit_clicked();
-    assert_eq!(can_clear(), [false, false]);
-    let settings = crate::console::capture_settings();
-    assert_eq!(settings.toggle, None);
-    assert_eq!(Some(settings.release()), settings.capture);
-    settings::app().reset("console-toggle-shortcut");
-    assert_eq!(can_clear(), [true, true]);
+    let settings = crate::console::capture_settings;
+    assert!(imp.mouse_lock_clear.is_visible());
+    imp.mouse_lock_clear.emit_clicked();
+    assert_eq!(settings().mouse_lock, None);
+    assert!(!imp.mouse_lock_clear.is_visible());
+
+    // Nothing there can turn it off, and an empty setting does not either.
+    let key = "console-toggle-shortcut";
+    assert!(!imp.capture_reset.is_visible());
+    settings::app().set_string(key, "<Control>k").unwrap();
+    assert_eq!(settings().capture.to_string(), "<Control>k");
+    imp.capture_reset.emit_clicked();
+    assert_eq!(settings().capture.to_string(), "<Control><Alt>");
+    settings::app().set_string(key, "").unwrap();
+    assert_eq!(settings().capture.to_string(), "<Control><Alt>");
     preferences.force_close();
 }
 

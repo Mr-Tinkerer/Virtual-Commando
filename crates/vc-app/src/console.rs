@@ -104,6 +104,8 @@ mod imp {
         pub header_usb: gtk::MenuButton,
         pub is_narrow: Cell<bool>,
         pub is_fullscreen: Cell<bool>,
+        /// Before it was in fullscreen, which always captures the input.
+        pub was_captured: Cell<bool>,
         /// Waiting for the address of the screen.
         pub is_opening: Cell<bool>,
         pub is_slow: Cell<bool>,
@@ -175,9 +177,8 @@ pub fn capture_settings() -> CaptureSettings {
     let settings = settings::app();
     let combo = |key: &str| KeyCombo::parse(&settings.string(key));
     CaptureSettings {
-        on_click: settings.boolean("console-capture-on-click"),
-        capture: combo("console-capture-shortcut"),
-        toggle: combo("console-toggle-shortcut"),
+        capture: combo("console-toggle-shortcut").unwrap_or(CaptureSettings::CAPTURE),
+        mouse_lock: combo("console-mouse-lock-shortcut"),
         system_shortcuts: settings.boolean("console-system-shortcuts"),
     }
 }
@@ -239,10 +240,17 @@ impl VcConsolePage {
             #[weak(rename_to = page)]
             self,
             move |screen| {
-                tracing::info!(is_captured = screen.is_grabbed(), "input");
+                let (is_captured, is_mouse_locked) =
+                    (screen.is_grabbed(), screen.is_mouse_locked());
+                tracing::info!(is_captured, is_mouse_locked, "input");
                 page.update_hint();
                 page.update_status();
             }
+        ));
+        imp.screen.connect_has_focus_notify(glib::clone!(
+            #[weak(rename_to = page)]
+            self,
+            move |_| page.update_hint()
         ));
         imp.banner.connect_button_clicked(glib::clone!(
             #[weak(rename_to = page)]
@@ -258,9 +266,8 @@ impl VcConsolePage {
         }
         let settings = settings::app();
         for key in [
-            "console-capture-on-click",
-            "console-capture-shortcut",
             "console-toggle-shortcut",
+            "console-mouse-lock-shortcut",
             "console-system-shortcuts",
             "console-scaling",
             "console-resize-guest",
@@ -569,7 +576,12 @@ impl VcConsolePage {
             let vm = self.vm().with(|vm| vm.name.clone());
             match &state {
                 ConsoleState::Closed | ConsoleState::Connecting => {}
-                ConsoleState::Connected => tracing::info!(vm, "connected to the screen"),
+                ConsoleState::Connected => {
+                    tracing::info!(vm, "connected to the screen");
+                    if imp.is_fullscreen.get() {
+                        imp.screen.grab_input();
+                    }
+                }
                 ConsoleState::Disconnected(None) => {
                     tracing::info!(vm, "the screen was disconnected");
                 }
@@ -740,26 +752,30 @@ impl VcConsolePage {
     /// How to give the input to the VM, or how to get it back.
     fn update_hint(&self) {
         let imp = self.imp();
-        let settings = imp.screen.capture_settings();
-        let is_captured = imp.screen.is_grabbed();
-        let capture = settings.capture.or(settings.toggle);
-        let text = if is_captured {
-            gettext("Input captured · release with {release}")
-        } else if settings.on_click && capture.is_some() {
-            gettext("Click inside or press {keys} to capture input · release with {release}")
-        } else if settings.on_click {
-            gettext("Click inside to capture input · release with {release}")
+        let screen = &*imp.screen;
+        let settings = screen.capture_settings();
+        let is_mouse_locked = screen.is_mouse_locked();
+        let is_captured = screen.is_grabbed() || is_mouse_locked;
+        let mut keys = settings.capture;
+        let text = if screen.is_grabbed() && is_mouse_locked {
+            gettext("All input captured · release with {keys}")
+        } else if screen.is_grabbed() {
+            gettext("Keyboard captured · release with {keys}")
+        } else if is_mouse_locked {
+            keys = settings.mouse_lock.unwrap_or(keys);
+            gettext("Mouse locked · free it with {keys}")
+        } else if !screen.features().free_pointer {
+            gettext("Click inside to lock the mouse · press {keys} to capture all input")
+        } else if screen.has_focus() {
+            gettext("Typing goes to the VM · press {keys} to capture all input")
         } else {
-            gettext("Press {keys} to capture input · release with {release}")
+            gettext("Click inside to type · press {keys} to capture all input")
         };
-        let keys = capture.map(|combo| combo.names()).unwrap_or_default();
-        let release = settings.release().names();
+        let keys = keys.names();
         for place in [&*imp.hint, &*imp.toolbar_hint] {
-            fill_hint(place, &text, &keys, &release, is_captured);
+            fill_hint(place, &text, &keys, is_captured);
         }
-        let plain = text
-            .replace("{keys}", &keys.join("+"))
-            .replace("{release}", &release.join("+"));
+        let plain = text.replace("{keys}", &keys.join("+"));
         imp.hint.set_tooltip_text(Some(&plain));
         let is_connected = imp.screen.is_connected();
         imp.hint.set_visible(is_connected);
@@ -793,7 +809,8 @@ impl VcConsolePage {
             Scaling::Fit => gettext("fit to window"),
         };
         // How to get the input back is more important than the rest.
-        let has_room = !is_narrow || !imp.screen.is_grabbed();
+        let is_captured = imp.screen.is_grabbed() || imp.screen.is_mouse_locked();
+        let has_room = !is_narrow || !is_captured;
         imp.scaling.set_visible(is_connected && has_room);
         imp.devices.set_visible(has_room);
         let (width, height) = imp.screen.guest_size();
@@ -1034,6 +1051,12 @@ impl VcConsolePage {
             return;
         }
         imp.toolbar_revealer.set_visible(is_fullscreen);
+        if is_fullscreen {
+            imp.was_captured.set(imp.screen.is_grabbed());
+            imp.screen.grab_input();
+        } else if !imp.was_captured.get() {
+            imp.screen.release_input();
+        }
         self.update_status();
         // It shows itself once, so that the user knows about it.
         self.show_toolbar();
@@ -1107,8 +1130,8 @@ impl VcConsolePage {
     }
 }
 
-/// `text` with key caps in place of `{keys}` and `{release}`.
-fn fill_hint(place: &gtk::Box, text: &str, keys: &[String], release: &[String], is_captured: bool) {
+/// `text` with key caps in place of `{keys}`.
+fn fill_hint(place: &gtk::Box, text: &str, keys: &[String], is_captured: bool) {
     while let Some(child) = place.first_child() {
         place.remove(&child);
     }
@@ -1117,11 +1140,7 @@ fn fill_hint(place: &gtk::Box, text: &str, keys: &[String], release: &[String], 
     place.append(&icon);
     let mut rest = text;
     while !rest.is_empty() {
-        let (caps, length) = if rest.starts_with("{keys}") {
-            (keys, "{keys}".len())
-        } else if rest.starts_with("{release}") {
-            (release, "{release}".len())
-        } else {
+        let Some(after) = rest.strip_prefix("{keys}") else {
             let first = rest.chars().next().map_or(0, char::len_utf8);
             let next = rest[first..].find('{');
             let end = next.map_or(rest.len(), |next| first + next);
@@ -1133,12 +1152,12 @@ fn fill_hint(place: &gtk::Box, text: &str, keys: &[String], release: &[String], 
             rest = &rest[end..];
             continue;
         };
-        for name in caps {
+        for name in keys {
             let cap = key_cap(name);
             cap.add_css_class("console-hint");
             place.append(&cap);
         }
-        rest = &rest[length..];
+        rest = after;
     }
     let mut child = place.first_child();
     while let Some(widget) = child {

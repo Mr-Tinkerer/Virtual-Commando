@@ -140,7 +140,7 @@ Selecting a connection row in the sidebar (for example "This Computer") opens th
   Turning on libmks (Beta) for the first time adds a D-Bus graphics device next to the VM's SPICE one, so it takes effect the next time the VM starts; the usual amber dot and banner say so. After that, switching either way is instant (doc 04 §7.2). When someone uses a feature libmks (Beta) doesn't have on a Fast VM (USB redirection from the console, drag-and-drop files, smartcard), the app doesn't just grey it out: it explains what's missing and offers a one-click **Switch this VM to SPICE** (instant, because the VM keeps its SPICE device).
 
   ![Console type setting](mockups/06c-console-type.png)
-- **Input capture:** both styles work out of the box. Capture by clicking inside, pressing Ctrl+G (Workstation) or pressing Ctrl+Alt (virt-manager). Release with Ctrl+Alt, which works in both styles. Each key is configurable in Preferences, and either one can be turned off. While captured, the status bar hint turns green and says how to release. App shortcuts don't fire while captured, except the release combo. On KDE Plasma, Super or Alt with a mouse button goes to the VM too.
+- **Input capture:** without it, the VM gets the mouse while the pointer is over the console, and what the user types after a click into it. The pointer can leave at any time, and Alt+Tab, Super and the like stay with the desktop. **Ctrl+Alt** gives all input to the VM and takes it back: system shortcuts go to the VM too, and the pointer can't leave the console. Fullscreen does the same by itself, and leaving it goes back to what was before. **Ctrl+G** only locks the pointer inside the console or frees it, with and without the rest. A guest without an absolute pointer can't follow the user's, so there a click locks the mouse. Both shortcuts can be changed in Preferences, and Ctrl+G can be turned off. The status bar hint says what goes to the VM and how to change it, and is green while something is captured. Shortcuts of the app don't fire while the VM gets the keys, except these two and fullscreen. On KDE Plasma, Super or Alt with a mouse button goes to the VM too while it has all input.
 - **When the VM is paused**, the console area shows its screen without colors and darker, with a "Resume" pill button.
 - **When the VM is off**, the console area shows the last frame dimmed with a large "Start" pill button and a "Start Paused" link (the power menu can also start it with new UEFI settings; the boot menu is a setting of the VM, under Boot, because libvirt can't turn it on for one start). When suspended, the button says "Restore" with "Discard Saved State" below. The frame survives closing the tab. For a suspended VM it also survives closing the app, as a PNG in `~/.local/state/virtual-commando/screens` that only the user can read. It is deleted when the VM starts, when its saved state is discarded (the background is black then) and when the VM is deleted.
 - **Headless VMs** (no graphics device) open on a serial console in a VTE terminal instead (P2).
@@ -153,7 +153,7 @@ The power menu groups graceful actions first (Shut Down, Reboot, Suspend to Disk
 
 ![Fullscreen with hover toolbar](mockups/10-fullscreen-console.png)
 
-- Fullscreen (Ctrl+Alt+Enter or F11 when not captured) hides the whole window. Moving the pointer to the top edge reveals a floating OSD toolbar (libadwaita `osd` style): VM name, pause, power menu, snapshot, send keys, USB, scale, the capture state, and Leave Fullscreen.
+- Fullscreen (Ctrl+Alt+Enter, or F11 while the VM doesn't get the keys) hides the whole window. Moving the pointer to the top edge reveals a floating OSD toolbar (libadwaita `osd` style): VM name, pause, power menu, snapshot, send keys, USB, scale, the capture state, and Leave Fullscreen.
 - The toolbar hides after 2 s without hover. It also shows itself for a moment when fullscreen starts. It can be pinned in Preferences.
 - The Send Keys menu (shown open) has the common combos plus a "Custom Key Combo…" recorder and "Paste Clipboard as Keystrokes" for guests without a clipboard agent.
 
@@ -296,7 +296,7 @@ Shown on first launch, and again whenever a required check fails. Each check is 
 Opened from the main menu or Ctrl+,. It's a dialog (`AdwPreferencesDialog`) with four pages in a view switcher across the top. Every setting applies straight away, so there's no Apply button.
 
 - **General:** a row that opens the Logs page, style (System, Light or Dark), "Use system title bar", OS logos (download status, Check for Updates, Remove), startup behaviour (reopen tabs, auto-connect saved connections, keep running in the background), and **Ask Before** switches for forcing off, reverting a snapshot, discarding a saved state, and closing with jobs running. Deleting a VM or storage always asks and has no switch.
-- **Console:** the default console type (Compatible/SPICE, the default, or Fast · libmks (Beta), with the per-VM override and remote rule explained underneath). Input capture has a click-to-capture switch, the Workstation **capture shortcut** (Ctrl+G), the virt-manager **capture and release shortcut** (Ctrl+Alt), and "Send system shortcuts to the VM". Clicking a shortcut records a new one, and the clear button turns it off. The app won't let both release paths be cleared. Display has default scaling, resize-guest-with-window, and pinning the fullscreen toolbar.
+- **Console:** the default console type (Compatible/SPICE, the default, or Fast · libmks (Beta), with the per-VM override and remote rule explained underneath). Input capture has the shortcut to **capture and release all input** (Ctrl+Alt), the one to **lock and free the mouse** (Ctrl+G), and "Send system shortcuts to the VM". Clicking a shortcut records a new one, and a button turns the mouse lock off. The other one can't be turned off, or nobody could leave the console. Display has default scaling, resize-guest-with-window, and pinning the fullscreen toolbar.
 - **New VMs:** the wizard's defaults (connection, storage pool, network, firmware, disk format), the unattended-install username and "copy time zone and keyboard layout", and where downloaded ISOs go.
 - **Monitoring:** the stats polling interval, which stats to collect, how much history the Performance graphs keep, thumbnail refresh rate (with a pause for remote connections), and desktop notifications.
 
@@ -365,8 +365,8 @@ Open in New Tab · Open in New Window (P2) · Start / Shut Down / … · Take Sn
 | Ctrl+M | Take snapshot |
 | Ctrl+D | Hardware editor |
 | Ctrl+1 / 2 / 3 | Console / Details / Snapshots |
-| Ctrl+G, Ctrl+Alt, or click | Capture input |
-| Ctrl+Alt | Release input (configurable) |
+| Ctrl+Alt | Capture and release all input (configurable) |
+| Ctrl+G | Lock the mouse inside the console and free it (configurable) |
 | Ctrl+Alt+Enter, F11 | Fullscreen |
 | Ctrl+W | Close tab (VM keeps running) |
 | Ctrl+PgUp / PgDn | Previous / next tab |

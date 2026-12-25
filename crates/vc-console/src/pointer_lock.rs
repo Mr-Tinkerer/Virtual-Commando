@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Virtual Commando contributors
 
-//! Keeps the pointer in the window, or holds it in place and tells how far the mouse moved. Guests without
-//! an absolute pointer need that. GTK has nothing for it, so this talks to the
-//! compositor or the X server itself.
+//! Keeps the pointer inside the console, or holds it in place and tells how far
+//! the mouse moved. Guests without an absolute pointer need the latter. GTK has
+//! nothing for either, so this talks to the compositor or the X server itself.
 
 use std::cell::{Cell, RefCell};
 use std::os::fd::AsRawFd;
@@ -14,7 +14,9 @@ use gdk_wayland::{WaylandDevice, WaylandDisplay, WaylandSurface};
 use gdk_x11::X11Surface;
 use gtk::prelude::*;
 use gtk::{gio, glib, graphene};
-use wayland_client::protocol::{wl_callback, wl_pointer, wl_registry, wl_surface};
+use wayland_client::protocol::{
+    wl_callback, wl_compositor, wl_pointer, wl_region, wl_registry, wl_surface,
+};
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
 use wayland_protocols::wp::pointer_constraints::zv1::client::{
     zwp_confined_pointer_v1::ZwpConfinedPointerV1,
@@ -26,7 +28,8 @@ use wayland_protocols::wp::relative_pointer::zv1::client::{
     zwp_relative_pointer_v1::{self, ZwpRelativePointerV1},
 };
 use x11rb::connection::Connection as _;
-use x11rb::protocol::xproto::ConnectionExt;
+use x11rb::protocol::xfixes::{BarrierDirections, ConnectionExt as _};
+use x11rb::protocol::xproto::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 
 type OnMotion = Rc<dyn Fn(f64, f64)>;
@@ -35,12 +38,13 @@ type OnMotion = Rc<dyn Fn(f64, f64)>;
 pub struct PointerLock(Backend);
 
 /// How much the pointer can still do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LockKind {
-    /// It moves in the window. Compositors then leave mouse buttons with a
-    /// modifier to the window, such as Super and the left button, which
-    /// otherwise move the window itself. Only on Wayland.
-    Confined,
+    /// It moves inside this part of the window's surface. Some Wayland
+    /// compositors then also leave mouse buttons with a modifier to the
+    /// window, such as Super and the left button, which otherwise move the
+    /// window itself.
+    Confined(graphene::Rect),
     /// It stays in place, and only the distance is known.
     Locked,
 }
@@ -55,6 +59,10 @@ enum Backend {
         motion: gtk::EventControllerMotion,
         widget: glib::WeakRef<gtk::Widget>,
     },
+    /// The X server removes the barriers when the connection ends.
+    X11Barriers {
+        _connection: Rc<RefCell<Option<RustConnection>>>,
+    },
 }
 
 impl PointerLock {
@@ -68,11 +76,12 @@ impl PointerLock {
         let on_motion: OnMotion = Rc::new(on_motion);
         if let Some(surface) = surface.downcast_ref::<WaylandSurface>() {
             wayland_lock(surface, kind, on_motion).map(Self)
-        } else if kind == LockKind::Confined {
-            None
         } else {
             let surface = surface.downcast_ref::<X11Surface>()?;
-            Some(Self(x11_lock(widget, surface, on_motion)))
+            Some(Self(match kind {
+                LockKind::Confined(area) => x11_confine(surface, area),
+                LockKind::Locked => x11_lock(widget, surface, on_motion),
+            }))
         }
     }
 }
@@ -100,6 +109,7 @@ impl Drop for PointerLock {
                     widget.remove_controller(motion);
                 }
             }
+            Backend::X11Barriers { .. } => {}
         }
     }
 }
@@ -108,6 +118,7 @@ struct Wayland {
     kind: LockKind,
     surface: wl_surface::WlSurface,
     pointer: wl_pointer::WlPointer,
+    compositor: Option<wl_compositor::WlCompositor>,
     constraints: Option<ZwpPointerConstraintsV1>,
     relative: Option<ZwpRelativePointerManagerV1>,
     lock: Option<ZwpLockedPointerV1>,
@@ -160,6 +171,7 @@ fn wayland_lock(surface: &WaylandSurface, kind: LockKind, on_motion: OnMotion) -
             kind,
             surface: surface.wl_surface()?,
             pointer,
+            compositor: None,
             constraints: None,
             relative: None,
             lock: None,
@@ -225,6 +237,8 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Wayland {
             state.constraints = Some(registry.bind(name, 1, queue, ()));
         } else if interface == ZwpRelativePointerManagerV1::interface().name {
             state.relative = Some(registry.bind(name, 1, queue, ()));
+        } else if interface == wl_compositor::WlCompositor::interface().name {
+            state.compositor = Some(registry.bind(name, 1, queue, ()));
         }
     }
 }
@@ -245,8 +259,18 @@ impl Dispatch<wl_callback::WlCallback, ()> for Wayland {
         };
         let (surface, pointer) = (&state.surface, &state.pointer);
         let lifetime = Lifetime::Persistent;
-        if state.kind == LockKind::Confined {
-            let confined = constraints.confine_pointer(surface, pointer, None, lifetime, queue, ());
+        if let LockKind::Confined(area) = state.kind {
+            let region = state.compositor.as_ref().map(|compositor| {
+                let region = compositor.create_region(queue, ());
+                let (left, top, right, bottom) = edges(&area, 1.0);
+                region.add(left, top, right - left, bottom - top);
+                region
+            });
+            let confined =
+                constraints.confine_pointer(surface, pointer, region.as_ref(), lifetime, queue, ());
+            if let Some(region) = region {
+                region.destroy();
+            }
             state.confinement = Some(confined);
             return;
         }
@@ -271,10 +295,79 @@ impl Dispatch<ZwpRelativePointerV1, ()> for Wayland {
     }
 }
 
+wayland_client::delegate_noop!(Wayland: ignore wl_compositor::WlCompositor);
+wayland_client::delegate_noop!(Wayland: ignore wl_region::WlRegion);
 wayland_client::delegate_noop!(Wayland: ignore ZwpPointerConstraintsV1);
 wayland_client::delegate_noop!(Wayland: ignore ZwpRelativePointerManagerV1);
 wayland_client::delegate_noop!(Wayland: ignore ZwpLockedPointerV1);
 wayland_client::delegate_noop!(Wayland: ignore ZwpConfinedPointerV1);
+
+/// The whole pixels inside `area`: left, top, right and bottom.
+fn edges(area: &graphene::Rect, scale: f64) -> (i32, i32, i32, i32) {
+    let first = |at: f32| (f64::from(at) * scale).ceil() as i32;
+    let end = |at: f32| (f64::from(at) * scale).floor() as i32;
+    (
+        first(area.x()),
+        first(area.y()),
+        end(area.x() + area.width()),
+        end(area.y() + area.height()),
+    )
+}
+
+/// Four walls that only let the pointer in. They stay where they are if
+/// something moves the window meanwhile.
+fn x11_confine(surface: &X11Surface, area: graphene::Rect) -> Backend {
+    let window = surface.xid() as u32;
+    let edges = edges(&area, surface.scale());
+    let connection = Rc::new(RefCell::new(None));
+    let building = gio::spawn_blocking(move || x11_barriers(window, edges));
+    let place = Rc::downgrade(&connection);
+    glib::spawn_future_local(async move {
+        match building.await {
+            Ok(Ok(barriers)) => {
+                // It is over already if nobody waits for it.
+                if let Some(place) = place.upgrade() {
+                    place.replace(Some(barriers));
+                }
+            }
+            Ok(Err(error)) => tracing::warn!("could not keep the pointer inside: {error}"),
+            Err(_) => {}
+        }
+    });
+    Backend::X11Barriers {
+        _connection: connection,
+    }
+}
+
+type X11Error = Box<dyn std::error::Error + Send + Sync>;
+
+fn x11_barriers(
+    window: u32,
+    (left, top, right, bottom): (i32, i32, i32, i32),
+) -> Result<RustConnection, X11Error> {
+    let (connection, _) = x11rb::connect(None)?;
+    connection.xfixes_query_version(5, 0)?.reply()?;
+    let root = connection.get_geometry(window)?.reply()?.root;
+    let origin = connection
+        .translate_coordinates(window, root, 0, 0)?
+        .reply()?;
+    // Parts of the window can be outside the screen.
+    let x = |at: i32| (i32::from(origin.dst_x) + at).clamp(0, i32::from(u16::MAX)) as u16;
+    let y = |at: i32| (i32::from(origin.dst_y) + at).clamp(0, i32::from(u16::MAX)) as u16;
+    let (left, top, right, bottom) = (x(left), y(top), x(right), y(bottom));
+    for (x1, y1, x2, y2, way_in) in [
+        (left, top, left, bottom, BarrierDirections::POSITIVE_X),
+        (right, top, right, bottom, BarrierDirections::NEGATIVE_X),
+        (left, top, right, top, BarrierDirections::POSITIVE_Y),
+        (left, bottom, right, bottom, BarrierDirections::NEGATIVE_Y),
+    ] {
+        let barrier = connection.generate_id()?;
+        connection
+            .xfixes_create_pointer_barrier(barrier, window, x1, y1, x2, y2, way_in, &[])?
+            .check()?;
+    }
+    Ok(connection)
+}
 
 /// X11 has no lock. The pointer goes back to the middle before it gets out.
 fn x11_lock(widget: &gtk::Widget, surface: &X11Surface, on_motion: OnMotion) -> Backend {

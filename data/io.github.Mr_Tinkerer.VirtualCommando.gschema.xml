@@ -93,17 +93,13 @@
       <default>true</default>
       <summary>Whether to ask before closing the window while jobs run</summary>
     </key>
-    <key name="console-capture-on-click" type="b">
-      <default>true</default>
-      <summary>Whether a click inside the console gives the keyboard to the VM</summary>
-    </key>
-    <key name="console-capture-shortcut" type="s">
-      <default>"&lt;Control&gt;g"</default>
-      <summary>Keys that give the keyboard to the VM, or nothing</summary>
-    </key>
     <key name="console-toggle-shortcut" type="s">
       <default>"&lt;Control&gt;&lt;Alt&gt;"</default>
-      <summary>Keys that give the keyboard to the VM and take it back, or nothing</summary>
+      <summary>Keys that give all input to the VM and take it back</summary>
+    </key>
+    <key name="console-mouse-lock-shortcut" type="s">
+      <default>"&lt;Control&gt;g"</default>
+      <summary>Keys that lock the mouse inside the console and free it, or nothing</summary>
     </key>
     <key name="console-system-shortcuts" type="b">
       <default>true</default>

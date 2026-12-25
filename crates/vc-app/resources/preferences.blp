@@ -118,15 +118,11 @@ template $VcPreferences: Adw.PreferencesDialog {
 
     Adw.PreferencesGroup {
       title: _("Input Capture");
-      description: _("Clear a shortcut to turn it off. At least one way to release must stay set.");
-
-      Adw.SwitchRow capture_on_click {
-        title: _("Capture when clicking inside the console");
-      }
+      description: _("Without capturing, the VM gets the mouse while it is over the console, and what you type after a click. Fullscreen captures by itself.");
 
       Adw.ActionRow capture_row {
-        title: _("Capture shortcut");
-        subtitle: _("Workstation style");
+        title: _("Capture and release all input");
+        subtitle: _("Also keeps the mouse inside the console");
         activatable: true;
 
         [suffix]
@@ -135,9 +131,9 @@ template $VcPreferences: Adw.PreferencesDialog {
         }
 
         [suffix]
-        Button capture_clear {
-          icon-name: "edit-clear-symbolic";
-          tooltip-text: _("Turn Off");
+        Button capture_reset {
+          icon-name: "edit-undo-symbolic";
+          tooltip-text: _("Use the Default");
           valign: center;
 
           styles [
@@ -146,18 +142,18 @@ template $VcPreferences: Adw.PreferencesDialog {
         }
       }
 
-      Adw.ActionRow toggle_row {
-        title: _("Capture and release shortcut");
-        subtitle: _("virt-manager style · press again to release");
+      Adw.ActionRow mouse_lock_row {
+        title: _("Lock and free the mouse");
+        subtitle: _("Keeps the mouse inside the console, and nothing else");
         activatable: true;
 
         [suffix]
-        Box toggle_keys {
+        Box mouse_lock_keys {
           spacing: 6;
         }
 
         [suffix]
-        Button toggle_clear {
+        Button mouse_lock_clear {
           icon-name: "edit-clear-symbolic";
           tooltip-text: _("Turn Off");
           valign: center;
@@ -170,7 +166,7 @@ template $VcPreferences: Adw.PreferencesDialog {
 
       Adw.SwitchRow system_shortcuts {
         title: _("Send system shortcuts to the VM");
-        subtitle: _("Alt+Tab, Super and similar keys go to the guest while captured");
+        subtitle: _("Alt+Tab, Super and similar keys go to the VM while all input is captured");
       }
     }
 
