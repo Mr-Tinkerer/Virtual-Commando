@@ -32,6 +32,12 @@ You need Rust 1.92, Meson 1.7, Blueprint 0.16, GTK 4.18, libadwaita 1.7, GtkSour
 sudo apt install build-essential blueprint-compiler cargo desktop-file-utils gettext libadwaita-1-dev libgbm-dev libgtk-4-dev libgtksourceview-5-dev libspice-client-glib-2.0-dev libusb-1.0-0-dev libvirt-dev meson
 ```
 
+On Fedora 45:
+
+```sh
+sudo dnf install blueprint-compiler cargo desktop-file-utils gcc gettext gtk4-devel gtksourceview5-devel libadwaita-devel libusb1-devel libvirt-devel mesa-libgbm-devel meson rust spice-glib-devel
+```
+
 On Arch:
 
 ```sh
