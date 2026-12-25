@@ -16,7 +16,7 @@ use virtual_commando_core::{
     ProviderId, ProviderRegistry, Uri, VcError, VmId, VmSummary,
 };
 
-use super::{ActivityLog, Status, VcVm, items};
+use super::{ActivityLog, Status, VcVm, items, pictures};
 use crate::logging::steps;
 
 const FIRST_RETRY: Duration = Duration::from_secs(1);
@@ -339,6 +339,10 @@ impl VcConnection {
             ModelUpdate::Synced => {
                 self.imp().next_retry.set(FIRST_RETRY);
                 self.set_state(ConnectionState::Connected, None);
+                let mut vms: Vec<VcVm> = items(self.vms());
+                vms.retain(|vm| vm.status() == Status::Suspended);
+                let suspended: Vec<VmId> = vms.iter().map(VcVm::id).collect();
+                pictures::forget_others(self.uri(), &suspended);
                 self.read_host();
             }
             ModelUpdate::ConnectionLost(error) => {
@@ -382,6 +386,7 @@ impl VcConnection {
             return;
         };
         self.vms().remove(position);
+        pictures::forget(self.uri(), id);
         let text = gettext("{vm} removed").replace("{vm}", &vm.display_name());
         self.log("list-remove-symbolic", &text);
         vm.emit_removed();

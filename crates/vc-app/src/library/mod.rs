@@ -8,6 +8,7 @@
 mod activity;
 mod connection;
 mod job;
+mod pictures;
 mod renames;
 mod search;
 mod status;

@@ -550,6 +550,16 @@ impl SpiceConsole {
         self.queue_draw();
     }
 
+    /// Leaves nothing but the background.
+    pub fn clear_picture(&self) {
+        let imp = self.imp();
+        imp.scanout.take();
+        imp.picture.take();
+        imp.monitor.set(None);
+        self.set_guest_size(0, 0);
+        self.queue_draw();
+    }
+
     fn open_session(&self, open: OpenFd, graphics_card: Option<PathBuf>) {
         let graphics_card = graphics_card.map(GraphicsCard::new);
         self.imp().graphics_card.replace(graphics_card);

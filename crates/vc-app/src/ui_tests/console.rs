@@ -5,7 +5,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use virtual_commando_core::{ConsoleKind, PowerAction};
+use virtual_commando_core::{ConsoleKind, PowerAction, VmSummary};
 
 use super::*;
 use crate::console::VcConsolePage;
@@ -86,16 +86,67 @@ fn a_paused_screen_is_gray() {
     assert!(!is_gray());
 }
 
+fn picture() -> gtk::gdk::Texture {
+    let bytes = glib::Bytes::from_owned(vec![200_u8; 64 * 48 * 4]);
+    let format = gtk::gdk::MemoryFormat::R8g8b8x8;
+    gtk::gdk::MemoryTexture::new(64, 48, format, &bytes, 64 * 4).upcast()
+}
+
+#[gtk::test]
+fn a_suspended_vm_keeps_its_picture_after_a_restart() {
+    let suspend = |vm: &mut VmSummary| {
+        vm.state = VmState::Off;
+        vm.run = None;
+        vm.has_saved_state = true;
+    };
+    let (app, vm, id) = open_vm(VmState::Running);
+    let screen = console(&app).screen().clone();
+    screen.show_picture(&picture());
+    console(&app)
+        .imp()
+        .run
+        .replace(vm.with(|vm| vm.run.clone()));
+    app.host.change_vm(&id, suspend);
+    settle();
+    assert!(vm.last_picture().is_some());
+    drop((app, vm, screen));
+
+    // Only what is on the disk is left.
+    let app = App::new(FakeProvider::full_capabilities());
+    let id = app.host.add_vm("web", VmState::Off);
+    app.host.change_vm(&id, suspend);
+    app.start();
+    app.view.open(app.vm(&id), true);
+    let vm = app.connection.vm(&id).expect("the VM");
+    let size = || console(&app).screen().guest_size();
+    wait_until(|| size() == (64, 48));
+
+    settings::app()
+        .set_boolean("ask-discard-saved-state", false)
+        .unwrap();
+    app.vm_action("discard-saved-state").activate(None);
+    wait_until(|| vm.status() == Status::Off && vm.busy().is_none());
+    settle();
+    assert_eq!(size(), (0, 0));
+    assert!(vm.last_picture().is_none());
+    app.run("win.close-tab");
+    app.host.change_vm(&id, suspend);
+    app.view.open(Node::Vm(vm.clone()), true);
+    settle();
+    assert!(
+        glib::MainContext::default()
+            .block_on(vm.load_picture())
+            .is_none()
+    );
+}
+
 #[gtk::test]
 fn the_last_picture_outlives_its_tab() {
     let (app, vm, id) = open_vm(VmState::Running);
-    let bytes = glib::Bytes::from_owned(vec![200_u8; 64 * 48 * 4]);
-    let format = gtk::gdk::MemoryFormat::R8g8b8x8;
-    let picture = gtk::gdk::MemoryTexture::new(64, 48, format, &bytes, 64 * 4);
     let run = |vm: &VcVm| vm.with(|vm| vm.run.clone());
     let first = console(&app);
     first.imp().run.replace(run(&vm));
-    first.screen().show_picture(picture.upcast_ref());
+    first.screen().show_picture(&picture());
     app.host.change_vm(&id, |vm| {
         vm.state = VmState::Off;
         vm.run = None;

@@ -8,7 +8,7 @@ use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, prelude::*};
 use virtual_commando_core::{GuestAddresses, VmId, VmSummary};
 
-use super::{ConnectionState, Status, VcConnection};
+use super::{ConnectionState, Status, VcConnection, pictures};
 use crate::os;
 
 mod imp {
@@ -71,8 +71,10 @@ impl VcVm {
             last.take_if(|(run, _)| *run != summary.run);
         }
         let old = self.imp().summary.replace(Some(summary));
+        let old = old.expect("set by new()");
+        self.update_saved_picture(Status::of(&old));
         self.emit_by_name::<()>("changed", &[]);
-        old.expect("set by new()")
+        old
     }
 
     pub(super) fn emit_removed(&self) {
@@ -130,8 +132,45 @@ impl VcVm {
         self.busy().unwrap_or_else(|| self.status().text())
     }
 
-    /// What was on its screen when somebody last looked at it. It is only kept
-    /// in memory, because a screen can show anything.
+    /// The picture is on the disk as long as the VM is suspended.
+    fn update_saved_picture(&self, old: Status) {
+        let is_suspended = self.status() == Status::Suspended;
+        if is_suspended == (old == Status::Suspended) {
+            return;
+        }
+        if is_suspended {
+            self.save_picture();
+            return;
+        }
+        if !self.with(|vm| vm.state.is_active()) {
+            // The state that it shows was discarded.
+            self.imp().last_picture.take();
+        }
+        if let Some(connection) = self.connection() {
+            pictures::forget(connection.uri(), &self.id());
+        }
+    }
+
+    fn save_picture(&self) {
+        if let (Some(connection), Some(picture)) = (self.connection(), self.last_picture()) {
+            pictures::save(connection.uri(), &self.id(), picture);
+        }
+    }
+
+    /// Reads the picture of a suspended VM from the last time the app ran.
+    pub async fn load_picture(&self) -> Option<gdk::Texture> {
+        let connection = self.connection()?;
+        let picture = pictures::load(connection.uri(), &self.id()).await?;
+        // It can have changed meanwhile.
+        if self.status() != Status::Suspended {
+            return None;
+        }
+        let mut last = self.imp().last_picture.borrow_mut();
+        let (_, picture) = last.get_or_insert((None, picture));
+        Some(picture.clone())
+    }
+
+    /// What was on its screen when somebody last looked at it.
     pub fn last_picture(&self) -> Option<gdk::Texture> {
         let last = self.imp().last_picture.borrow();
         last.as_ref().map(|(_, picture)| picture.clone())
@@ -140,6 +179,9 @@ impl VcVm {
     /// `run` is the `VmSummary::run` that the picture is of.
     pub fn keep_picture(&self, run: Option<String>, picture: gdk::Texture) {
         self.imp().last_picture.replace(Some((run, picture)));
+        if self.status() == Status::Suspended {
+            self.save_picture();
+        }
     }
 
     /// Its IP addresses, as of the last `read_addresses`.

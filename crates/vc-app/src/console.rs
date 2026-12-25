@@ -107,8 +107,9 @@ mod imp {
         /// Waiting for the address of the screen.
         pub is_opening: Cell<bool>,
         pub is_slow: Cell<bool>,
-        /// The `VmSummary::run` that the screen belongs to.
+        /// The `VmSummary::run` that the screen belongs to, until it ends.
         pub run: RefCell<Option<String>>,
+        pub was_suspended: Cell<bool>,
         /// Why there was no screen to connect to.
         pub error: RefCell<Option<VcError>>,
         /// The connection to the screen broke, and the VM still runs.
@@ -275,6 +276,8 @@ impl VcConsolePage {
         self.connect_unmap(Self::keep_picture);
         if let Some(picture) = vm.last_picture() {
             imp.screen.show_picture(&picture);
+        } else if vm.status() == Status::Suspended {
+            self.load_picture();
         }
         while_mapped(self, ACTIVITY_INTERVAL, Self::read_activity);
         self.update();
@@ -492,6 +495,33 @@ impl VcConsolePage {
         ));
     }
 
+    fn load_picture(&self) {
+        glib::spawn_future_local(glib::clone!(
+            #[weak(rename_to = page)]
+            self,
+            async move {
+                if let Some(picture) = page.vm().load_picture().await {
+                    page.imp().screen.show_picture(&picture);
+                }
+            }
+        ));
+    }
+
+    /// The last picture of a VM that turned off, unless its saved state is gone.
+    fn update_picture(&self) {
+        let imp = self.imp();
+        let is_suspended = self.vm().status() == Status::Suspended;
+        let was_suspended = imp.was_suspended.replace(is_suspended);
+        if self.is_active() {
+            return;
+        }
+        self.keep_picture();
+        imp.run.take();
+        if was_suspended && !is_suspended {
+            imp.screen.clear_picture();
+        }
+    }
+
     fn keep_picture(&self) {
         let imp = self.imp();
         // Without a connection in this tab, the picture is not a newer one.
@@ -564,6 +594,7 @@ impl VcConsolePage {
     fn update(&self) {
         let imp = self.imp();
         self.sync();
+        self.update_picture();
         self.update_cover();
         self.update_banner();
         self.update_hint();
