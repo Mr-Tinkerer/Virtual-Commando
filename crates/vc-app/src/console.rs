@@ -158,6 +158,8 @@ glib::wrapper! {
 #[derive(Default)]
 struct Cover {
     is_dim: bool,
+    /// The screen has no colors, because the VM stands still.
+    is_gray: bool,
     is_busy: bool,
     title: String,
     text: String,
@@ -616,6 +618,8 @@ impl VcConsolePage {
         }
         if matches!(status, Status::Paused | Status::Asleep) {
             return Some(Cover {
+                is_dim: true,
+                is_gray: true,
                 has_button: true,
                 ..Cover::default()
             });
@@ -633,6 +637,11 @@ impl VcConsolePage {
         let imp = self.imp();
         let cover = self.cover();
         imp.cover.set_visible(cover.is_some());
+        if cover.as_ref().is_some_and(|cover| cover.is_gray) {
+            imp.screen.add_css_class("paused");
+        } else {
+            imp.screen.remove_css_class("paused");
+        }
         let Some(cover) = cover else { return };
         if cover.is_dim {
             imp.cover.add_css_class("dim");

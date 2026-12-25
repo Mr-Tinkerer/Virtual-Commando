@@ -68,6 +68,25 @@ fn a_vm_opens_on_its_console() {
 }
 
 #[gtk::test]
+fn a_paused_screen_is_gray() {
+    let (app, _, id) = open_vm(VmState::Running);
+    let console = console(&app);
+    let is_gray = || {
+        let is_gray = console.screen().has_css_class("paused");
+        let cover = &console.imp().cover;
+        assert_eq!(is_gray, cover.is_visible() && cover.has_css_class("dim"));
+        is_gray
+    };
+    assert!(!is_gray());
+    app.host.change_vm(&id, |vm| vm.state = VmState::Paused);
+    settle();
+    assert!(is_gray());
+    app.host.change_vm(&id, |vm| vm.state = VmState::Running);
+    settle();
+    assert!(!is_gray());
+}
+
+#[gtk::test]
 fn starting_with_a_new_nvram_asks_every_time() {
     let (app, vm, id) = open_vm(VmState::Off);
     let action = || app.vm_action("start-with-new-nvram");

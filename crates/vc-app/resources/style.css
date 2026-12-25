@@ -233,6 +233,10 @@ row.read-only .suffixes {
 .console-backdrop {
   background: #0f0f11;
 }
+/* A VM that is paused. What covers it makes it darker too. */
+.console-backdrop .paused {
+  filter: grayscale(100%);
+}
 .console-cover {
   color: white;
 }
