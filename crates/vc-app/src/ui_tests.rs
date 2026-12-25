@@ -5,6 +5,7 @@
 //! virtual one of `xvfb-run`, and the blueprint compiler.
 
 mod console;
+mod detached;
 mod logs;
 mod vm_actions;
 mod vm_details;

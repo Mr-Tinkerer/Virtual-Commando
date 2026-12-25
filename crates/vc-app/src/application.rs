@@ -69,7 +69,8 @@ mod imp {
         fn activate(&self) {
             self.parent_activate();
             let app = self.obj();
-            let window = app.active_window().unwrap_or_else(|| {
+            let window = self.view.get().and_then(VcMainView::window);
+            let window = window.unwrap_or_else(|| {
                 let view = self.view.get_or_init(|| VcMainView::new(library()));
                 let window = window::new(app.upcast_ref(), view);
                 view.start();
@@ -112,7 +113,7 @@ impl VcApplication {
                 if let Some(app) = app.upgrade() {
                     app.imp().ended_by.set(Some(name));
                     // Nobody can answer a question now.
-                    for window in app.windows() {
+                    if let Some(window) = app.main_window() {
                         window.destroy();
                     }
                     app.quit();
@@ -160,9 +161,14 @@ impl VcApplication {
         });
     }
 
-    /// Closes each window instead of quitting outright, so they save their state.
+    fn main_window(&self) -> Option<gtk::Window> {
+        self.imp().view.get()?.window()
+    }
+
+    /// Closes the main window instead of quitting outright, so that it saves
+    /// its state. The others close with it.
     fn quit_from_windows(&self) {
-        for window in self.windows() {
+        if let Some(window) = self.main_window() {
             window.close();
         }
     }

@@ -60,8 +60,7 @@ pub fn group(vm: &VcVm, view: &VcMainView) -> gio::SimpleActionGroup {
     });
     let settings = plain("vm.settings", N_("Open the settings"));
     add(&group, "vm.settings", settings, vm, view, |view, vm| {
-        view.open(Node::Vm(vm.clone()), true);
-        view.edit_settings();
+        view.open(Node::Vm(vm.clone()), true).edit_settings();
     });
     let start = |vm: &VcVm| step(run_action(vm).unwrap_or(PowerAction::Start), vm);
     add(&group, "vm.run", start, vm, view, run);

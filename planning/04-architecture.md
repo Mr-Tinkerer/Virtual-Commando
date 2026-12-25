@@ -385,6 +385,7 @@ Each provider connection keeps its own cache and sends generic `VmSummary` updat
 | `VcJob` | title, progress, steps, status text, can-cancel | app-wide `JobStore`, which a job leaves when it ends |
 
 - The sidebar is a `gtk::TreeListModel` over `LibraryTree`, which builds the rows from these stores, already sorted and searched. Folders exist only as text on their VMs, and a search has to keep the parents of what it finds, so GTK's `FilterListModel` and `SortListModel` don't fit. Rows keep their objects, so nothing flickers or loses its selection.
+- Each window has a `VcMainView`. The one of the main window knows those of detached tabs (`detached.rs`), and `AdwTabView` hands a tab over without destroying its widgets. Wayland desktops other than GNOME only report that nothing took a dropped tab, so the app itself then opens the window.
 - Widgets follow the `changed` signal of the view-model, so one `VcVm` update refreshes its sidebar row, home tile, tab title and details page together.
 - **Only the event consumer writes to view-models**, on the main thread. Actions never set state directly. The one exception is `busy`, a UI-only flag for spinners.
 - Stats history (for graphs) is a ring buffer per VM in the view-model, filled by the stats sampler's batches.

@@ -41,6 +41,13 @@ template $VcMainView: Adw.Bin {
 
                   Adw.Bin header_end {}
 
+                  Button attach_button {
+                    icon-name: "vc-attach-symbolic";
+                    tooltip-text: _("Move Back to Main Window");
+                    action-name: "win.attach-tab";
+                    visible: false;
+                  }
+
                   Button settings_button {
                     icon-name: "applications-engineering-symbolic";
                     tooltip-text: _("VM Settings");

@@ -47,17 +47,23 @@ mod imp {
         #[template_child]
         pub header_start: TemplateChild<adw::Bin>,
         #[template_child]
+        pub attach_button: TemplateChild<gtk::Button>,
+        #[template_child]
         pub settings_button: TemplateChild<gtk::Button>,
         #[template_child]
         pub vm_menu: TemplateChild<gtk::MenuButton>,
         #[template_child]
         pub header_end: TemplateChild<adw::Bin>,
         #[template_child]
+        pub tab_bar: TemplateChild<adw::TabBar>,
+        #[template_child]
         pub settings_banner: TemplateChild<adw::Banner>,
         #[template_child]
         pub tab_view: TemplateChild<adw::TabView>,
         #[template_child]
         pub first_run: TemplateChild<VcFirstRun>,
+        #[template_child]
+        pub narrow: TemplateChild<adw::Breakpoint>,
 
         /// The tab whose console fills the screen.
         pub fullscreen: RefCell<Option<VcTab>>,
@@ -73,6 +79,20 @@ mod imp {
         pub waiting_selection: RefCell<Option<String>>,
         /// Until the tabs from last time are read, saving would lose them.
         pub may_save_tabs: Cell<bool>,
+
+        // See `detached.rs`.
+        /// Only set in a window for detached tabs.
+        pub main: glib::WeakRef<super::VcMainView>,
+        /// The rest is only used in the main window, except the last two.
+        pub detached: RefCell<Vec<super::VcMainView>>,
+        /// The tab between two windows, and where it was.
+        pub moving_tab: RefCell<Option<(VcTab, glib::WeakRef<super::VcMainView>)>>,
+        /// The last one that carried a tab.
+        pub drag: glib::WeakRef<gdk::Drag>,
+        /// Whether something is dragged over this view.
+        pub has_dragging_pointer: Cell<bool>,
+        /// The page of the tab whose menu is open.
+        pub menu_page: glib::WeakRef<adw::TabPage>,
     }
 
     #[glib::object_subclass]
@@ -125,9 +145,7 @@ impl VcMainView {
         ));
         imp.settings_banner
             .set_revealed(settings::settings_will_be_lost());
-        view.set_up_tabs();
-        view.set_up_actions();
-        vm_actions::add_context_menus(&view);
+        view.set_up();
         imp.first_run.connect_closure(
             "continue",
             false,
@@ -144,6 +162,15 @@ impl VcMainView {
         }
         view.open(Node::Home, true);
         view
+    }
+
+    /// What all windows need.
+    pub fn set_up(&self) {
+        self.set_up_tabs();
+        self.set_up_tab_menu();
+        self.set_up_dragging();
+        self.set_up_actions();
+        vm_actions::add_context_menus(self);
     }
 
     pub fn library(&self) -> &Rc<Library> {
@@ -221,15 +248,16 @@ impl VcMainView {
 
     /// Tells how a job ended, on the desktop if the user is in another app.
     fn job_finished(&self, job: &VcJob, result: &Result<(), VcError>) {
-        let window = self.root().and_downcast::<gtk::Window>();
-        let is_active = window.as_ref().is_some_and(gtk::Window::is_active);
+        let is_active = |view: &Self| view.window().is_some_and(|window| window.is_active());
+        let active = self.views().into_iter().find(is_active);
+        let view = active.as_ref().unwrap_or(self);
         let text = match result {
             Ok(()) => job.done_text().to_owned(),
             // The user knows.
             Err(error) if error.kind() == ErrorKind::Cancelled => return,
             Err(error) => {
                 errors::show_with_heading(
-                    self,
+                    view,
                     &gettext("“{job}” Failed").replace("{job}", job.title()),
                     error,
                 );
@@ -237,9 +265,11 @@ impl VcMainView {
             }
         };
         if result.is_ok() {
-            self.show_toast(&text);
+            view.show_toast(&text);
         }
-        if !is_active && let Some(app) = window.and_then(|window| window.application()) {
+        if active.is_none()
+            && let Some(app) = self.window().and_then(|window| window.application())
+        {
             let notification = gio::Notification::new(&match result {
                 Ok(()) => gettext("Job Finished"),
                 Err(_) => gettext("“{job}” Failed").replace("{job}", job.title()),
@@ -287,6 +317,8 @@ impl VcMainView {
             ),
         );
         dialog.present(Some(self));
+        // The user can be in another window.
+        window.present();
         true
     }
 
@@ -328,6 +360,16 @@ impl VcMainView {
         for signal in ["page-attached", "page-detached", "page-reordered"] {
             watch(&*imp.tab_view, signal, self, Self::save_tabs);
         }
+        imp.tab_view.connect_page_detached(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_, page, _| view.tab_detached(page)
+        ));
+        imp.tab_view.connect_page_attached(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_, page, _| view.tab_attached(page)
+        ));
         if !self.wants_sidebar() {
             // libadwaita can't animate it before it has a size, and only leaves
             // the animation out when the window becomes narrow.
@@ -351,7 +393,7 @@ impl VcMainView {
             self,
             move |split_view| {
                 // Here it only comes and goes for a moment.
-                if split_view.is_collapsed() || view.is_fullscreen() {
+                if split_view.is_collapsed() || view.is_fullscreen() || view.is_detached() {
                     return;
                 }
                 let is_shown = split_view.shows_sidebar();
@@ -365,11 +407,12 @@ impl VcMainView {
     /// Whether the sidebar has its place next to the content.
     fn wants_sidebar(&self) -> bool {
         !self.imp().split_view.is_collapsed()
+            && !self.is_detached()
             && !self.is_fullscreen()
             && settings::app().boolean("show-sidebar")
     }
 
-    fn tabs(&self) -> Vec<(adw::TabPage, VcTab)> {
+    pub fn tabs(&self) -> Vec<(adw::TabPage, VcTab)> {
         items::<adw::TabPage>(&self.imp().tab_view.pages())
             .into_iter()
             .filter_map(|page| Some((page.clone(), page.child().downcast().ok()?)))
@@ -383,9 +426,24 @@ impl VcMainView {
             .and_then(|page| page.child().downcast().ok())
     }
 
-    /// Goes to the tab of `node`. If there is none, `own_tab` decides between
-    /// a new tab and the one that is there for looking around.
-    pub fn open(&self, node: Node, own_tab: bool) {
+    /// Goes to the tab of `node`, in whichever window it is. If there is none,
+    /// `own_tab` decides between a new tab in the main window and the one that
+    /// is there for looking around. Returns the view that has the tab.
+    pub fn open(&self, node: Node, own_tab: bool) -> Self {
+        let key = node.key();
+        let has_it = |view: &Self| view.tabs().iter().any(|(_, tab)| tab.key() == key);
+        let main = self.main();
+        let view = self.views().into_iter().find(has_it).unwrap_or(main);
+        view.open_here(node, own_tab);
+        if view != *self {
+            view.present();
+            // The tab in front is still the same here.
+            self.imp().sidebar.queue_select();
+        }
+        view
+    }
+
+    fn open_here(&self, node: Node, own_tab: bool) {
         let imp = self.imp();
         if let Node::Connection(connection) = &node
             && connection.state() == ConnectionState::Closed
@@ -432,15 +490,16 @@ impl VcMainView {
             imp.tab_view.append(&tab)
         };
         tab.decorate(&page);
+        // It can move to another window.
         let react = |signal: &str, react: fn(&Self, &VcTab)| {
             tab.connect_closure(
                 signal,
                 false,
-                glib::closure_local!(
-                    #[watch(rename_to = view)]
-                    self,
-                    move |tab: VcTab| react(view, &tab)
-                ),
+                glib::closure_local!(move |tab: VcTab| {
+                    if let Some(view) = Self::of_tab(&tab) {
+                        react(&view, &tab);
+                    }
+                }),
             );
         };
         react("changed", |view, tab| {
@@ -454,7 +513,8 @@ impl VcMainView {
             let is_ours = matches!(tab.node(), Node::Vm(vm) if vm.busy().is_some());
             if !is_ours {
                 let text = gettext("{vm} no longer exists").replace("{vm}", &tab.title());
-                view.show_toast(&text);
+                // A window with only this tab is about to close.
+                view.main().show_toast(&text);
             }
             let tab_view = &view.imp().tab_view;
             tab_view.close_page(&tab_view.page(tab));
@@ -462,14 +522,12 @@ impl VcMainView {
         tab.connect_closure(
             "open-vm",
             false,
-            glib::closure_local!(
-                #[watch(rename_to = view)]
-                self,
-                move |_: VcTab, vm: VcVm| {
+            glib::closure_local!(move |tab: VcTab, vm: VcVm| {
+                if let Some(view) = Self::of_tab(&tab) {
                     let node = Node::Vm(vm);
                     open_step(&node).run(|| view.open(node, true));
                 }
-            ),
+            }),
         );
         page
     }
@@ -490,6 +548,11 @@ impl VcMainView {
     pub fn update_header(&self) {
         let imp = self.imp();
         let Some(tab) = self.current_tab() else {
+            // The last one takes its widgets along to another window.
+            imp.header.set_title_widget(gtk::Widget::NONE);
+            imp.header_start.set_child(gtk::Widget::NONE);
+            imp.header_end.set_child(gtk::Widget::NONE);
+            self.use_vm(None);
             return;
         };
         let is_narrow = imp.split_view.is_collapsed();
@@ -518,6 +581,8 @@ impl VcMainView {
         let has_console = vm_page.is_some_and(|page| page.has_view("console"));
         self.enable("fullscreen", is_shown && has_console);
         self.enable("close-tab", !matches!(tab.node(), Node::Home));
+        self.enable("attach-tab", self.is_detached());
+        self.enable("toggle-sidebar", !self.is_detached());
 
         // Tells the tabs apart in task bars and window switchers.
         if let Some(window) = self.root().and_downcast::<gtk::Window>() {
@@ -552,13 +617,17 @@ impl VcMainView {
 
     // Tabs from last time
 
-    fn save_tabs(&self) {
+    pub fn save_tabs(&self) {
+        if self.is_detached() {
+            return self.main().save_tabs();
+        }
         if !self.imp().may_save_tabs.get() {
             return;
         }
-        let mut keys: Vec<String> = self
-            .tabs()
+        let views = self.views();
+        let mut keys: Vec<String> = views
             .iter()
+            .flat_map(Self::tabs)
             .filter(|(page, _)| !page.is_pinned())
             .map(|(_, tab)| tab.key())
             .collect();
@@ -594,7 +663,8 @@ impl VcMainView {
         imp.waiting_tabs.replace(still_waiting);
         for node in found {
             let key = node.key();
-            if self.tabs().iter().any(|(_, tab)| tab.key() == key) {
+            let mut tabs = self.views().into_iter().flat_map(|view| view.tabs());
+            if tabs.any(|(_, tab)| tab.key() == key) {
                 continue;
             }
             let page = self.add_tab(node, Some(self.old_position(&key)));
@@ -675,10 +745,14 @@ impl VcMainView {
             self.imp().actions.add_action(&action);
         };
         add("search", |view| {
-            view.imp().split_view.set_show_sidebar(true);
-            view.imp().sidebar.focus_search();
+            let main = view.main();
+            main.present();
+            main.imp().split_view.set_show_sidebar(true);
+            main.imp().sidebar.focus_search();
         });
-        add("home", |view| view.open(Node::Home, true));
+        add("home", |view| {
+            view.open(Node::Home, true);
+        });
         add("logs", |view| {
             Step::new("app.logs", N_("Show the logs")).run(|| view.show_logs(Show::All));
         });
@@ -693,9 +767,13 @@ impl VcMainView {
             view.imp().tab_view.select_next_page();
         });
         add("close-tab", |view| {
-            let tab_view = &view.imp().tab_view;
-            if let Some(page) = tab_view.selected_page() {
-                Step::new("app.close-tab", N_("Close a tab")).run(|| tab_view.close_page(&page));
+            if let Some(page) = view.imp().tab_view.selected_page() {
+                view.close_tab(&page);
+            }
+        });
+        add("attach-tab", |view| {
+            if let Some(page) = view.imp().tab_view.selected_page() {
+                view.attach(&page);
             }
         });
         add("show-console", |view| view.show_vm_view("console"));
@@ -718,7 +796,11 @@ impl VcMainView {
         });
         add("check-computer", |view| {
             let step = Step::new("app.check-computer", N_("Check this computer"));
-            step.run(|| view.show_first_run());
+            step.run(|| {
+                let main = view.main();
+                main.present();
+                main.show_first_run();
+            });
         });
         add("preferences", |view| {
             Step::new("app.preferences", N_("Open the preferences")).run(|| {
@@ -757,6 +839,11 @@ impl VcMainView {
         self.imp().actions.add_action(&toast);
     }
 
+    pub fn close_tab(&self, page: &adw::TabPage) {
+        let step = Step::new("app.close-tab", N_("Close a tab"));
+        step.run(|| self.imp().tab_view.close_page(page));
+    }
+
     pub fn add_actions_to(&self, window: &impl IsA<gio::ActionMap>) {
         let actions = &self.imp().actions;
         for name in actions.list_actions() {
@@ -784,8 +871,8 @@ impl VcMainView {
 
     /// Opens the Logs page, at what `show` says.
     pub fn show_logs(&self, show: Show) {
-        self.open(Node::Logs, true);
-        if let Some(page) = self.current_tab().and_then(|tab| tab.logs_page()) {
+        let view = self.open(Node::Logs, true);
+        if let Some(page) = view.current_tab().and_then(|tab| tab.logs_page()) {
             page.show(show);
         }
     }

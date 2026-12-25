@@ -1,30 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Virtual Commando contributors
 
-//! The window around the main view.
+//! The windows around the main view and around detached tabs.
 //!
 //! libadwaita's window always draws its own title bar, but only it can show
 //! dialogs inside. So for the "Use system title bar" setting, it stops drawing
 //! one, and asks the desktop to. Desktops that never draw one, such as GNOME on
 //! Wayland, get a plain bar above the view instead.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use adw::prelude::*;
 use gtk::{gdk, glib};
 
+use crate::logging::steps::{N_, Step};
 use crate::main_view::VcMainView;
 use crate::settings;
 
 const TITLE: &str = "Virtual Commando";
 
+/// The main window.
 pub fn new(app: &gtk::Application, view: &VcMainView) -> gtk::Window {
-    let layout = adw::ToolbarView::builder().content(view).build();
-    layout.add_top_bar(&adw::HeaderBar::new());
-    let window = adw::ApplicationWindow::builder()
-        .application(app)
-        .title(TITLE)
-        .content(&layout)
-        .build();
-    window.set_size_request(360, 294);
+    let window = around(app, view);
     let settings = settings::app();
     for (key, property) in [
         ("window-width", "default-width"),
@@ -33,6 +31,42 @@ pub fn new(app: &gtk::Application, view: &VcMainView) -> gtk::Window {
     ] {
         settings.bind(key, &window, property).build();
     }
+    window.connect_close_request(glib::clone!(
+        #[weak]
+        view,
+        #[upgrade_or]
+        glib::Propagation::Proceed,
+        move |window| view.ask_before_closing(window.upcast_ref()).into()
+    ));
+    window.upcast()
+}
+
+/// A window for detached tabs.
+pub fn new_detached(
+    app: &gtk::Application,
+    view: &VcMainView,
+    (width, height): (i32, i32),
+) -> gtk::Window {
+    let window = around(app, view);
+    window.set_default_size(width.max(640), height.max(480));
+    window.connect_close_request(|_| {
+        let step = Step::new("app.close-window", N_("Close the window of a tab"));
+        step.run(|| tracing::info!("window closed"));
+        glib::Propagation::Proceed
+    });
+    window.upcast()
+}
+
+/// What both have in common.
+fn around(app: &gtk::Application, view: &VcMainView) -> adw::ApplicationWindow {
+    let layout = adw::ToolbarView::builder().content(view).build();
+    layout.add_top_bar(&adw::HeaderBar::new());
+    let window = adw::ApplicationWindow::builder()
+        .application(app)
+        .title(TITLE)
+        .content(&layout)
+        .build();
+    window.set_size_request(360, 294);
 
     let own_class = drawn_by_gtk(&window).unwrap_or("csd");
     let update_title_bar = glib::clone!(
@@ -70,23 +104,35 @@ pub fn new(app: &gtk::Application, view: &VcMainView) -> gtk::Window {
         update_title_bar,
         move |_| update_title_bar()
     ));
-    settings.connect_changed(Some("system-title-bar"), move |_, key| {
+    let title_bar = settings::app().connect_changed(Some("system-title-bar"), move |_, key| {
         settings::effect(key, "title bar switched", &update_title_bar);
     });
-
-    window.connect_close_request(glib::clone!(
+    // Its `destroy` signal waits until nobody holds the window any more.
+    let handlers = Rc::new(Cell::new(None));
+    let removed = app.connect_window_removed(glib::clone!(
         #[weak]
         view,
-        #[upgrade_or]
-        glib::Propagation::Proceed,
-        move |window| view.ask_before_closing(window.upcast_ref()).into()
+        #[weak]
+        window,
+        #[strong]
+        handlers,
+        move |app, removed| {
+            if *removed == window
+                && let Some((title_bar, removed)) = handlers.take()
+            {
+                settings::app().disconnect(title_bar);
+                app.disconnect(removed);
+                view.window_closed();
+            }
+        }
     ));
+    handlers.set(Some((title_bar, removed)));
 
     window.add_controller(console_keys(&window, view));
 
     view.add_actions_to(&window);
     view.update_header();
-    window.upcast()
+    window
 }
 
 /// Hands all keys to the console before anything else sees them, because they

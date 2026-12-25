@@ -1,0 +1,210 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+//! Tabs in windows of their own. Drags can't be made up here, so the tests
+//! call what libadwaita calls after one.
+
+use super::*;
+use crate::tab::VcTab;
+
+fn app_with_vms() -> (App, VmId, VmId) {
+    set_up();
+    let app = App::new(FakeProvider::full_capabilities());
+    let web = app.host.add_vm("web", VmState::Running);
+    let mail = app.host.add_vm("mail", VmState::Off);
+    app.start();
+    for id in [&web, &mail] {
+        app.view.open(app.vm(id), true);
+    }
+    settle();
+    (app, web, mail)
+}
+
+fn titles(view: &VcMainView) -> Vec<String> {
+    view.tabs().iter().map(|(_, tab)| tab.title()).collect()
+}
+
+fn page(view: &VcMainView, title: &str) -> adw::TabPage {
+    let mut tabs = view.tabs().into_iter();
+    let found = tabs.find(|(_, tab)| tab.title() == title);
+    found.unwrap_or_else(|| panic!("no tab {title}")).0
+}
+
+/// What the menu of a tab does: first it opens for the tab.
+fn choose(view: &VcMainView, title: &str, action: &str) {
+    let page = page(view, title);
+    let tab_view = view.imp().tab_view.get();
+    tab_view.emit_by_name::<()>("setup-menu", &[&Some(&page)]);
+    let tab_bar = view.imp().tab_bar.get();
+    tab_bar.activate_action(action, None).unwrap();
+    tab_view.emit_by_name::<()>("setup-menu", &[&None::<adw::TabPage>]);
+    settle();
+}
+
+/// The views next to the main one.
+fn detached(app: &App) -> Vec<VcMainView> {
+    app.view.views().split_off(1)
+}
+
+fn saved_tabs() -> Vec<String> {
+    let tabs = settings::app().strv("open-tabs");
+    tabs.iter().map(|tab| tab.to_string()).collect()
+}
+
+#[gtk::test]
+fn a_tab_moves_to_its_own_window_and_back() {
+    let (app, web, mail) = app_with_vms();
+    let (_, tab) = app.view.tabs().remove(1);
+    assert_eq!(tab.title(), "web");
+    let saved = saved_tabs();
+    assert_eq!(saved.len(), 2);
+
+    // The tab of the menu, not the one in front.
+    choose(&app.view, "web", "tab.detach");
+    assert_eq!(app.tabs(), ["Home", "mail*"]);
+    let [view] = detached(&app).try_into().unwrap();
+    assert_eq!(view.current_tab(), Some(tab.clone()), "it is the same one");
+    let window = view.window().unwrap();
+    assert_ne!(window, app.window);
+    let title = window.title().unwrap();
+    assert_eq!(title, "web – Virtual Commando");
+    wait_until(|| tab.is_mapped());
+    // The header went along, and the VM can be used.
+    let bar = view.imp().header.get();
+    let start = tab.start_widget().unwrap();
+    assert!(start.is_ancestor(&bar) && start.is_mapped());
+    let actions = view.imp().vm_actions.borrow().clone().unwrap();
+    assert_eq!(actions.0, app.connection.vm(&web).unwrap());
+    // No tab is forgotten.
+    let mut now = saved_tabs();
+    now.sort();
+    let mut before = saved;
+    before.sort();
+    assert_eq!(now, before);
+
+    // One VM never has two tabs.
+    let opened = app.view.open(app.vm(&web), false);
+    assert_eq!(opened, view);
+    settle();
+    assert_eq!(app.tabs(), ["Home", "mail*"]);
+    assert_eq!(app.row(), Some(app.vm(&mail).key()));
+    assert_eq!(view.open(app.vm(&mail), true), app.view);
+
+    gtk::prelude::WidgetExt::activate_action(&view, "win.attach-tab", None).unwrap();
+    settle();
+    assert_eq!(app.tabs(), ["Home", "mail", "web*"]);
+    assert_eq!(app.view.current_tab(), Some(tab));
+    assert!(detached(&app).is_empty());
+    assert!(window.application().is_none(), "the empty window closed");
+}
+
+#[gtk::test]
+fn a_dropped_tab_gets_a_window() {
+    let (app, ..) = app_with_vms();
+    let tab_view = app.view.imp().tab_view.get();
+    let new = tab_view.emit_by_name::<Option<adw::TabView>>("create-window", &[]);
+    let [view] = detached(&app).try_into().unwrap();
+    let new = new.unwrap();
+    // libadwaita's handlers lend it, while the value here takes it.
+    std::mem::forget(new.clone());
+    assert_eq!(new, view.imp().tab_view.get());
+    tab_view.transfer_page(&page(&app.view, "web"), &new, 0);
+    // A second one joins it.
+    tab_view.transfer_page(&page(&app.view, "mail"), &new, 1);
+    settle();
+    assert_eq!(app.tabs(), ["Home*"]);
+    assert_eq!(titles(&view), ["web", "mail"]);
+    choose(&view, "mail", "tab.detach");
+    assert_eq!(detached(&app).len(), 2);
+    assert_eq!(titles(&view), ["web"]);
+    // It would only change windows.
+    choose_is_off(&view, "web", "detach");
+    choose_is_off(&app.view, "Home", "detach");
+}
+
+fn choose_is_off(view: &VcMainView, title: &str, action: &str) {
+    let page = page(view, title);
+    let tab_view = view.imp().tab_view.get();
+    tab_view.emit_by_name::<()>("setup-menu", &[&Some(&page)]);
+    let before = view.views().len();
+    let _ = view
+        .imp()
+        .tab_bar
+        .activate_action(&format!("tab.{action}"), None);
+    settle();
+    assert_eq!(view.views().len(), before);
+    assert!(titles(view).contains(&title.to_owned()));
+}
+
+#[gtk::test]
+fn a_detached_tab_closes_with_its_window_or_its_vm() {
+    let (app, web, mail) = app_with_vms();
+    choose(&app.view, "web", "tab.detach");
+    choose(&app.view, "mail", "tab.detach");
+    let [first, second] = detached(&app).try_into().unwrap();
+    let left: [glib::WeakRef<VcTab>; 2] =
+        [&first, &second].map(|view| view.current_tab().unwrap().downgrade());
+
+    first.window().unwrap().close();
+    settle();
+    assert_eq!(detached(&app), std::slice::from_ref(&second));
+    assert_eq!(saved_tabs(), [app.vm(&mail).key()]);
+    // Its console must not stay connected.
+    drop(first);
+    settle();
+    wait_until(|| left[0].upgrade().is_none());
+
+    app.host.remove_vm(&mail);
+    settle();
+    assert!(detached(&app).is_empty());
+    wait_until(|| has_text(&app.view, "mail no longer exists"));
+    drop(second);
+    wait_until(|| left[1].upgrade().is_none());
+
+    app.view.open(app.vm(&web), true);
+    assert_eq!(app.tabs(), ["Home", "web*"]);
+}
+
+#[gtk::test]
+fn the_main_window_takes_the_others_along() {
+    let (app, web, mail) = app_with_vms();
+    choose(&app.view, "web", "tab.detach");
+    let window = detached(&app)[0].window().unwrap();
+    app.window.close();
+    settle();
+    assert!(window.application().is_none());
+    // They come back next time.
+    assert_eq!(saved_tabs(), [app.vm(&mail).key(), app.vm(&web).key()]);
+}
+
+#[gtk::test]
+fn fullscreen_stays_in_the_window_of_the_tab() {
+    let (app, ..) = app_with_vms();
+    choose(&app.view, "web", "tab.detach");
+    let [view] = detached(&app).try_into().unwrap();
+    let run = |action: &str| {
+        gtk::prelude::WidgetExt::activate_action(&view, action, None).unwrap();
+        settle();
+    };
+    run("win.fullscreen");
+    assert!(view.is_fullscreen() && !app.view.is_fullscreen());
+    // It must not take the main window with it.
+    run("win.attach-tab");
+    assert!(!app.view.is_fullscreen());
+    let console = app.view.current_tab().unwrap().vm_page().unwrap();
+    assert!(!console.console().is_fullscreen());
+    assert!(settings::app().boolean("show-sidebar"));
+}
+
+#[gtk::test]
+fn the_logs_open_where_they_are() {
+    let (app, ..) = app_with_vms();
+    choose(&app.view, "web", "tab.detach");
+    let [view] = detached(&app).try_into().unwrap();
+    gtk::prelude::WidgetExt::activate_action(&view, "win.logs", None).unwrap();
+    settle();
+    assert_eq!(app.tabs(), ["Home", "mail", "Logs*"]);
+    choose(&app.view, "Logs", "tab.detach");
+    app.run("win.logs");
+    assert_eq!(app.tabs(), ["Home", "mail*"]);
+}

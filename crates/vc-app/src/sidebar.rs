@@ -253,8 +253,9 @@ impl VcSidebar {
         Some(item_at(selection, selection.selected())?.node().key())
     }
 
-    /// The rows can't be selected while they are changing.
-    fn queue_select(&self) {
+    /// Selects the row of the current tab again, but not at once, because the
+    /// rows can't be selected while they are changing.
+    pub fn queue_select(&self) {
         if self.imp().select_queued.replace(true) {
             return;
         }

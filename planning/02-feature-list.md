@@ -108,7 +108,7 @@ To track this we'll keep a coverage checklist generated from libvirt's RelaxNG s
 | Feature | Phase | Source | Notes |
 |---|---|---|---|
 | Embedded console in a tab per VM | P1 | WS | SPICE by default; `libmks (Beta)` as an opt-in for local VMs (doc 01). |
-| Open console in a separate window / detach tab | P2 | WS | |
+| Open console in a separate window / detach tab | P2 | WS | Any tab but Home can be detached, by dragging it out or from its context menu. |
 | Fullscreen, with a hover toolbar | P1 | WS/VIRT | |
 | Scale to window, 1:1, and auto-resize guest to window | P1 | VIRT/WS | Auto-resize needs guest agent / SPICE vdagent. |
 | Keyboard grab and release with configurable hotkey | P1 | VIRT/WS | |

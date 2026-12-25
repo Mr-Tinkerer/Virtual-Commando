@@ -51,7 +51,8 @@ The app is called **Virtual Commando** (decided). The crate is `virtual-commando
 | Jobs card | Custom, bottom of sidebar | Only shown while a background job runs (export, import, clone, block copy, backup, migration). Click opens the Jobs popover with all jobs and cancel buttons. |
 | Sidebar button | `ToggleButton` at the start of the content header | Hides the sidebar, so that the tab gets the whole width, and shows it again (F9). The app remembers it. On a narrow window, the sidebar slides over the content instead and closes after a choice. |
 | Content header | `AdwHeaderBar` | Changes with the active tab, the same way a browser's toolbar acts on the active tab. |
-| Tabs | `AdwTabView` + `AdwTabBar` | Home is a pinned tab that can't be closed. Tabs are reorderable and can be dragged out into a new window (P2, "detach tab"). |
+| Tabs | `AdwTabView` + `AdwTabBar` | Home is a pinned tab that can't be closed. Tabs are reorderable. |
+| Windows of tabs | The same view without the sidebar and Home | Dragging a tab out of the window, or down onto the content where a window fills the screen, detaches it. So does **Detach Tab** in its context menu. Tabs can be dragged on into other windows, and a button in the header moves the tab back. The tab moves as it is, so the console stays connected. A VM has one tab in all windows together, and opening it again brings its window to the front. Closing the window closes its tabs. Closing the main window closes all, and the next start shows the tabs in the main window. |
 
 ### 2.1 Library tree
 
