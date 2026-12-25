@@ -44,7 +44,7 @@ mod imp {
         #[template_child]
         pub header: TemplateChild<adw::HeaderBar>,
         #[template_child]
-        pub sidebar_button: TemplateChild<gtk::ToggleButton>,
+        pub sidebar_button: TemplateChild<gtk::Button>,
         #[template_child]
         pub header_start: TemplateChild<adw::Bin>,
         #[template_child]

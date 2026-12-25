@@ -431,11 +431,17 @@ fn a_hidden_sidebar_stays_hidden() {
     let app = App::new(FakeProvider::full_capabilities());
     app.start();
     let split_view = |app: &App| app.view.imp().split_view.get();
-    let button = app.view.imp().sidebar_button.get();
-    assert!(split_view(&app).shows_sidebar() && button.is_mapped());
-    button.emit_clicked();
+    let show = app.view.imp().sidebar_button.get();
+    let hide = app.view.imp().sidebar.imp().hide_button.get();
+    assert!(split_view(&app).shows_sidebar() && hide.is_mapped() && !show.is_mapped());
+    hide.emit_clicked();
+    wait_until(|| !hide.is_mapped());
+    assert!(!split_view(&app).shows_sidebar() && show.is_mapped());
+    show.emit_clicked();
     settle();
-    assert!(!split_view(&app).shows_sidebar() && button.is_mapped());
+    assert!(split_view(&app).shows_sidebar() && hide.is_mapped() && !show.is_mapped());
+    hide.emit_clicked();
+    settle();
 
     // On a narrow window it is only there for a moment, which changes nothing.
     app.window.set_default_size(420, 600);

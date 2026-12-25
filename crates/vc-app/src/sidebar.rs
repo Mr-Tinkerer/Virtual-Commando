@@ -23,6 +23,8 @@ mod imp {
         #[template_child]
         pub header: TemplateChild<adw::HeaderBar>,
         #[template_child]
+        pub hide_button: TemplateChild<gtk::Button>,
+        #[template_child]
         pub search: TemplateChild<gtk::SearchEntry>,
         #[template_child]
         pub stack: TemplateChild<gtk::Stack>,

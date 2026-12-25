@@ -11,6 +11,13 @@ template $VcSidebar: Adw.Bin {
         title: "Virtual Commando";
       };
 
+      [start]
+      Button hide_button {
+        icon-name: "sidebar-show-symbolic";
+        tooltip-text: _("Hide Sidebar");
+        action-name: "win.toggle-sidebar";
+      }
+
       [end]
       MenuButton {
         icon-name: "open-menu-symbolic";
