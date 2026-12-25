@@ -580,6 +580,26 @@ impl ConsoleView {
             .map_or(1.0, |surface| surface.scale())
     }
 
+    /// Moves it by less than a pixel, so that it starts on one. With a
+    /// fractional scale, widgets can start between two, and all of the picture
+    /// would be blurred.
+    pub(crate) fn on_whole_pixels(&self, area: graphene::Rect) -> graphene::Rect {
+        let Some(native) = self.native() else {
+            return area;
+        };
+        let start = graphene::Point::new(area.x(), area.y());
+        let Some(point) = self.compute_point(&native, &start) else {
+            return area;
+        };
+        let scale = self.pixel_scale();
+        let (x, y) = native.surface_transform();
+        let shift = |point: f32, origin: f64| {
+            let pixels = (f64::from(point) + origin) * scale;
+            ((pixels.round() - pixels) / scale) as f32
+        };
+        area.offset_r(shift(point.x(), x), shift(point.y(), y))
+    }
+
     pub(crate) fn placement(&self) -> Option<Placement> {
         Placement::new(
             (self.width(), self.height()),

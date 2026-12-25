@@ -11,7 +11,7 @@ use std::time::Duration;
 use gettextrs::gettext;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
-use gtk::{gdk, glib, graphene, gsk};
+use gtk::{gdk, glib, graphene};
 use spice_client_glib as spice;
 use spice_client_glib::prelude::ChannelExt;
 use virtual_commando_core::{ConsoleKind, ConsoleSource, ErrorDetail, ErrorKind, OpenFd, VcError};
@@ -137,35 +137,24 @@ mod imp {
             let (Some(place), Some(area)) = (view.placement(), view.picture_area()) else {
                 return;
             };
-            self.draw(snapshot, &area, place.factor, place.is_sharp);
+            let area = if place.is_sharp {
+                view.on_whole_pixels(area)
+            } else {
+                area
+            };
+            self.draw(snapshot, &area, place.factor);
         }
     }
 
     impl SpiceConsole {
         /// Draws the guest's screen into `area`.
-        fn draw(&self, snapshot: &gtk::Snapshot, area: &graphene::Rect, factor: f64, sharp: bool) {
+        fn draw(&self, snapshot: &gtk::Snapshot, area: &graphene::Rect, factor: f64) {
             let scanout = self.scanout.borrow();
             let picture = self.picture.borrow();
             let (texture, is_flipped) = match (&*scanout, &*picture) {
                 (Some(scanout), _) => (&scanout.texture, scanout.is_flipped),
                 (None, Some(picture)) => (picture, false),
                 (None, None) => return,
-            };
-            // Without a GPU, GTK draws `append_scaled_texture` in its own units
-            // and then enlarges it, so details are lost if a unit is two pixels.
-            // `append_texture` mixes pixels, but not if they match exactly,
-            // which only a fractional scale can prevent.
-            let scale = self.obj().upcast_ref::<ConsoleView>().pixel_scale();
-            let is_fractional = scale.fract() != 0.0;
-            let is_tiny = factor * scale < 0.5;
-            let append = |texture: &gdk::Texture, area: &graphene::Rect| {
-                if sharp && is_fractional {
-                    snapshot.append_scaled_texture(texture, gsk::ScalingFilter::Nearest, area);
-                } else if is_tiny {
-                    snapshot.append_scaled_texture(texture, gsk::ScalingFilter::Trilinear, area);
-                } else {
-                    snapshot.append_texture(texture, area);
-                }
             };
             let factor = factor as f32;
             let (width, height) = (texture.width() as f32, texture.height() as f32);
@@ -176,16 +165,18 @@ mod imp {
                 width * factor,
                 height * factor,
             );
+            // Not `append_scaled_texture`: it draws in the units of GTK and then
+            // enlarges that, so details are lost if a unit is more than a pixel.
             snapshot.push_clip(area);
             if is_flipped {
                 snapshot.save();
                 let middle = 2.0 * whole.y() + whole.height();
                 snapshot.translate(&graphene::Point::new(0.0, middle));
                 snapshot.scale(1.0, -1.0);
-                append(texture, &whole);
+                snapshot.append_texture(texture, &whole);
                 snapshot.restore();
             } else {
-                append(texture, &whole);
+                snapshot.append_texture(texture, &whole);
             }
             // With an absolute pointer, the desktop draws it.
             if let Some(pointer) = &*self.pointer.borrow()
@@ -200,7 +191,7 @@ mod imp {
                     pointer.texture.width() as f32 * factor,
                     pointer.texture.height() as f32 * factor,
                 );
-                append(&pointer.texture, &area);
+                snapshot.append_texture(&pointer.texture, &area);
             }
             snapshot.pop();
         }
@@ -453,7 +444,7 @@ mod imp {
             let (width, height) = view.guest_size();
             let area = graphene::Rect::new(0.0, 0.0, width as f32, height as f32);
             let snapshot = gtk::Snapshot::new();
-            self.draw(&snapshot, &area, 1.0, true);
+            self.draw(&snapshot, &area, 1.0);
             let node = snapshot.to_node()?;
             let renderer = view.native()?.renderer()?;
             Some(renderer.render_texture(node, Some(&area)))
