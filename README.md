@@ -20,7 +20,7 @@ A Linux desktop app for managing QEMU/KVM virtual machines through libvirt. It a
 **The app shows your virtual machines and their screens, turns them on and off and changes their hardware, but can't create them yet** (milestones M1 to M7 are finished).
 
 - **Works now:** a sidebar with your system and user VMs in folders, search, tabs, a Home page with the state of every VM and how busy the host is, the screen of each VM in its tab or in fullscreen, with typing and mouse, sending key combinations and pasting text as keystrokes, a guest screen that follows the size of the window, ejecting CDs and unplugging the network from below the screen, a Details page for each VM, starting, pausing, shutting down, suspending and forcing off VMs, renaming them together with their disks and snapshot files, even while they run, starting them with the host, deleting them together with their disks, sorting them into folders, giving them notes and icons, changing their hardware with forms or as XML while they run or are off (what has to wait for a shutdown is listed and can be undone, and Apply & Reboot restarts the VM for it), reconnecting when libvirt restarts, a first-run check that can fix common setup problems, and a Logs page that shows what you did, what came of it and what went wrong, can add QEMU's own log after the administrator's password, and saves reports for bug reports with private details replaced. Changes made with other tools, such as `virsh` or virt-manager, show up within a second.
-- **Not tested yet:** the console with OpenGL, with a Windows guest and on Niri, adding and removing devices on real KVM while a guest runs, passing a real USB device to a VM, and asking for the administrator's password to fix a setup problem.
+- **Not tested yet:** the screen of a VM with OpenGL, most of the console on Niri, adding and removing devices other than USB on real KVM while a guest runs, and asking for the administrator's password to fix a setup problem.
 - **Next:** storage pools and virtual networks ([M8](planning/06-P1-roadmap.md#m8--storage-pools-and-virtual-networks)).
 
 ## Building
@@ -28,13 +28,13 @@ A Linux desktop app for managing QEMU/KVM virtual machines through libvirt. It a
 You need Rust 1.92, Meson 1.7, Blueprint 0.16, GTK 4.18, libadwaita 1.7, GtkSourceView 5.16, spice-gtk 0.42 and libvirt 11.3, or newer. Debian 13 has everything except a new enough Rust, which you can get from [rustup](https://rustup.rs). On Ubuntu 26.04:
 
 ```sh
-sudo apt install build-essential blueprint-compiler cargo desktop-file-utils gettext libadwaita-1-dev libgtk-4-dev libgtksourceview-5-dev libspice-client-glib-2.0-dev libusb-1.0-0-dev libvirt-dev meson
+sudo apt install build-essential blueprint-compiler cargo desktop-file-utils gettext libadwaita-1-dev libgbm-dev libgtk-4-dev libgtksourceview-5-dev libspice-client-glib-2.0-dev libusb-1.0-0-dev libvirt-dev meson
 ```
 
 On Arch:
 
 ```sh
-sudo pacman -S --needed base-devel blueprint-compiler desktop-file-utils gettext glib2-devel gtk4 gtksourceview5 libadwaita libusb libvirt meson rust spice-gtk
+sudo pacman -S --needed base-devel blueprint-compiler desktop-file-utils gettext glib2-devel gtk4 gtksourceview5 libadwaita libusb libvirt mesa meson rust spice-gtk
 ```
 
 If you use rustup, run `rustup default stable` first. Without a default toolchain, Meson stops with an error about `cargo --version`.

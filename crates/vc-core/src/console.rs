@@ -3,6 +3,7 @@
 
 use std::fmt;
 use std::os::fd::OwnedFd;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::{BoxFuture, VcError, auth::Secret};
@@ -22,7 +23,12 @@ pub type OpenFd = Arc<dyn Fn() -> BoxFuture<'static, Result<OwnedFd, VcError>> +
 #[derive(Clone)]
 pub enum ConsoleSource {
     /// SPICE calls `open` once for each of its channels.
-    Fd { kind: ConsoleKind, open: OpenFd },
+    Fd {
+        kind: ConsoleKind,
+        open: OpenFd,
+        /// The render node that the VM draws on, such as `/dev/dri/renderD128`.
+        graphics_card: Option<PathBuf>,
+    },
     Spice {
         host: String,
         port: Option<u16>,

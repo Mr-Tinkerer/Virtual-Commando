@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Virtual Commando contributors
 
 use std::any::Any;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::thread;
@@ -457,7 +457,8 @@ impl Connection for LibvirtConnection {
                         gettext("The virtual machine does not have this type of display"),
                     )
                 })?;
-            Ok(console::source(shared, id, kind, index as u32))
+            let card = definition.render_node(index).map(PathBuf::from);
+            Ok(console::source(shared, id, kind, index as u32, card))
         })
     }
 

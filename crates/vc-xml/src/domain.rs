@@ -1018,6 +1018,16 @@ impl DomainDef {
             .collect()
     }
 
+    /// The render node that the graphics device at `index` draws on with
+    /// OpenGL. While the VM runs, libvirt also tells which one it chose itself.
+    pub fn render_node(&self, index: usize) -> Option<&str> {
+        let mut graphics = self.devices().filter(|device| device.name() == "graphics");
+        let gl = graphics.nth(index)?.find("gl")?;
+        (gl.attribute("enable") == Some("yes"))
+            .then(|| gl.attribute("rendernode"))
+            .flatten()
+    }
+
     // Metadata
 
     /// The part of `<metadata>` that belongs to `namespace`.
@@ -1364,6 +1374,19 @@ mod tests {
 
     fn domain(inside: &str) -> DomainDef {
         DomainDef::parse(format!("<domain>\n  <name>a</name>\n{inside}</domain>")).unwrap()
+    }
+
+    #[test]
+    fn the_render_node_belongs_to_a_display() {
+        let domain = domain(
+            "<devices><graphics type='spice'><gl enable='no' rendernode='/a'/></graphics>\
+             <graphics type='spice'><gl enable='yes' rendernode='/b'/></graphics>\
+             <graphics type='vnc'/></devices>",
+        );
+        assert_eq!(domain.render_node(0), None);
+        assert_eq!(domain.render_node(1), Some("/b"));
+        assert_eq!(domain.render_node(2), None);
+        assert_eq!(domain.render_node(3), None);
     }
 
     #[test]

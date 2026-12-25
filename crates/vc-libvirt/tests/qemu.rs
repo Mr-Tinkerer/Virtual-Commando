@@ -96,7 +96,7 @@ fn spice_console_opens_several_times() {
     block_on(connection.power(&id, PowerAction::Start)).unwrap();
     model.wait_for_state(&id, VmState::Running);
 
-    let ConsoleSource::Fd { kind, open } = console(ConsoleKind::Spice).unwrap() else {
+    let ConsoleSource::Fd { kind, open, .. } = console(ConsoleKind::Spice).unwrap() else {
         panic!("not a local console");
     };
     assert_eq!(kind, ConsoleKind::Spice);

@@ -40,6 +40,7 @@ Crate licenses are from crates.io (latest version). C library licenses are from 
 | VTE (C library) | **LGPL-3.0-or-later** | **No** | OK* | OK |
 | `vte4` crate 0.10 | MIT | OK | OK | OK |
 | `rmcp` 3.16 (MCP server) | **Apache-2.0** | **No** | OK* | OK |
+| `gbm` 0.18 crate and Mesa's libgbm | MIT | OK | OK | OK |
 | `quick-xml` 0.43 | MIT | OK | OK | OK |
 | `serde`, `anyhow`, `thiserror` | MIT OR Apache-2.0 | OK (use MIT) | OK | OK |
 | `async-channel`, `tokio`, `zbus`, `tracing`, `qemu-display` | MIT / MIT OR Apache-2.0 | OK | OK | OK |

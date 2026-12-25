@@ -5,6 +5,7 @@
 
 mod combo;
 mod frames;
+mod graphics_card;
 mod keys;
 mod layout;
 mod pointer_lock;

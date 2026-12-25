@@ -5,19 +5,21 @@
 //! and everything that the user sees is done here.
 
 use std::cell::{Cell, RefCell};
-use std::os::fd::{AsRawFd, BorrowedFd, IntoRawFd};
+use std::os::fd::{AsRawFd, BorrowedFd, IntoRawFd, OwnedFd};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use gettextrs::gettext;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
-use gtk::{gdk, glib, graphene};
+use gtk::{gdk, gio, glib, graphene};
 use spice_client_glib as spice;
 use spice_client_glib::prelude::ChannelExt;
 use virtual_commando_core::{ConsoleKind, ConsoleSource, ErrorDetail, ErrorKind, OpenFd, VcError};
 
 use crate::Scaling;
 use crate::frames::{Frames, PixelFormat, Surface};
+use crate::graphics_card::{Buffer, GraphicsCard};
 use crate::keys;
 use crate::pointer_lock::PointerLock;
 use crate::view::{ConsoleFeatures, ConsoleState, ConsoleView, ConsoleViewImpl};
@@ -68,6 +70,14 @@ mod imp {
         pub(super) scanout: RefCell<Option<Scanout>>,
         /// The guest waits until its picture is on the screen.
         pub(super) draw_is_pending: Cell<bool>,
+        /// The guest drew something while nobody could see it.
+        pub(super) scanout_is_old: Cell<bool>,
+        pub(super) graphics_card: RefCell<Option<GraphicsCard>>,
+        /// A picture is copied from the graphics card right now.
+        pub(super) is_reading: Cell<bool>,
+        /// Tells the picture that is wanted from older ones.
+        pub(super) reading: Cell<u32>,
+        pub(super) scanout_is_logged: Cell<bool>,
         /// The part of the picture that the first monitor shows.
         pub(super) monitor: Cell<Option<(u32, u32, u32, u32)>>,
         pub(super) pointer: RefCell<Option<Pointer>>,
@@ -121,6 +131,17 @@ mod imp {
                 clock.disconnect(handler);
             }
             self.parent_unrealize();
+        }
+
+        fn map(&self) {
+            self.parent_map();
+            // Showing it can end the connection, so nothing may be borrowed.
+            let display = self.channels.borrow().display.clone();
+            if let Some(display) = display
+                && self.scanout_is_old.take()
+            {
+                self.obj().take_scanout(&display);
+            }
         }
 
         fn unmap(&self) {
@@ -229,11 +250,19 @@ mod imp {
         }
 
         pub(super) fn draw_done(&self) {
-            if self.draw_is_pending.take()
+            if !self.is_reading.get()
+                && self.draw_is_pending.take()
                 && let Some(display) = &self.channels.borrow().display
             {
                 display.gl_draw_done();
             }
+        }
+
+        /// The picture that is being copied is not wanted any more.
+        pub(super) fn stop_reading(&self) {
+            self.reading.set(self.reading.get().wrapping_add(1));
+            self.is_reading.set(false);
+            self.scanout_is_old.set(false);
         }
 
         fn inputs(&self) -> Option<spice::InputsChannel> {
@@ -372,7 +401,8 @@ mod imp {
                 ConsoleSource::Fd {
                     kind: ConsoleKind::Spice,
                     open,
-                } => self.obj().open_session(open),
+                    graphics_card,
+                } => self.obj().open_session(open, graphics_card),
                 // Arrives with remote connections.
                 _ => self.finish(Some(VcError::unsupported())),
             }
@@ -383,6 +413,9 @@ mod imp {
             self.update_picture();
             self.generation.set(self.generation.get().wrapping_add(1));
             self.lock.take();
+            self.stop_reading();
+            self.graphics_card.take();
+            self.scanout_is_logged.set(false);
             self.draw_is_pending.set(false);
             self.buttons.set(0);
             self.asked_size.set((0, 0));
@@ -490,7 +523,9 @@ macro_rules! current {
 }
 
 impl SpiceConsole {
-    fn open_session(&self, open: OpenFd) {
+    fn open_session(&self, open: OpenFd, graphics_card: Option<PathBuf>) {
+        let graphics_card = graphics_card.map(GraphicsCard::new);
+        self.imp().graphics_card.replace(graphics_card);
         let session = spice::Session::new();
         session.set_enable_audio(false);
         session.set_enable_usbredir(false);
@@ -623,6 +658,7 @@ impl SpiceConsole {
         let view = self;
         display.connect_display_primary_create(current!(view, |_| {
             let imp = view.imp();
+            imp.stop_reading();
             imp.scanout.take();
             imp.monitor.set(None);
             imp.frames.borrow_mut().invalidate(0, 0, i32::MAX, i32::MAX);
@@ -648,36 +684,109 @@ impl SpiceConsole {
     fn take_scanout(&self, display: &spice::DisplayChannel) {
         let imp = self.imp();
         imp.draw_is_pending.set(true);
-        let texture = display.gl_scanout().map(|scanout| {
-            let is_flipped = !scanout.y0_top();
-            scanout_texture(&self.display(), &scanout).map(|texture| imp::Scanout {
-                texture,
-                is_flipped,
-            })
-        });
-        match texture {
-            Some(Ok(scanout)) => {
-                imp.scanout.replace(Some(scanout));
-                self.update_guest_size();
-                self.queue_draw();
-            }
-            Some(Err(detail)) => {
-                imp.draw_done();
-                imp.finish(Some(
-                    VcError::new(
-                        ErrorKind::Failed,
-                        gettext(
-                            "This computer’s graphics card cannot show the picture of this virtual machine. Turn off OpenGL in its display settings.",
-                        ),
-                    )
-                    .with_detail(detail),
-                ));
-                return;
-            }
-            None => {}
+        if imp.is_reading.get() || !self.is_mapped() {
+            imp.scanout_is_old.set(true);
+            imp.draw_done();
+            return;
         }
+        let Some(scanout) = display.gl_scanout() else {
+            imp.draw_done();
+            return;
+        };
+        let Some(card) = imp.graphics_card.borrow().clone() else {
+            self.show_directly(&scanout);
+            return;
+        };
+        let buffer = match buffer_of(&scanout) {
+            Ok(buffer) => buffer,
+            Err(detail) => return self.cannot_show(detail),
+        };
+        let is_flipped = !scanout.y0_top();
+        imp.stop_reading();
+        imp.is_reading.set(true);
+        let reading = imp.reading.get();
+        glib::spawn_future_local(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            #[strong]
+            display,
+            async move {
+                let node = card.node().display().to_string();
+                let read = gio::spawn_blocking(move || card.read(&buffer)).await;
+                let imp = view.imp();
+                if imp.reading.get() != reading {
+                    return;
+                }
+                imp.is_reading.set(false);
+                match read {
+                    Ok(Ok(texture)) => {
+                        view.log_scanout(&scanout, &node);
+                        view.show_scanout(texture, is_flipped);
+                    }
+                    failed => {
+                        let error = match failed {
+                            Ok(Err(error)) => error.to_string(),
+                            _ => "the thread stopped".into(),
+                        };
+                        tracing::warn!(node, error, "Could not read the picture");
+                        // GTK may still be able to show it.
+                        imp.graphics_card.take();
+                        view.show_directly(&scanout);
+                    }
+                }
+                if view.is_mapped() && imp.scanout_is_old.take() {
+                    view.take_scanout(&display);
+                }
+            }
+        ));
+    }
+
+    /// Without a copy. That only works if GTK draws on the same graphics card.
+    fn show_directly(&self, scanout: &spice::GlScanout) {
+        self.log_scanout(scanout, "");
+        match scanout_texture(&self.display(), scanout) {
+            Ok(texture) => self.show_scanout(texture, !scanout.y0_top()),
+            Err(detail) => self.cannot_show(detail),
+        }
+    }
+
+    fn show_scanout(&self, texture: gdk::Texture, is_flipped: bool) {
+        let imp = self.imp();
+        imp.scanout.replace(Some(imp::Scanout {
+            texture,
+            is_flipped,
+        }));
+        self.update_guest_size();
+        self.queue_draw();
         if !self.is_mapped() {
             imp.draw_done();
+        }
+    }
+
+    fn cannot_show(&self, detail: ErrorDetail) {
+        let imp = self.imp();
+        imp.draw_done();
+        imp.finish(Some(
+            VcError::new(
+                ErrorKind::Failed,
+                gettext(
+                    "This computer’s graphics card cannot show the picture of this virtual machine. Turn off OpenGL in its display settings.",
+                ),
+            )
+            .with_detail(detail),
+        ));
+    }
+
+    /// Only the first picture of a connection.
+    fn log_scanout(&self, scanout: &spice::GlScanout, node: &str) {
+        if !self.imp().scanout_is_logged.replace(true) {
+            tracing::info!(
+                copied_from = node,
+                format = %format_name(scanout.format()),
+                width = scanout.width(),
+                height = scanout.height(),
+                "The guest draws with OpenGL"
+            );
         }
     }
 
@@ -957,19 +1066,7 @@ fn scanout_texture(
     display: &gdk::Display,
     scanout: &spice::GlScanout,
 ) -> Result<gdk::Texture, ErrorDetail> {
-    let detail = |message: String| ErrorDetail {
-        message,
-        source: "dmabuf".into(),
-        code: format!("{:#010x}", scanout.format()),
-    };
-    if scanout.fd() < 0 {
-        return Err(detail("no buffer".into()));
-    }
-    // SAFETY: `scanout` keeps its descriptor open while it is borrowed.
-    #[allow(unsafe_code)]
-    let fd = unsafe { BorrowedFd::borrow_raw(scanout.fd()) }
-        .try_clone_to_owned()
-        .map_err(|error| detail(error.to_string()))?;
+    let Buffer { fd, .. } = buffer_of(scanout)?;
     let builder = gdk::DmabufTextureBuilder::new()
         .set_display(display)
         .set_width(scanout.width())
@@ -987,6 +1084,38 @@ fn scanout_texture(
         builder
             .set_fd(0, fd.as_raw_fd())
             .build_with_release_func(move || drop(fd))
-            .map_err(|error| detail(error.message().to_string()))
+            .map_err(|error| scanout_error(scanout, error.message().to_string()))
     }
+}
+
+/// A copy, which stays valid when the guest draws its next picture elsewhere.
+fn buffer_of(scanout: &spice::GlScanout) -> Result<Buffer, ErrorDetail> {
+    if scanout.fd() < 0 {
+        return Err(scanout_error(scanout, "no buffer".into()));
+    }
+    // SAFETY: `scanout` keeps its descriptor open while it is borrowed.
+    #[allow(unsafe_code)]
+    let fd: OwnedFd = unsafe { BorrowedFd::borrow_raw(scanout.fd()) }
+        .try_clone_to_owned()
+        .map_err(|error| scanout_error(scanout, error.to_string()))?;
+    Ok(Buffer {
+        fd,
+        width: scanout.width(),
+        height: scanout.height(),
+        stride: scanout.stride(),
+        format: scanout.format(),
+    })
+}
+
+fn scanout_error(scanout: &spice::GlScanout, message: String) -> ErrorDetail {
+    ErrorDetail {
+        message,
+        source: "dmabuf".into(),
+        code: format_name(scanout.format()),
+    }
+}
+
+/// Such as `XB24`.
+fn format_name(fourcc: u32) -> String {
+    String::from_utf8_lossy(&fourcc.to_le_bytes()).into_owned()
 }

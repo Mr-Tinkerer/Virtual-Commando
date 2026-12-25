@@ -484,6 +484,7 @@ impl Connection for FakeConnection {
             self.check_vm(vm).map(|_| ConsoleSource::Fd {
                 kind,
                 open: display.unwrap_or(nothing),
+                graphics_card: None,
             })
         } else {
             Err(VcError::unsupported())

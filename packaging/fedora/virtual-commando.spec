@@ -18,6 +18,7 @@ BuildRequires:  gettext
 BuildRequires:  meson >= 1.7
 BuildRequires:  rust >= 1.92
 BuildRequires:  /usr/bin/appstreamcli
+BuildRequires:  pkgconfig(gbm)
 BuildRequires:  pkgconfig(gtk4) >= 4.18
 BuildRequires:  pkgconfig(gtksourceview-5) >= 5.16
 BuildRequires:  pkgconfig(libadwaita-1) >= 1.7

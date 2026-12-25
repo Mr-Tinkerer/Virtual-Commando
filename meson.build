@@ -24,6 +24,7 @@ dependency('gtksourceview-5', version: '>= 5.16')
 dependency('libadwaita-1', version: '>= 1.7')
 dependency('libusb-1.0')
 dependency('libvirt', version: '>= 11.3')
+dependency('gbm')
 dependency('spice-client-glib-2.0', version: '>= 0.42')
 
 cargo = find_program('cargo', version: '>= 1.92')

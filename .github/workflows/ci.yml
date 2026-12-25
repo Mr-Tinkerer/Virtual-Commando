@@ -31,7 +31,7 @@ jobs:
           apt-get update -q
           apt-get install -yq --no-install-recommends \
             adwaita-icon-theme blueprint-compiler build-essential ca-certificates \
-            cargo gettext git libadwaita-1-dev libgtk-4-dev libgtksourceview-5-dev \
+            cargo gettext git libadwaita-1-dev libgbm-dev libgtk-4-dev libgtksourceview-5-dev \
             libspice-client-glib-2.0-dev libusb-1.0-0-dev \
             libvirt-dev rust-clippy rustfmt xauth xvfb
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -69,7 +69,7 @@ jobs:
           apt-get install -yq --no-install-recommends \
             blueprint-compiler build-essential ca-certificates cargo desktop-file-utils \
             gettext git \
-            libadwaita-1-dev libglib2.0-dev libgtk-4-dev libgtksourceview-5-dev \
+            libadwaita-1-dev libgbm-dev libglib2.0-dev libgtk-4-dev libgtksourceview-5-dev \
             libspice-client-glib-2.0-dev libusb-1.0-0-dev \
             libvirt-dev meson
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -4,6 +4,7 @@
 #![allow(unsafe_code)]
 
 use std::os::fd::{FromRawFd, OwnedFd};
+use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 
 use virt::sys;
@@ -17,7 +18,13 @@ use crate::sync::Shared;
 
 /// A console that asks libvirt for a new connection to the VM's display each
 /// time. Holds the connection weakly, so an open console does not keep it.
-pub fn source(shared: Weak<Shared>, id: VmId, kind: ConsoleKind, index: u32) -> ConsoleSource {
+pub fn source(
+    shared: Weak<Shared>,
+    id: VmId,
+    kind: ConsoleKind,
+    index: u32,
+    graphics_card: Option<PathBuf>,
+) -> ConsoleSource {
     let open = move || -> BoxFuture<'static, Result<OwnedFd, VcError>> {
         let Some(shared) = shared.upgrade() else {
             return Box::pin(std::future::ready(Err(VcError::connection_lost())));
@@ -39,5 +46,6 @@ pub fn source(shared: Weak<Shared>, id: VmId, kind: ConsoleKind, index: u32) -> 
     ConsoleSource::Fd {
         kind,
         open: Arc::new(open),
+        graphics_card,
     }
 }
