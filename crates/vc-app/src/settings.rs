@@ -76,6 +76,7 @@ pub fn log_changes(is_by_user: impl Fn() -> bool + 'static) {
         let (old, new) = (old.as_ref().map(text).unwrap_or_default(), text(&new));
         // These have a button of their own.
         let has_button = [
+            "show-sidebar",
             "vm-view",
             "xml-scope",
             "detailed-logging",

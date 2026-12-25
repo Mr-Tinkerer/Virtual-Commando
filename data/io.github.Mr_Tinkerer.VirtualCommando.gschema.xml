@@ -15,6 +15,10 @@
       <default>false</default>
       <summary>Whether the window is maximized</summary>
     </key>
+    <key name="show-sidebar" type="b">
+      <default>true</default>
+      <summary>Whether the sidebar is there when the window is wide enough</summary>
+    </key>
     <key name="connections" type="as">
       <default>['qemu:///system', 'qemu:///session']</default>
       <summary>Addresses of the saved connections, in the order of the sidebar</summary>

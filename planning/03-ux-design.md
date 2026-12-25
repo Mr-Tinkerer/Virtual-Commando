@@ -49,6 +49,7 @@ The app is called **Virtual Commando** (decided). The crate is `virtual-commando
 | Search | `GtkSearchEntry` | Always visible. Filters the tree live by name, folder, OS and state (`state:running`), and by tag (`tag:dev`) once tags exist (P2). Ctrl+F focuses it. |
 | Library tree | `GtkListView` + `GtkTreeListModel` | One section per connection, then folders, then VMs, then "Networks" and "Storage" rows for that connection. |
 | Jobs card | Custom, bottom of sidebar | Only shown while a background job runs (export, import, clone, block copy, backup, migration). Click opens the Jobs popover with all jobs and cancel buttons. |
+| Sidebar button | `ToggleButton` at the start of the content header | Hides the sidebar, so that the tab gets the whole width, and shows it again (F9). The app remembers it. On a narrow window, the sidebar slides over the content instead and closes after a choice. |
 | Content header | `AdwHeaderBar` | Changes with the active tab, the same way a browser's toolbar acts on the active tab. |
 | Tabs | `AdwTabView` + `AdwTabBar` | Home is a pinned tab that can't be closed. Tabs are reorderable and can be dragged out into a new window (P2, "detach tab"). |
 

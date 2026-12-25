@@ -43,6 +43,8 @@ mod imp {
         #[template_child]
         pub header: TemplateChild<adw::HeaderBar>,
         #[template_child]
+        pub sidebar_button: TemplateChild<gtk::ToggleButton>,
+        #[template_child]
         pub header_start: TemplateChild<adw::Bin>,
         #[template_child]
         pub settings_button: TemplateChild<gtk::Button>,
@@ -57,9 +59,8 @@ mod imp {
         #[template_child]
         pub first_run: TemplateChild<VcFirstRun>,
 
-        /// The tab whose console fills the screen, and whether the sidebar was
-        /// there before.
-        pub fullscreen: RefCell<Option<(VcTab, bool)>>,
+        /// The tab whose console fills the screen.
+        pub fullscreen: RefCell<Option<VcTab>>,
         pub library: OnceCell<Rc<Library>>,
         pub actions: gio::SimpleActionGroup,
         /// Those of the VM in the current tab.
@@ -327,15 +328,45 @@ impl VcMainView {
         for signal in ["page-attached", "page-detached", "page-reordered"] {
             watch(&*imp.tab_view, signal, self, Self::save_tabs);
         }
+        if !self.wants_sidebar() {
+            // libadwaita can't animate it before it has a size, and only leaves
+            // the animation out when the window becomes narrow.
+            imp.split_view.set_collapsed(true);
+            imp.split_view.set_pin_sidebar(true);
+            imp.split_view.set_collapsed(false);
+            imp.split_view.set_pin_sidebar(false);
+        }
         imp.split_view.connect_collapsed_notify(glib::clone!(
             #[weak(rename_to = view)]
             self,
             move |split_view| {
-                let is_shown = !split_view.is_collapsed() && !view.is_fullscreen();
-                split_view.set_show_sidebar(is_shown);
+                split_view.set_show_sidebar(view.wants_sidebar());
+                // From now on it has a size, and only the line above decides.
+                split_view.set_pin_sidebar(true);
                 view.update_header();
             }
         ));
+        imp.split_view.connect_show_sidebar_notify(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |split_view| {
+                // Here it only comes and goes for a moment.
+                if split_view.is_collapsed() || view.is_fullscreen() {
+                    return;
+                }
+                let is_shown = split_view.shows_sidebar();
+                if let Err(error) = settings::app().set_boolean("show-sidebar", is_shown) {
+                    tracing::warn!("could not save whether the sidebar is there: {error}");
+                }
+            }
+        ));
+    }
+
+    /// Whether the sidebar has its place next to the content.
+    fn wants_sidebar(&self) -> bool {
+        !self.imp().split_view.is_collapsed()
+            && !self.is_fullscreen()
+            && settings::app().boolean("show-sidebar")
     }
 
     fn tabs(&self) -> Vec<(adw::TabPage, VcTab)> {
@@ -445,7 +476,7 @@ impl VcMainView {
 
     fn current_tab_changed(&self) {
         let fullscreen = self.imp().fullscreen.borrow().clone();
-        if fullscreen.is_some_and(|(tab, _)| self.current_tab() != Some(tab)) {
+        if fullscreen.is_some_and(|tab| self.current_tab() != Some(tab)) {
             self.leave_fullscreen();
         }
         self.update_header();
@@ -795,8 +826,7 @@ impl VcMainView {
             return;
         };
         page.show_view("console");
-        let had_sidebar = imp.split_view.shows_sidebar();
-        imp.fullscreen.replace(Some((tab, had_sidebar)));
+        imp.fullscreen.replace(Some(tab));
         imp.split_view.set_show_sidebar(false);
         imp.content.set_reveal_top_bars(false);
         page.set_fullscreen(true);
@@ -808,16 +838,14 @@ impl VcMainView {
     /// Also when the desktop ended it.
     pub fn leave_fullscreen(&self) {
         let imp = self.imp();
-        let Some((tab, had_sidebar)) = imp.fullscreen.take() else {
+        let Some(tab) = imp.fullscreen.take() else {
             return;
         };
         if let Some(page) = tab.vm_page() {
             page.set_fullscreen(false);
         }
         imp.content.set_reveal_top_bars(true);
-        // On a narrow window, it would cover the console.
-        imp.split_view
-            .set_show_sidebar(had_sidebar && !imp.split_view.is_collapsed());
+        imp.split_view.set_show_sidebar(self.wants_sidebar());
         if let Some(window) = self.root().and_downcast::<gtk::Window>() {
             window.unfullscreen();
         }

@@ -425,6 +425,38 @@ fn looking_around_reuses_one_tab() {
 }
 
 #[gtk::test]
+fn a_hidden_sidebar_stays_hidden() {
+    set_up();
+    let app = App::new(FakeProvider::full_capabilities());
+    app.start();
+    let split_view = |app: &App| app.view.imp().split_view.get();
+    let button = app.view.imp().sidebar_button.get();
+    assert!(split_view(&app).shows_sidebar() && button.is_mapped());
+    button.emit_clicked();
+    settle();
+    assert!(!split_view(&app).shows_sidebar() && button.is_mapped());
+
+    // On a narrow window it is only there for a moment, which changes nothing.
+    app.window.set_default_size(420, 600);
+    wait_until(|| split_view(&app).is_collapsed());
+    app.run("win.toggle-sidebar");
+    assert!(split_view(&app).shows_sidebar());
+    app.window.set_default_size(1200, 700);
+    wait_until(|| !split_view(&app).is_collapsed());
+    settle();
+    assert!(!split_view(&app).shows_sidebar());
+
+    drop(app);
+    let app = App::new(FakeProvider::full_capabilities());
+    assert!(!split_view(&app).shows_sidebar());
+    let content = app.view.imp().content.get();
+    wait_until(|| content.width() == app.view.width() && content.width() > 0);
+    app.run("win.toggle-sidebar");
+    assert!(split_view(&app).shows_sidebar());
+    assert!(settings::app().boolean("show-sidebar"));
+}
+
+#[gtk::test]
 fn the_tab_of_a_removed_vm_closes() {
     set_up();
     let app = App::new(FakeProvider::full_capabilities());
