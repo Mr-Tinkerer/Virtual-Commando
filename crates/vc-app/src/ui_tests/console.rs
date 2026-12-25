@@ -48,7 +48,7 @@ fn a_vm_opens_on_its_console() {
     let console = console(&app);
     let shows = |text: &str| has_text(&console, text);
     assert!(shows("Start"));
-    assert!(shows("Start Options"));
+    assert!(shows("Start Paused"));
     assert!(!shows("Discard Saved State"));
 
     app.host.change_vm(&id, |vm| vm.has_saved_state = true);
@@ -60,7 +60,7 @@ fn a_vm_opens_on_its_console() {
     wait_until(|| vm.status() == Status::Paused && vm.busy().is_none());
     settle();
     assert!(shows("Resume"));
-    assert!(!shows("Start Options"));
+    assert!(!shows("Start Paused"));
     app.vm_action("run").activate(None);
     wait_until(|| vm.status() == Status::Running && vm.busy().is_none());
     settle();
@@ -336,19 +336,18 @@ fn one_way_to_release_the_input_stays() {
 }
 
 #[gtk::test]
-fn start_options_need_a_host_that_can_do_them() {
+fn starting_paused_needs_a_host_that_can_do_it() {
     let (app, _, _) = open_vm(VmState::Off);
     // The host cannot do it, so it must not be there at all.
     let mut capabilities = FakeProvider::full_capabilities();
-    let start_options = [PowerAction::StartPaused, PowerAction::StartWithNewNvram];
     capabilities
         .power
-        .retain(|action| !start_options.contains(action));
+        .retain(|action| *action != PowerAction::StartPaused);
     app.host.set_capabilities(capabilities);
     app.host.lose_connection();
     wait_until(|| app.connection.state() == ConnectionState::Lost);
     wait_until(|| app.connection.state() == ConnectionState::Connected);
     settle();
     assert!(has_text(&console(&app), "Start"));
-    assert!(!has_text(&console(&app), "Start Options"));
+    assert!(!has_text(&console(&app), "Start Paused"));
 }

@@ -252,7 +252,7 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 - Send Keys menu (Ctrl+Alt+Del, Ctrl+Alt+Fn, custom combo recorder). "Paste Clipboard as Keystrokes" is included because it needs no agent.
 - Fullscreen (Ctrl+Alt+Enter, F11) with the OSD hover toolbar, 2 s auto-hide, pin option.
 - Status bar: capture hint, guest resolution, device activity icons, agent indicator.
-- Off and suspended overlays: last frame dimmed, Start or Restore pill, Start Options link (start paused and reset NVRAM need the matching libvirt flags; options the host can't do are hidden).
+- Off and suspended overlays: last frame dimmed, Start or Restore pill, Start Paused link (needs the matching libvirt flag, and is hidden if the host can't do it).
 - Connection lost: the console freezes on its last frame under the Reconnect banner.
 - USB menu in the header: for local connections it lists host USB devices and hot-plugs them as `<hostdev>` (the P1 passthrough row in doc 02 §6.6, which doc 01 notes covers the local "Connect USB device" use). SPICE usbredir is P2.
 - Headless VMs (no graphics) show a status page saying the serial console arrives in P2.

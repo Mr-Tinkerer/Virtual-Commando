@@ -78,10 +78,11 @@ template $VcConsolePage: Adw.Bin {
               ]
             }
 
-            MenuButton start_options {
+            Button start_paused {
               halign: center;
-              label: _("Start _Options");
+              label: _("Start _Paused");
               use-underline: true;
+              action-name: "vm.start-paused";
 
               styles [
                 "flat",

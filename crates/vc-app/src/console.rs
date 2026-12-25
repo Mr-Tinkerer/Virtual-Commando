@@ -58,7 +58,7 @@ mod imp {
         #[template_child]
         pub cover_button: TemplateChild<gtk::Button>,
         #[template_child]
-        pub start_options: TemplateChild<gtk::MenuButton>,
+        pub start_paused: TemplateChild<gtk::Button>,
         #[template_child]
         pub discard: TemplateChild<gtk::Button>,
         #[template_child]
@@ -319,8 +319,6 @@ impl VcConsolePage {
         for button in [&*imp.scaling, &*imp.toolbar_scaling] {
             button.set_menu_model(Some(&scaling_menu()));
         }
-        imp.start_options
-            .set_menu_model(Some(&vm_actions::start_menu()));
         imp.toolbar_power.set_child(Some(&imp.power.widget));
     }
 
@@ -712,8 +710,8 @@ impl VcConsolePage {
         imp.cover_button.set_label(&primary.label);
         imp.cover_button.set_action_name(Some(primary.action));
         let is_startable = cover.has_button && !self.is_active();
-        imp.start_options
-            .set_visible(is_startable && vm_actions::has_start_options(vm));
+        imp.start_paused
+            .set_visible(is_startable && vm_actions::can_start_paused(vm));
         imp.discard
             .set_visible(is_startable && vm.status() == Status::Suspended);
         imp.open_settings.set_visible(cover.has_settings);
