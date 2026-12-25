@@ -20,6 +20,7 @@ use crate::logging::steps::{self, N_, Step};
 use crate::logs_page::Show;
 use crate::preferences::VcPreferences;
 use crate::providers::{self, ProviderUi};
+use crate::recent_tabs::Walk;
 use crate::sidebar::VcSidebar;
 use crate::tab::VcTab;
 use crate::{config, errors, settings, shortcuts, vm_actions};
@@ -79,6 +80,13 @@ mod imp {
         pub waiting_selection: RefCell<Option<String>>,
         /// Until the tabs from last time are read, saving would lose them.
         pub may_save_tabs: Cell<bool>,
+
+        // See `recent_tabs.rs`.
+        /// The tab that was used last comes first.
+        pub recent_tabs: RefCell<Vec<glib::WeakRef<VcTab>>>,
+        pub walk: RefCell<Option<Walk>>,
+        /// While it selects a tab.
+        pub is_walk_step: Cell<bool>,
 
         // See `detached.rs`.
         /// Only set in a window for detached tabs.
@@ -360,6 +368,13 @@ impl VcMainView {
         for signal in ["page-attached", "page-detached", "page-reordered"] {
             watch(&*imp.tab_view, signal, self, Self::save_tabs);
         }
+        imp.tab_view.connect_n_pages_notify(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_| {
+                view.imp().walk.take();
+            }
+        ));
         imp.tab_view.connect_page_detached(glib::clone!(
             #[weak(rename_to = view)]
             self,
@@ -533,6 +548,7 @@ impl VcMainView {
     }
 
     fn current_tab_changed(&self) {
+        self.tab_used();
         let fullscreen = self.imp().fullscreen.borrow().clone();
         if fullscreen.is_some_and(|tab| self.current_tab() != Some(tab)) {
             self.leave_fullscreen();

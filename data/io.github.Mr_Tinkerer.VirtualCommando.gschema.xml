@@ -52,6 +52,10 @@
       <default>true</default>
       <summary>Whether to open the tabs from last time</summary>
     </key>
+    <key name="recent-tabs-first" type="b">
+      <default>true</default>
+      <summary>Whether Ctrl+Tab goes to the tab that was used last, instead of the next one</summary>
+    </key>
     <key name="open-tabs" type="as">
       <default>[]</default>
       <summary>The open tabs, from left to right</summary>

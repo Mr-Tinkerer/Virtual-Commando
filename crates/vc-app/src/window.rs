@@ -128,6 +128,12 @@ fn around(app: &gtk::Application, view: &VcMainView) -> adw::ApplicationWindow {
     ));
     handlers.set(Some((title_bar, removed)));
 
+    // Another window gets the release of Ctrl then.
+    window.connect_is_active_notify(glib::clone!(
+        #[weak]
+        view,
+        move |_| view.end_walk()
+    ));
     window.add_controller(console_keys(&window, view));
 
     view.add_actions_to(&window);
@@ -136,7 +142,8 @@ fn around(app: &gtk::Application, view: &VcMainView) -> adw::ApplicationWindow {
 }
 
 /// Hands all keys to the console before anything else sees them, because they
-/// belong to the VM while it has the input.
+/// belong to the VM while it has the input. Then comes Ctrl+Tab, before the
+/// tab view sees it.
 fn console_keys(window: &adw::ApplicationWindow, view: &VcMainView) -> gtk::EventControllerKey {
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -154,11 +161,14 @@ fn console_keys(window: &adw::ApplicationWindow, view: &VcMainView) -> gtk::Even
         #[upgrade_or]
         glib::Propagation::Proceed,
         move |_, key, code, state| {
-            if is_for_console(&window) {
-                view.handle_key(true, key, code, state)
-            } else {
-                glib::Propagation::Proceed
+            if !is_for_console(&window) {
+                return glib::Propagation::Proceed;
             }
+            // The VM of a tab on the way must not get the next Ctrl+Tab.
+            if !view.is_walking() && view.handle_key(true, key, code, state).is_stop() {
+                return glib::Propagation::Stop;
+            }
+            view.handle_tab_key(key, state)
         }
     ));
     keys.connect_key_released(glib::clone!(
@@ -167,6 +177,9 @@ fn console_keys(window: &adw::ApplicationWindow, view: &VcMainView) -> gtk::Even
         #[weak]
         view,
         move |_, key, code, state| {
+            if matches!(key, gdk::Key::Control_L | gdk::Key::Control_R) {
+                view.end_walk();
+            }
             if is_for_console(&window) {
                 let _ = view.handle_key(false, key, code, state);
             }

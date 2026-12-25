@@ -364,7 +364,8 @@ fn detach_step(tab: Option<&VcTab>) -> Step {
     about(step, tab)
 }
 
-fn about(step: Step, tab: Option<&VcTab>) -> Step {
+/// Says in the log which tab it was.
+pub fn about(step: Step, tab: Option<&VcTab>) -> Step {
     match tab.map(|tab| (tab.vm(), tab)) {
         Some((Some(vm), _)) => step.vm(&vm),
         Some((None, tab)) => step.target(tab.key()),

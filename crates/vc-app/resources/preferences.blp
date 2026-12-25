@@ -42,6 +42,15 @@ template $VcPreferences: Adw.PreferencesDialog {
     }
 
     Adw.PreferencesGroup {
+      title: _("Tabs");
+
+      Adw.SwitchRow recent_tabs_first {
+        title: _("Ctrl+Tab goes to the most recent tab");
+        subtitle: _("Otherwise, it goes through the tabs from left to right");
+      }
+    }
+
+    Adw.PreferencesGroup {
       title: _("Startup");
 
       Adw.SwitchRow reopen_tabs {

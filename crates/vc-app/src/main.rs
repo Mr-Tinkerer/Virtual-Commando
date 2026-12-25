@@ -21,6 +21,7 @@ mod main_view;
 mod os;
 mod preferences;
 mod providers;
+mod recent_tabs;
 mod rename_dialog;
 mod report_dialog;
 mod restart;

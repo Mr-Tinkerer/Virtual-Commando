@@ -458,6 +458,62 @@ fn a_hidden_sidebar_stays_hidden() {
 }
 
 #[gtk::test]
+fn ctrl_tab_goes_to_the_recent_tabs() {
+    use gtk::gdk::{Key, ModifierType};
+    set_up();
+    let app = App::new(FakeProvider::full_capabilities());
+    let ids = ["a", "b", "c"].map(|name| app.host.add_vm(name, VmState::Off));
+    app.start();
+    for id in &ids {
+        app.view.open(app.vm(id), true);
+    }
+    app.view.open(app.vm(&ids[0]), true);
+    let current = || app.view.current_tab().unwrap().title();
+    let control = ModifierType::CONTROL_MASK;
+    let press = |shift: bool| {
+        let (key, state) = match shift {
+            false => (Key::Tab, control),
+            true => (Key::ISO_Left_Tab, control | ModifierType::SHIFT_MASK),
+        };
+        let taken = app.view.handle_tab_key(key, state).is_stop();
+        settle();
+        assert_eq!(taken, settings::app().boolean("recent-tabs-first"));
+        current()
+    };
+    // One press goes back and forth.
+    assert_eq!(press(false), "c");
+    app.view.end_walk();
+    assert_eq!(press(false), "a");
+    app.view.end_walk();
+    // More presses go further back, and around.
+    let walk = [false, false, false, false, true, true, true].map(press);
+    assert_eq!(walk, ["c", "b", "Home", "a", "Home", "b", "c"]);
+    assert_eq!(press(false), "b");
+    app.view.end_walk();
+    assert_eq!(press(false), "a", "those on the way were not used");
+
+    // Another way to a tab ends it, and so does a tab that goes.
+    app.run("win.home");
+    assert!(!app.view.is_walking());
+    assert_eq!(press(false), "b");
+    app.host.remove_vm(&ids[0]);
+    settle();
+    assert!(!app.view.is_walking());
+    assert_eq!(current(), "b");
+    app.run("win.home");
+    assert_eq!(press(false), "b");
+    app.view.end_walk();
+
+    let shown = current();
+    let plain = app.view.handle_tab_key(Key::Tab, ModifierType::empty());
+    assert!(plain.is_proceed());
+    settings::app()
+        .set_boolean("recent-tabs-first", false)
+        .unwrap();
+    assert_eq!(press(false), shown);
+}
+
+#[gtk::test]
 fn the_tab_of_a_removed_vm_closes() {
     set_up();
     let app = App::new(FakeProvider::full_capabilities());

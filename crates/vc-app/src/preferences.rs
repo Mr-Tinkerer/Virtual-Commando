@@ -21,6 +21,8 @@ mod imp {
         #[template_child]
         pub system_title_bar: TemplateChild<adw::SwitchRow>,
         #[template_child]
+        pub recent_tabs_first: TemplateChild<adw::SwitchRow>,
+        #[template_child]
         pub reopen_tabs: TemplateChild<adw::SwitchRow>,
         #[template_child]
         pub auto_connect: TemplateChild<adw::SwitchRow>,
@@ -79,6 +81,7 @@ mod imp {
             settings.bind("style", &*self.style, "active-name").build();
             for (key, row) in [
                 ("system-title-bar", &self.system_title_bar),
+                ("recent-tabs-first", &self.recent_tabs_first),
                 ("reopen-tabs", &self.reopen_tabs),
                 ("auto-connect", &self.auto_connect),
                 ("ask-force-off", &self.ask_force_off),
