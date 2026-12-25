@@ -17,10 +17,19 @@ use super::view::{self, Kind, Outcome};
 /// How many steps to repeat at the top.
 const STEPS: usize = 20;
 
+pub fn file_name(created: Time) -> String {
+    format!("report-{}.txt", created.for_file_name())
+}
+
 /// `folders` are the names of the folders in the sidebar.
-pub fn text(records: &[Arc<Record>], folders: &[String], hides_private: bool) -> String {
+pub fn text(
+    records: &[Arc<Record>],
+    folders: &[String],
+    hides_private: bool,
+    created: Time,
+) -> String {
     if !hides_private {
-        return write(records, false);
+        return write(records, false, created);
     }
     let mut private = Private::new(
         Owner::this(),
@@ -31,12 +40,12 @@ pub fn text(records: &[Arc<Record>], folders: &[String], hides_private: bool) ->
         .iter()
         .map(|record| Arc::new(private.hide(record)))
         .collect();
-    write(&records, true)
+    write(&records, true, created)
 }
 
-fn write(records: &[Arc<Record>], hides_private: bool) -> String {
+fn write(records: &[Arc<Record>], hides_private: bool, created: Time) -> String {
     let mut text = String::from("Virtual Commando report\n");
-    let _ = writeln!(text, "Created: {}", Time::now());
+    let _ = writeln!(text, "Created: {created}");
     let _ = writeln!(
         text,
         "Private details: {}",
@@ -180,13 +189,15 @@ mod tests {
     fn report(hides_private: bool) -> String {
         let records = Record::parse_all(LOG);
         let records: Vec<_> = records.into_iter().map(Arc::new).collect();
-        text(&records, &[], hides_private)
+        text(&records, &[], hides_private, Time(0))
     }
 
     #[test]
     fn it_has_everything_of_the_session() {
         let report = report(false);
         assert!(report.ends_with(LOG));
+        assert!(report.contains("Created: 1970-01-01T00:00:00.000Z"));
+        assert_eq!(file_name(Time(0)), "report-1970-01-01T00-00-00Z.txt");
         assert!(report.contains("system: Arch"));
         assert!(report.contains("-> failed after 1400 ms"));
         let (_, vm) = report.split_once("=== The virtual machine").unwrap();

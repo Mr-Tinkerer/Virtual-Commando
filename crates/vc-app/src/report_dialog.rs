@@ -12,7 +12,7 @@ use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gettextrs::{gettext, ngettext};
 use gtk::{gio, glib};
-use virtual_commando_core::{ErrorDetail, ErrorKind, VcError};
+use virtual_commando_core::{ErrorDetail, ErrorKind, Time, VcError};
 
 use crate::library::{Library, VcVm, items};
 use crate::logging::report;
@@ -42,6 +42,8 @@ mod imp {
         pub runs: RefCell<Vec<Option<PathBuf>>>,
         pub folders: RefCell<Vec<String>>,
         pub text: RefCell<Rc<str>>,
+        /// When the text was made, which is in it and in the name of the file.
+        pub file_name: RefCell<String>,
         /// Goes up with each time it loads, so that a slow one is not shown.
         pub loading: Cell<u32>,
     }
@@ -182,6 +184,7 @@ impl VcReportDialog {
             .hexpand(true)
             .css_classes(["heading"])
             .build();
+        imp.size.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
         imp.size.add_css_class("dim-label");
         imp.size.add_css_class("caption");
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -285,8 +288,9 @@ impl VcReportDialog {
         glib::spawn_future_local(async move {
             let result = gio::spawn_blocking(move || {
                 let records = read_session(run.as_deref())?;
-                let text = report::text(&records, &folders, hides_private);
-                std::io::Result::Ok((text, locked(&records)))
+                let created = Time::now();
+                let text = report::text(&records, &folders, hides_private, created);
+                std::io::Result::Ok((text, report::file_name(created), locked(&records)))
             })
             .await;
             let Some(dialog) = weak.upgrade() else { return };
@@ -294,14 +298,14 @@ impl VcReportDialog {
                 return;
             }
             match result {
-                Ok(Ok((text, locked))) => dialog.show_text(text, locked),
+                Ok(Ok((text, name, locked))) => dialog.show_text(text, name, locked),
                 Ok(Err(error)) => errors::show(&dialog, &unreadable(&error)),
                 Err(_) => {}
             }
         });
     }
 
-    fn show_text(&self, text: String, locked: usize) {
+    fn show_text(&self, text: String, file_name: String, locked: usize) {
         let imp = self.imp();
         let mut end = text.len().min(PREVIEW);
         while !text.is_char_boundary(end) {
@@ -316,10 +320,11 @@ impl VcReportDialog {
         }
         imp.preview.buffer().set_text(&preview);
         imp.size.set_label(&format!(
-            "report.txt · {}",
+            "{file_name} · {}",
             format::bytes(text.len() as u64)
         ));
         imp.text.replace(text.into());
+        imp.file_name.replace(file_name);
         imp.locked.set_visible(locked > 0);
         let count = u32::try_from(locked).unwrap_or(u32::MAX);
         // Translators: {} is a number.
@@ -338,7 +343,7 @@ impl VcReportDialog {
         let window = self.root().and_downcast::<gtk::Window>();
         let chooser = gtk::FileDialog::builder()
             .title(gettext("Save Report"))
-            .initial_name("report.txt")
+            .initial_name(self.imp().file_name.borrow().as_str())
             .build();
         let Ok(file) = chooser.save_future(window.as_ref()).await else {
             return;

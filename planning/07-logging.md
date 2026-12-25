@@ -224,7 +224,7 @@ Recent Activity on Home stays as it is. The event log panel of P2 is a history o
 
 ![Save Report](mockups/14c-save-report.png)
 
-Writes one `.txt` file, because it can be attached to a GitHub issue and read without tools. Nothing is ever sent by the app itself.
+Writes one `.txt` file, named after the time in its "Created" line (`report-2026-12-24T21-11-47Z.txt`, in UTC like the log files), because it can be attached to a GitHub issue and read without tools. Nothing is ever sent by the app itself.
 
 **Contents:** versions and system, the last problem with the 20 steps before it, the state and hardware summary of the VM concerned, the first-run checks, then the whole log of the session.
 

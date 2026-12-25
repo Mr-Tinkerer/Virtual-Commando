@@ -14,6 +14,13 @@ impl Time {
         Self(since.map_or(0, |since| since.as_millis() as i64))
     }
 
+    /// Not every file system can store the colons of `Display`.
+    pub fn for_file_name(self) -> String {
+        let text = self.to_string().replace(':', "-");
+        let seconds = text.split('.').next().unwrap_or_default();
+        format!("{seconds}Z")
+    }
+
     /// Reads what `Display` writes.
     pub fn parse(text: &str) -> Option<Self> {
         let bytes = text.as_bytes();
@@ -89,6 +96,8 @@ mod tests {
             assert_eq!(Time(time).to_string(), text);
             assert_eq!(Time::parse(text), Some(Time(time)));
         }
+        let name = Time(951_782_400_999).for_file_name();
+        assert_eq!(name, "2000-02-29T00-00-00Z");
         for bad in [
             "",
             "2026-12-24",

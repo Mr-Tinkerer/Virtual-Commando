@@ -466,13 +466,11 @@ impl Open {
             .recursive(true)
             .mode(0o700)
             .create(folder)?;
-        // `21:02:11.000Z` has characters that not every file system can store.
-        let name = Time::now().to_string().replace(':', "-");
-        let name = name.split('.').next().unwrap_or_default().to_owned();
+        let name = Time::now().for_file_name();
         for number in 1.. {
             let name = match number {
-                1 => format!("{name}Z.log"),
-                _ => format!("{name}Z-{number}.log"),
+                1 => format!("{name}.log"),
+                _ => format!("{name}-{number}.log"),
             };
             let path = folder.join(name);
             let file = match new_file(&path) {

@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use tracing::Level;
 use tracing::subscriber::DefaultGuard;
 use tracing_subscriber::prelude::*;
+use virtual_commando_core::Time;
 
 use super::*;
 use crate::logging::steps::{self, N_, Step};
@@ -266,6 +267,11 @@ fn the_report_hides_names_until_told_otherwise() {
     let text = || dialog.imp().text.borrow().to_string();
     wait_until(|| text().contains("vm-1"));
     assert!(!text().contains("my-secret"));
+    // The name of the file has the time that the text says.
+    let created = text().lines().nth(1).unwrap().replace("Created: ", "");
+    let name = Time::parse(&created).unwrap().for_file_name();
+    let size = dialog.imp().size.text();
+    assert!(size.starts_with(&format!("report-{name}.txt · ")), "{size}");
     wait_until(|| has_text(&dialog, "1 QEMU log is still locked"));
     dialog.imp().hides_private.set_active(false);
     wait_until(|| text().contains("my-secret"));
