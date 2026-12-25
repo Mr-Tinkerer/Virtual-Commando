@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::sync::OnceLock;
 
 use gtk::subclass::prelude::*;
-use gtk::{glib, prelude::*};
+use gtk::{gdk, glib, prelude::*};
 use virtual_commando_core::{GuestAddresses, VmId, VmSummary};
 
 use super::{ConnectionState, Status, VcConnection};
@@ -24,6 +24,8 @@ mod imp {
         pub(super) next_busy: Cell<u32>,
         pub(super) addresses: RefCell<Option<GuestAddresses>>,
         pub(super) is_reading: Cell<bool>,
+        /// The last picture of its screen, and the `VmSummary::run` it is of.
+        pub(super) last_picture: RefCell<Option<(Option<String>, gdk::Texture)>>,
     }
 
     #[glib::object_subclass]
@@ -62,6 +64,11 @@ impl VcVm {
     pub(super) fn update(&self, summary: VmSummary) -> VmSummary {
         if !summary.state.is_active() {
             self.imp().addresses.take();
+        }
+        // A picture from before the last start is too old to show.
+        if summary.run.is_some() {
+            let mut last = self.imp().last_picture.borrow_mut();
+            last.take_if(|(run, _)| *run != summary.run);
         }
         let old = self.imp().summary.replace(Some(summary));
         self.emit_by_name::<()>("changed", &[]);
@@ -121,6 +128,18 @@ impl VcVm {
     /// Its state, or what the app is doing with it.
     pub fn status_text(&self) -> String {
         self.busy().unwrap_or_else(|| self.status().text())
+    }
+
+    /// What was on its screen when somebody last looked at it. It is only kept
+    /// in memory, because a screen can show anything.
+    pub fn last_picture(&self) -> Option<gdk::Texture> {
+        let last = self.imp().last_picture.borrow();
+        last.as_ref().map(|(_, picture)| picture.clone())
+    }
+
+    /// `run` is the `VmSummary::run` that the picture is of.
+    pub fn keep_picture(&self, run: Option<String>, picture: gdk::Texture) {
+        self.imp().last_picture.replace(Some((run, picture)));
     }
 
     /// Its IP addresses, as of the last `read_addresses`.

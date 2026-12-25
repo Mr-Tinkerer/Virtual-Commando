@@ -87,6 +87,40 @@ fn a_paused_screen_is_gray() {
 }
 
 #[gtk::test]
+fn the_last_picture_outlives_its_tab() {
+    let (app, vm, id) = open_vm(VmState::Running);
+    let bytes = glib::Bytes::from_owned(vec![200_u8; 64 * 48 * 4]);
+    let format = gtk::gdk::MemoryFormat::R8g8b8x8;
+    let picture = gtk::gdk::MemoryTexture::new(64, 48, format, &bytes, 64 * 4);
+    let run = |vm: &VcVm| vm.with(|vm| vm.run.clone());
+    let first = console(&app);
+    first.imp().run.replace(run(&vm));
+    first.screen().show_picture(picture.upcast_ref());
+    app.host.change_vm(&id, |vm| {
+        vm.state = VmState::Off;
+        vm.run = None;
+        vm.has_saved_state = true;
+    });
+    settle();
+    app.run("win.close-tab");
+    settle();
+    app.view.open(Node::Vm(vm.clone()), true);
+    settle();
+    let second = console(&app);
+    assert_ne!(first, second);
+    assert_eq!(second.screen().guest_size(), (64, 48));
+
+    // It ran again without a tab, so nobody knows what it shows.
+    app.run("win.close-tab");
+    app.host.change_vm(&id, |vm| {
+        vm.state = VmState::Running;
+        vm.run = Some("2".into());
+    });
+    settle();
+    assert!(vm.last_picture().is_none());
+}
+
+#[gtk::test]
 fn starting_with_a_new_nvram_asks_every_time() {
     let (app, vm, id) = open_vm(VmState::Off);
     let action = || app.vm_action("start-with-new-nvram");

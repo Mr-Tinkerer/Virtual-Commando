@@ -540,6 +540,16 @@ macro_rules! current {
 }
 
 impl SpiceConsole {
+    /// Shows a picture from before, until there is a new one.
+    pub fn show_picture(&self, picture: &gdk::Texture) {
+        let imp = self.imp();
+        imp.scanout.take();
+        imp.monitor.set(None);
+        imp.picture.replace(Some(picture.clone()));
+        self.set_guest_size(picture.width() as u32, picture.height() as u32);
+        self.queue_draw();
+    }
+
     fn open_session(&self, open: OpenFd, graphics_card: Option<PathBuf>) {
         let graphics_card = graphics_card.map(GraphicsCard::new);
         self.imp().graphics_card.replace(graphics_card);

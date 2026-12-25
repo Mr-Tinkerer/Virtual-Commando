@@ -271,6 +271,11 @@ impl VcConsolePage {
         self.apply_settings();
         // Looking at a VM is what connects to its screen.
         self.connect_map(Self::update);
+        // The tab can close now, and the next one starts with this picture.
+        self.connect_unmap(Self::keep_picture);
+        if let Some(picture) = vm.last_picture() {
+            imp.screen.show_picture(&picture);
+        }
         while_mapped(self, ACTIVITY_INTERVAL, Self::read_activity);
         self.update();
     }
@@ -482,6 +487,17 @@ impl VcConsolePage {
                 }
             }
         ));
+    }
+
+    fn keep_picture(&self) {
+        let imp = self.imp();
+        // Without a connection in this tab, the picture is not a newer one.
+        if imp.run.borrow().is_none() {
+            return;
+        }
+        if let Some(picture) = imp.screen.screenshot() {
+            self.vm().keep_picture(imp.run.borrow().clone(), picture);
+        }
     }
 
     fn reconnect(&self) {
