@@ -81,7 +81,7 @@ To track this we'll keep a coverage checklist generated from libvirt's RelaxNG s
 | Rename VM, including while it runs | P1 | LV | The app shows the libvirt `<title>` as the VM's display name. Any text on one line is allowed. If the internal name (`<name>`) matched the old display name, it changes as well, made safe for commands and files: only `A–Z a–z 0–9 . _ -`, starting with a letter, with `_` for everything else. If it did not match, the app asks. Renaming a running VM changes the display name right away. When the VM next shuts down, the app runs `virDomainRename` for the rest. |
 | Rename related files with the VM | P1 | — | Disk images and the files of snapshots follow the same rules as the internal name (`win11-dev.qcow2` → `win11-work.qcow2`), and so does the NVRAM file. This happens only while the VM is shut off. libvirt has no API for it, so the app moves the files and updates every reference: the definition, the backing files of other disks, and the snapshots (`VIR_DOMAIN_SNAPSHOT_CREATE_REDEFINE`). Disks and base images that something else uses are left alone. Snapshots keep their own names, and libvirt names the TPM state after the UUID. |
 | Transient VMs (create without defining) | P3 | LV | "Run once" mode. |
-| Inject NMI, send key sequences | P2 | VIRT/LV | Ctrl+Alt+Del, Ctrl+Alt+Fn, SysRq, custom combos. |
+| Inject NMI, send key sequences | P2 | VIRT/LV | Ctrl+Alt+Del, Ctrl+Alt+Fn, SysRq (each entry explains itself in a tooltip), custom combos. |
 | Core dump of a VM | P3 | VIRT | `virDomainCoreDumpWithFormat`, for debugging. |
 
 ## 4. Create VM wizard

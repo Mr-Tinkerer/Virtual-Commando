@@ -306,6 +306,9 @@ impl VcConsolePage {
 
         for button in [&imp.header_keys, &*imp.toolbar_keys] {
             button.set_menu_model(Some(&send_keys::menu()));
+            if let Some(popover) = button.popover() {
+                send_keys::explain(&popover);
+            }
         }
         for button in [&imp.header_usb, &*imp.toolbar_usb] {
             button.set_popover(Some(&devices::usb_popover(vm)));

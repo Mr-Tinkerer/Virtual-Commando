@@ -121,6 +121,26 @@ fn the_last_picture_outlives_its_tab() {
 }
 
 #[gtk::test]
+fn the_sysrq_entries_explain_themselves() {
+    let (app, _, _) = open_vm(VmState::Running);
+    let button = console(&app).imp().header_keys.clone();
+    button.popup();
+    settle();
+    fn explained(widget: &gtk::Widget) -> usize {
+        let mut count = usize::from(widget.tooltip_text().is_some());
+        let mut child = widget.first_child();
+        while let Some(widget) = child {
+            count += explained(&widget);
+            child = widget.next_sibling();
+        }
+        count
+    }
+    let popover = button.popover().expect("the menu");
+    assert_eq!(explained(popover.upcast_ref()), 6);
+    button.popdown();
+}
+
+#[gtk::test]
 fn starting_with_a_new_nvram_asks_every_time() {
     let (app, vm, id) = open_vm(VmState::Off);
     let action = || app.vm_action("start-with-new-nvram");

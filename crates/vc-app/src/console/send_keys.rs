@@ -9,15 +9,100 @@ use virtual_commando_console::{
     KEY_BACKSPACE, KEY_DELETE, KEY_F, KEY_LEFTALT, KEY_LEFTCTRL, KEY_PRINT,
 };
 
-/// Linux codes of the letters that the kernel knows after SysRq.
-const SYSRQ: [(&str, u32); 6] = [
-    ("r", 19),
-    ("e", 18),
-    ("i", 23),
-    ("s", 31),
-    ("u", 22),
-    ("b", 48),
-];
+/// Asks the kernel of a Linux guest for something, even if the rest hangs.
+struct SysRq {
+    name: &'static str,
+    /// The Linux code of the letter.
+    key: u32,
+    label: String,
+    help: String,
+}
+
+fn sysrq() -> [SysRq; 6] {
+    let entry = |name, key, label, help| SysRq {
+        name,
+        key,
+        label,
+        help,
+    };
+    [
+        entry(
+            "r",
+            19,
+            gettext("Take the Keyboard Back (R)"),
+            gettext(
+                "Takes the keyboard away from a desktop that hangs, so that Ctrl+Alt+F3 can open a text console again.",
+            ),
+        ),
+        entry(
+            "e",
+            18,
+            gettext("Ask All Programs to Quit (E)"),
+            gettext(
+                "Asks every program except the first one (init) to quit, so that they can still save their data. The desktop ends too.",
+            ),
+        ),
+        entry(
+            "i",
+            23,
+            gettext("Force All Programs to Quit (I)"),
+            gettext(
+                "Ends every program except the first one (init) at once. What they did not save is lost.",
+            ),
+        ),
+        entry(
+            "s",
+            31,
+            gettext("Write Everything to Disk (S)"),
+            gettext(
+                "Writes everything to the disks that is still only in memory. It harms nothing, and is good to do before a forced reboot.",
+            ),
+        ),
+        entry(
+            "u",
+            22,
+            gettext("Make Disks Read-Only (U)"),
+            gettext(
+                "Stops all writing to the disks, so that a forced reboot does not damage them. The system is hardly usable until it reboots.",
+            ),
+        ),
+        entry(
+            "b",
+            48,
+            gettext("Reboot at Once (B)"),
+            gettext(
+                "Restarts right away, without quitting programs or writing to the disks. Use the two entries above first.",
+            ),
+        ),
+    ]
+}
+
+/// GTK has no tooltips for the entries of a menu, so this looks for the
+/// buttons that it made of them.
+pub fn explain(popover: &gtk::Popover) {
+    fn visit(widget: &gtk::Widget, entries: &[SysRq]) {
+        if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+            let entry = entries.iter().find(|entry| entry.label == label.text());
+            if let (Some(entry), Some(button)) = (entry, label.parent()) {
+                let mut help = entry.help.clone();
+                // Writing to the disks is all that systemd allows by default.
+                if entry.name != "s" {
+                    help.push_str("\n\n");
+                    help.push_str(&gettext(
+                        "Many Linux systems ignore this unless kernel.sysrq is set to 1 in them.",
+                    ));
+                }
+                button.set_tooltip_text(Some(&help));
+            }
+        }
+        let mut child = widget.first_child();
+        while let Some(widget) = child {
+            visit(&widget, entries);
+            child = widget.next_sibling();
+        }
+    }
+    popover.connect_map(|popover| visit(popover.upcast_ref(), &sysrq()));
+}
 
 pub fn menu() -> gio::Menu {
     let entry = |menu: &gio::Menu, label: &str, name: &str| {
@@ -38,18 +123,13 @@ pub fn menu() -> gio::Menu {
         entry(&functions, &label, &format!("ctrl-alt-f{number}"));
     }
     common.append_submenu(Some(&gettext("Ctrl+Alt+_F1 … F12")), &functions);
-    let sysrq = gio::Menu::new();
-    for ((name, _), label) in SYSRQ.iter().zip([
-        gettext("Take the Keyboard Back (R)"),
-        gettext("Ask All Programs to Quit (E)"),
-        gettext("Force All Programs to Quit (I)"),
-        gettext("Write Everything to Disk (S)"),
-        gettext("Make Disks Read-Only (U)"),
-        gettext("Reboot at Once (B)"),
-    ]) {
-        entry(&sysrq, &label, &format!("sysrq-{name}"));
+    let keys = gio::Menu::new();
+    for SysRq { name, label, .. } in sysrq() {
+        entry(&keys, &label, &format!("sysrq-{name}"));
     }
-    common.append_submenu(Some(&gettext("_SysRq")), &sysrq);
+    let about = gio::Menu::new();
+    about.append_section(Some(&gettext("For Linux Guests That Hang")), &keys);
+    common.append_submenu(Some(&gettext("_SysRq")), &about);
     let others = gio::Menu::new();
     entry(&others, &gettext("_Print Screen"), "print");
     others.append(
@@ -74,8 +154,8 @@ pub fn keys(name: &str) -> Option<Vec<u32>> {
         return Some(vec![KEY_PRINT]);
     }
     if let Some(letter) = name.strip_prefix("sysrq-") {
-        let (_, key) = SYSRQ.iter().find(|(name, _)| *name == letter)?;
-        return Some(vec![KEY_LEFTALT, KEY_PRINT, *key]);
+        let entry = sysrq().into_iter().find(|entry| entry.name == letter)?;
+        return Some(vec![KEY_LEFTALT, KEY_PRINT, entry.key]);
     }
     let last = match name.strip_prefix("ctrl-alt-")? {
         "del" => KEY_DELETE,
