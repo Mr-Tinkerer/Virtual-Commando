@@ -31,7 +31,7 @@ pub use domain::{
     can_boot,
 };
 pub use fields::Coverage;
-pub use host::{DomainCapabilities, HostUsbDevice};
+pub use host::{DomainCapabilities, HostGraphicsCard, HostUsbDevice};
 pub use network::{AddressFamily, DhcpHost, ForwardMode, NetworkAddress, NetworkDef};
 pub use snapshot::{SnapshotDef, SnapshotDisk, SnapshotLocation};
 pub use storage::{PoolDef, PoolType, VolumeDef, VolumeType};

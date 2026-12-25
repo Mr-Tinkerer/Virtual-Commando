@@ -639,6 +639,14 @@ fn device_rules(tag: &str) -> Vec<Rule> {
             rule("OpenGL".into(), &["gl"], |graphics| {
                 on_off(graphics.get("gl@enable"))
             }),
+            rule(
+                gettext("Host's graphics card"),
+                &["gl@rendernode"],
+                |graphics| {
+                    let node = graphics.get("gl@rendernode");
+                    node.map_or_else(|| gettext("Automatic"), str::to_owned)
+                },
+            ),
         ],
         "video" => vec![
             rule(gettext("Model"), &["model@type"], |video| {

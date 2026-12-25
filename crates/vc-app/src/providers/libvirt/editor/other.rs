@@ -11,8 +11,8 @@ use gtk::glib;
 use virtual_commando_libvirt::DomainEdit;
 use virtual_commando_xml::{
     AccessMode, Channel, Controller, DeviceRef, Filesystem, FilesystemDriver, Graphics,
-    GraphicsType, HostDevice, HostUsbDevice, PCR_BANKS, Rng, RngBackend, Tpm, TpmBackend, TpmModel,
-    TpmStorage, TpmVersion, USB3_PORTS, UsbDevice, VNC_PASSWORD,
+    GraphicsType, HostDevice, HostGraphicsCard, HostUsbDevice, PCR_BANKS, Rng, RngBackend, Tpm,
+    TpmBackend, TpmModel, TpmStorage, TpmVersion, USB3_PORTS, UsbDevice, VNC_PASSWORD,
 };
 
 use super::super::devices;
@@ -312,6 +312,8 @@ fn graphics(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
     let current = kind();
     form.show_if(&password, move |edit| is_server(&current(edit)));
 
+    let cards = Rc::new(editor.options().graphics_cards.clone());
+    let preferred = preferred_card(&cards);
     let gl = form.switch(
         "OpenGL",
         "",
@@ -322,7 +324,9 @@ fn graphics(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
             move |edit, on| {
                 if let Some(graphics) = edit.definition.device_mut(&place) {
                     if on {
-                        Graphics(graphics).set_gl(Some(true));
+                        let mut graphics = Graphics(graphics);
+                        graphics.set_gl(Some(true));
+                        graphics.set_gl_device(preferred.as_deref());
                     } else {
                         graphics.remove("gl");
                     }
@@ -330,6 +334,37 @@ fn graphics(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
                 edit.definition.fit_acceleration();
             }
         },
+    );
+    let mut nodes = vec![None];
+    nodes.extend(cards.iter().map(|card| Some(card.node.clone())));
+    let card = form.choice(
+        &gettext("Host's graphics card"),
+        {
+            let cards = Rc::clone(&cards);
+            move |node: &Option<String>| match node {
+                None => gettext("libvirt takes the first one that it finds"),
+                Some(node) if cards.iter().any(|it| it.node == *node && it.is_doubtful()) => {
+                    gettext("With NVIDIA's own driver, the virtual machine may not start")
+                }
+                Some(_) => String::new(),
+            }
+        },
+        key(&["gl@rendernode"]),
+        nodes,
+        move |node| match node {
+            None => gettext("Automatic"),
+            Some(node) => card_name(&cards, node),
+        },
+        get(place, |graphics| {
+            Graphics(graphics).gl_device().map(str::to_owned)
+        }),
+        set_to(place, |graphics, node: &Option<String>| {
+            Graphics(graphics).set_gl_device(node.as_deref());
+        }),
+    );
+    form.show_if(
+        &card,
+        get(place, |graphics| Graphics(graphics).gl() == Some(true)),
     );
     let (weak, current, listen) = (gl.downgrade(), kind(), listen());
     form.on_update(move |editor| {
@@ -347,6 +382,26 @@ fn graphics(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
         let is_private = !is_spice || editor.read(&listen).as_deref() == Some("none");
         gl.set_sensitive(is_private || gl.is_active());
     });
+}
+
+/// The card to draw with, if it is better not to let libvirt choose: it takes
+/// any of them, also one that QEMU cannot use.
+fn preferred_card(cards: &[HostGraphicsCard]) -> Option<String> {
+    let has_doubtful = cards.iter().any(HostGraphicsCard::is_doubtful);
+    let good = cards.iter().find(|card| !card.is_doubtful());
+    good.filter(|_| has_doubtful).map(|card| card.node.clone())
+}
+
+fn card_name(cards: &[HostGraphicsCard], node: &str) -> String {
+    let card = cards.iter().find(|card| card.node == node);
+    let name = card.map_or("", |card| match card.product_name.as_str() {
+        "" => &card.vendor_name,
+        name => name,
+    });
+    match name {
+        "" => node.to_owned(),
+        _ => format!("{name} · {}", node.trim_start_matches("/dev/dri/")),
+    }
 }
 
 /// Who can connect to a display.
@@ -1133,4 +1188,34 @@ fn generic(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
         move |_| editor.show_xml_mode()
     ));
     form.add(&button);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_card_that_may_not_work_is_avoided() {
+        let card = |node: &str, driver: &str, name: &str| HostGraphicsCard {
+            node: format!("/dev/dri/{node}"),
+            driver: driver.into(),
+            vendor_name: "Vendor".into(),
+            product_name: name.into(),
+        };
+        let nvidia = card("renderD128", "nvidia", "AD102");
+        let intel = card("renderD129", "i915", "");
+        let both = [nvidia.clone(), intel.clone()];
+        assert_eq!(
+            preferred_card(&both).as_deref(),
+            Some("/dev/dri/renderD129")
+        );
+        // Nothing to choose between.
+        assert_eq!(preferred_card(&[nvidia]), None);
+        assert_eq!(preferred_card(&[intel]), None);
+
+        let name = |node| card_name(&both, node);
+        assert_eq!(name("/dev/dri/renderD128"), "AD102 · renderD128");
+        assert_eq!(name("/dev/dri/renderD129"), "Vendor · renderD129");
+        assert_eq!(name("/dev/dri/renderD130"), "/dev/dri/renderD130");
+    }
 }

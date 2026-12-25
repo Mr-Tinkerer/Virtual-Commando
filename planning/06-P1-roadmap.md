@@ -241,7 +241,7 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 - **The boot menu is not a start option,** because libvirt can't turn it on for one start. It is a setting of the VM.
 - **Snapshots in the fullscreen toolbar** come with M10, and the Console Type group in Preferences with M12. Clipboard sharing and sound are P2.
 - **The hint in the status bar is cut off** when the window has no room for it.
-- **Checked with a Linux desktop guest** and software emulation, on X11 and on Wayland (Weston): the picture, typing, both kinds of pointer, capturing and releasing in every way, guest resize, scaling, fullscreen, Send Keys, pasting text, ejecting a CD, unplugging the network, pausing, suspending, restoring, and a lost connection. **Not tested yet:** anything on KVM or a GPU (dmabuf frames), a Windows guest, KDE Plasma, Niri, and giving a real USB device to a VM.
+- **Checked with a Linux desktop guest** and software emulation, on X11 and on Wayland (Weston): the picture, typing, both kinds of pointer, capturing and releasing in every way, guest resize, scaling, fullscreen, Send Keys, pasting text, ejecting a CD, unplugging the network, pausing, suspending, restoring, and a lost connection. The owner tried it on KVM, on KDE Plasma with a fractional scale: the picture, capturing and releasing, guest resize and fullscreen. **Not tested yet:** OpenGL (dmabuf frames), a Windows guest, Niri, and giving a real USB device to a VM.
 
 **Builds:** `vc-console` with `ConsoleView` and `SpiceConsole` (doc 04 §7), the default console for every VM. Mockups: 02, 10, 13b (Input and Display groups).
 

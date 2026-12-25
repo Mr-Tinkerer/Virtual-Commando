@@ -163,6 +163,55 @@ impl HostUsbDevice {
     }
 }
 
+/// A graphics card of the host that programs can draw with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostGraphicsCard {
+    /// Its file, such as `/dev/dri/renderD128`.
+    pub node: String,
+    /// Such as `i915`. Empty, like the names, when the host does not know it.
+    pub driver: String,
+    pub vendor_name: String,
+    pub product_name: String,
+}
+
+impl HostGraphicsCard {
+    /// Reads what `virNodeDeviceGetXMLDesc` returned. `parent` gives the XML of
+    /// the device with a name. `None` when it is something else.
+    pub fn parse(
+        xml: &str,
+        parent: impl FnOnce(&str) -> Option<String>,
+    ) -> Result<Option<Self>, XmlError> {
+        let root = Element::parse(xml)?;
+        let can_draw = root.all("capability").any(|capability| {
+            capability.attribute("type") == Some("drm") && capability.get("type") == Some("render")
+        });
+        let file = root
+            .all("devnode")
+            .find(|node| node.attribute("type") == Some("dev"))
+            .map(|node| node.text().trim().to_owned());
+        let Some(node) = file.filter(|_| can_draw) else {
+            return Ok(None);
+        };
+        let card = root.get("parent").and_then(parent);
+        let card = card.as_deref().map(Element::parse).transpose()?;
+        let text = |path: &str| {
+            let text = card.as_ref().and_then(|card| card.get(path));
+            text.unwrap_or_default().trim().to_owned()
+        };
+        Ok(Some(Self {
+            node,
+            driver: text("driver/name"),
+            vendor_name: text("capability/vendor"),
+            product_name: text("capability/product"),
+        }))
+    }
+
+    /// NVIDIA's own driver does not work in QEMU's sandbox on many computers.
+    pub fn is_doubtful(&self) -> bool {
+        self.driver == "nvidia"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,6 +249,31 @@ mod tests {
         assert_eq!(host.cpu_models(), ["Nehalem"]);
         assert_eq!(host.tpm_models(), [TpmModel::Crb]);
         assert!(host.disk_buses().is_empty() && host.video_models().is_empty());
+    }
+
+    #[test]
+    fn graphics_cards_are_read() {
+        let xml = "<device><name>drm_renderD129</name>\
+                   <devnode type='dev'>/dev/dri/renderD129</devnode>\
+                   <devnode type='link'>/dev/dri/by-path/pci-0000:01:00.0-render</devnode>\
+                   <parent>pci_0000_01_00_0</parent>\
+                   <capability type='drm'><type>render</type></capability></device>";
+        let parent = "<device><driver><name>nvidia</name></driver><capability type='pci'>\
+                      <product id='0x2684'>AD102</product>\
+                      <vendor id='0x10de'>NVIDIA Corporation</vendor></capability></device>";
+        let card = HostGraphicsCard::parse(xml, |name| {
+            (name == "pci_0000_01_00_0").then(|| parent.to_owned())
+        });
+        let card = card.unwrap().unwrap();
+        assert_eq!(card.node, "/dev/dri/renderD129");
+        assert_eq!(card.vendor_name, "NVIDIA Corporation");
+        assert_eq!(card.product_name, "AD102");
+        assert!(card.is_doubtful());
+
+        let unknown = HostGraphicsCard::parse(xml, |_| None).unwrap().unwrap();
+        assert_eq!(unknown.driver, "");
+        let screen = xml.replace("<type>render<", "<type>primary<");
+        assert_eq!(HostGraphicsCard::parse(&screen, |_| None).unwrap(), None);
     }
 
     #[test]

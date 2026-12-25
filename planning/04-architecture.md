@@ -505,6 +505,7 @@ The app reads `features` to show or hide menu items. That is how "USB redirectio
 - **Only what changed is copied.** The buffers of old textures are used again, and each one knows what it misses (`frames.rs`). GTK also gets the changed area, so it only uploads that. The area is a few pixels larger than what changed, because a scaled picture mixes neighbouring pixels, and GTK would leave lines of the old picture around it.
 - **SPICE asks for one FD per channel** with `open-fd`. The answer can come later, so nothing waits for libvirt on the main thread.
 - **dmabuf frames** become a new `gdk::DmabufTexture` for each frame, because the guest reuses the same buffer. SPICE does not say which modifier the buffer has, so it is `DRM_FORMAT_MOD_INVALID`. The guest may draw the next frame after ours is on the screen (`gl_draw_done`).
+- **The picture is drawn with `append_texture`, never `append_scaled_texture`.** The latter draws in GTK's units and enlarges the result, which loses pixels on every screen with a scale. If the guest's pixels match the monitor's, the picture is also moved to a whole pixel, because widgets can start between two with a fractional scale.
 - **Two kinds of pointer.** With a tablet device or the agent, the guest gets positions, the pointer moves freely and the desktop draws it in the guest's shape. Without, it gets motions, and the pointer is locked while the input is captured. GTK can't lock it, so `pointer_lock.rs` uses the pointer-constraints and relative-pointer protocols on Wayland, and moves the pointer back to the middle on X11.
 - **Unsafe code** is limited to the class struct of `ConsoleView`, the shape of the guest's pointer, whose size the bindings don't know for every type, and the FD of a dmabuf.
 
@@ -519,7 +520,9 @@ The app reads `features` to show or hide menu items. That is how "USB redirectio
 - **Activity icons** ask `Connection::device_activity` for byte counts every second while the console shows, and light up when a count changes.
 - **Popovers get their keys.** While a menu or dialog is open, the window doesn't hand keys to the console.
 
-**Not tested yet,** because the test machine had no GPU and no KVM: dmabuf frames, and how all of this feels at full speed.
+**OpenGL and the host's graphics card:** libvirt takes the first render node that it finds. If that belongs to NVIDIA's own driver, QEMU may not start. So turning on OpenGL picks another card if there is one, and the Display page has a list of them (`HostGraphicsCard`).
+
+**Not tested yet,** because the test machine had no GPU: dmabuf frames.
 
 ### 7.5 Serial and text consoles
 

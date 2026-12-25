@@ -10,8 +10,8 @@ use virt::error::Error;
 use virt::sys;
 use virtual_commando_core::{VcError, VmId};
 use virtual_commando_xml::{
-    DomainCapabilities, Element, ForwardMode, HostUsbDevice, NetworkDef, PoolDef, PoolType,
-    VolumeDef,
+    DomainCapabilities, Element, ForwardMode, HostGraphicsCard, HostUsbDevice, NetworkDef, PoolDef,
+    PoolType, VolumeDef,
 };
 
 use crate::domain::{definition, lookup};
@@ -33,6 +33,8 @@ pub struct HostOptions {
     /// Only those that are running.
     pub pools: Vec<PoolOption>,
     pub usb_devices: Vec<HostUsbDevice>,
+    /// Those that QEMU can draw with.
+    pub graphics_cards: Vec<HostGraphicsCard>,
     /// Those that other computers can reach. Only known for this computer.
     pub addresses: Vec<HostAddress>,
 }
@@ -112,6 +114,7 @@ pub fn read(connect: &Connect, id: &VmId) -> Result<HostOptions, VcError> {
             .collect(),
         pools: or_default("the storage pools", pools(connect)),
         usb_devices: or_default("the USB devices", usb_devices(connect)),
+        graphics_cards: or_default("the graphics cards", graphics_cards(connect)),
         addresses: addresses(connect),
     })
 }
@@ -211,6 +214,29 @@ pub fn usb_devices(connect: &Connect) -> Result<Vec<HostUsbDevice>, Error> {
         }
     }
     found.sort_by_key(|device| (device.bus, device.device));
+    Ok(found)
+}
+
+fn graphics_cards(connect: &Connect) -> Result<Vec<HostGraphicsCard>, Error> {
+    let xml_of = |name: &str| {
+        let device = connect.lookup_node_device_by_name(name).ok()?;
+        device.xml_desc(0).ok()
+    };
+    let mut found = Vec::new();
+    for device in connect.list_all_node_devices(sys::VIR_CONNECT_LIST_NODE_DEVICES_CAP_DRM)? {
+        if let Ok(xml) = device.xml_desc(0)
+            && let Ok(Some(card)) = HostGraphicsCard::parse(&xml, xml_of)
+        {
+            tracing::debug!(
+                node = card.node,
+                driver = card.driver,
+                name = card.product_name,
+                "graphics card found"
+            );
+            found.push(card);
+        }
+    }
+    found.sort_by(|a, b| a.node.cmp(&b.node));
     Ok(found)
 }
 

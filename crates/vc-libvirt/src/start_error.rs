@@ -285,7 +285,9 @@ fn from_qemu(message: &str) -> Option<VcError> {
     } else if has("/dev/dri") || has("OpenGL") || has("egl:") {
         return Some(settings(
             gettext("QEMU cannot use the graphics card of this computer."),
-            gettext("Turn off OpenGL. That also turns off 3D acceleration."),
+            gettext(
+                "If the computer has more than one, choose another under “Host's graphics card”. Or turn off OpenGL, which also turns off 3D acceleration.",
+            ),
             &DeviceRef::new("graphics", 0),
         ));
     } else {
@@ -400,6 +402,10 @@ mod tests {
             ("Unknown audio driver `pipewire'. Perhaps", "audio 0"),
             ("need rutabaga or udmabuf for blob resources", "video 0"),
             ("cannot open directory '/dev/dri'", "graphics 0"),
+            (
+                "egl: eglInitialize failed: EGL_NOT_INITIALIZED\negl: render node init failed",
+                "graphics 0",
+            ),
             (
                 "-chardev socket,id=chr-vu-fs0,path=/a: Failed to connect to '/a'",
                 "filesystem 0",
