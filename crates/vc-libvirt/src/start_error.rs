@@ -298,7 +298,18 @@ fn from_qemu(message: &str) -> Option<VcError> {
 
 #[cfg(test)]
 mod tests {
+    use std::thread;
+    use std::time::Duration;
+
     use super::*;
+
+    /// A program that another test starts has our sockets too, until it runs.
+    fn soon(is_done: impl Fn() -> bool) -> bool {
+        (0..200).any(|_| {
+            thread::sleep(Duration::from_millis(10));
+            is_done()
+        })
+    }
 
     fn place(tag: &str) -> DeviceRef {
         DeviceRef::new(tag, 1)
@@ -337,7 +348,7 @@ mod tests {
                 .contains("port")
         );
         drop(taken);
-        assert_eq!(check("127.0.0.1", &port), None);
+        assert!(soon(|| check("127.0.0.1", &port).is_none()));
     }
 
     #[test]
@@ -383,7 +394,7 @@ mod tests {
         let port = format!("type='tcp'><source mode='bind' host='127.0.0.1' service='{port}'/>");
         assert!(check(&port).unwrap().summary().contains("port"));
         drop(taken);
-        assert_eq!(check(&port), None);
+        assert!(soon(|| check(&port).is_none()));
     }
 
     #[test]
