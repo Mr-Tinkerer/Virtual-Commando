@@ -237,7 +237,7 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 - **A provider fills in the status bar and the USB menu** through `ProviderUi::status_devices`, `quick_action`, `usb_devices` and `set_usb`.
 - **`VmSummary` has `displays`, `has_nvram` and `run`,** and `Connection` has `device_activity`, which M12 can use for its graphs.
 - **`PowerButtons`** in `widgets/` is the pair of power buttons. The header and the fullscreen toolbar both use it.
-- **Shortcuts of the app don't work while the input is captured or after a click into the console,** except those in `set_reserved_shortcuts`: fullscreen for now.
+- **Shortcuts of the app don't work while the input is captured or the pointer is over the console,** except those in `set_reserved_shortcuts`: fullscreen for now.
 - **The boot menu is not a start option,** because libvirt can't turn it on for one start. It is a setting of the VM.
 - **Snapshots in the fullscreen toolbar** come with M10, and the Console Type group in Preferences with M12. Clipboard sharing and sound are P2.
 - **The hint in the status bar is cut off** when the window has no room for it.

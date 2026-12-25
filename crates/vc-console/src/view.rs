@@ -100,6 +100,9 @@ mod imp {
         pub(super) grab: Cell<Grab>,
         /// The window lost the focus, and capturing goes on when it is back.
         pub(super) suspended: Cell<Option<Grab>>,
+        pub(super) has_pointer: Cell<bool>,
+        /// What had the focus before the pointer came.
+        pub(super) old_focus: glib::WeakRef<gtk::Widget>,
         /// The keys that the guest believes are held down.
         pub(super) pressed: RefCell<Vec<u32>>,
         pub(super) modifiers: RefCell<ModifierTracker>,
@@ -188,6 +191,24 @@ mod imp {
                 move |_| view.imp().focus_left()
             ));
             view.add_controller(focus);
+            let motion = gtk::EventControllerMotion::new();
+            motion.connect_enter(glib::clone!(
+                #[weak]
+                view,
+                move |_, _, _| view.pointer_came()
+            ));
+            // It can be there already when a menu closes.
+            motion.connect_motion(glib::clone!(
+                #[weak]
+                view,
+                move |_, _, _| view.pointer_came()
+            ));
+            motion.connect_leave(glib::clone!(
+                #[weak]
+                view,
+                move |_| view.pointer_left()
+            ));
+            view.add_controller(motion);
             view.connect_scale_factor_notify(|view| view.queue_resize());
         }
     }
@@ -216,7 +237,9 @@ mod imp {
         }
 
         fn unmap(&self) {
-            self.obj().release_input();
+            self.obj().end_grab();
+            self.has_pointer.set(false);
+            self.old_focus.set(None);
             self.parent_unmap();
         }
     }
@@ -226,7 +249,7 @@ mod imp {
             self.modifiers.borrow_mut().reset();
             let view = self.obj();
             let grab = self.grab.get();
-            view.release_input();
+            view.end_grab();
             if grab == Grab::default() {
                 return;
             }
@@ -409,9 +432,55 @@ impl ConsoleView {
     /// The VM still gets the mouse and the keyboard, but the desktop comes
     /// first.
     pub fn release_input(&self) {
+        self.end_grab();
+        if !self.imp().has_pointer.get() {
+            self.give_focus_back();
+        }
+    }
+
+    /// Leaves the focus alone, because it may be moving right now.
+    fn end_grab(&self) {
         self.imp().suspended.take();
         self.release_keys();
         self.set_grab(Grab::default());
+    }
+
+    /// The keyboard follows the pointer, so that nobody has to click first.
+    fn pointer_came(&self) {
+        let imp = self.imp();
+        imp.has_pointer.set(true);
+        let Some(root) = self.root() else { return };
+        let old = root.focus();
+        let in_popover = old
+            .as_ref()
+            .is_some_and(|old| old.ancestor(gtk::Popover::static_type()).is_some());
+        if in_popover || old.as_ref() == Some(self.upcast_ref()) {
+            return;
+        }
+        imp.old_focus.set(old.as_ref());
+        self.grab_focus();
+    }
+
+    fn pointer_left(&self) {
+        let imp = self.imp();
+        imp.has_pointer.set(false);
+        if imp.grab.get() == Grab::default() && imp.suspended.get().is_none() {
+            self.give_focus_back();
+        }
+    }
+
+    /// The app gets the keys again.
+    fn give_focus_back(&self) {
+        // GTK finds a new focus itself when a widget disappears.
+        let Some(root) = self.root().filter(|_| self.is_mapped()) else {
+            return;
+        };
+        let old = self.imp().old_focus.upgrade();
+        self.imp().old_focus.set(None);
+        if root.focus().as_ref() == Some(self.upcast_ref()) {
+            let old = old.filter(|old| old.is_mapped() && old.root().as_ref() == Some(&root));
+            root.set_focus(old.as_ref());
+        }
     }
 
     /// Keeps the pointer inside the console, or frees it.
@@ -466,11 +535,17 @@ impl ConsoleView {
         true
     }
 
-    /// Whether the VM gets a key that is pressed. Without capturing, that takes
-    /// a click into the console first, and Super stays with the desktop.
+    /// Whether the VM gets what the user types.
+    pub fn has_keyboard(&self) -> bool {
+        self.is_grabbed() || (self.has_focus() && self.imp().has_pointer.get())
+    }
+
+    /// Whether the VM gets a key that is pressed. Without capturing, Super
+    /// stays with the desktop.
     fn takes_key(&self, key: gdk::Key, modifiers: gdk::ModifierType) -> bool {
         let held = modifiers | combo::modifier(key).unwrap_or(gdk::ModifierType::empty());
-        self.is_grabbed() || (self.has_focus() && !held.contains(gdk::ModifierType::SUPER_MASK))
+        let is_super = held.contains(gdk::ModifierType::SUPER_MASK);
+        self.has_keyboard() && (self.is_grabbed() || !is_super)
     }
 
     /// The window has to call this for all of its keys, before it handles them
@@ -616,7 +691,7 @@ impl ConsoleView {
 
     fn stop_input(&self) {
         self.stop_typing();
-        self.release_input();
+        self.end_grab();
         self.imp().pressed.borrow_mut().clear();
     }
 

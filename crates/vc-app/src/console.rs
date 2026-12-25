@@ -766,10 +766,10 @@ impl VcConsolePage {
             gettext("Mouse locked · free it with {keys}")
         } else if !screen.features().free_pointer {
             gettext("Click inside to lock the mouse · press {keys} to capture all input")
-        } else if screen.has_focus() {
+        } else if screen.has_keyboard() {
             gettext("Typing goes to the VM · press {keys} to capture all input")
         } else {
-            gettext("Click inside to type · press {keys} to capture all input")
+            gettext("Move the mouse inside to type · press {keys} to capture all input")
         };
         let keys = keys.names();
         for place in [&*imp.hint, &*imp.toolbar_hint] {

@@ -460,7 +460,7 @@ If only the title, the description or `<metadata>` changed, step 2 uses `virDoma
 
 A subclass implements `ConsoleViewImpl` (`open`, `close`, `key`, `grab_changed`, `layout_changed`, `screenshot`) and draws the guest's screen. The base class does the rest: the state, where the picture goes and which shortcuts capture and release the input.
 
-- **The window hands all of its keys to `handle_key` first**, in the capture phase. While the input is captured or the console has the focus, it keeps them, so no shortcut of the app runs. Without capturing, it leaves out everything with Super. Only those in `set_reserved_shortcuts` still do, such as leaving fullscreen.
+- **The window hands all of its keys to `handle_key` first**, in the capture phase. While the input is captured or the pointer is over the console, it keeps them, so no shortcut of the app runs. Without capturing, it leaves out everything with Super. It takes the focus when the pointer comes, and gives it back when the pointer leaves. Only those in `set_reserved_shortcuts` still do, such as leaving fullscreen.
 - **Modifiers alone, such as Ctrl+Alt, count when they are released**, and only if nothing else was pressed meanwhile. So Ctrl+Alt+Del never captures or releases.
 - **When the window loses the focus, capturing pauses.** All keys are released in the guest, and capturing goes on when the window has the focus again. A menu does the same.
 - **The last picture stays** after the connection ends, until there is a new one.
