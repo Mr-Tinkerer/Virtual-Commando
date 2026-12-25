@@ -343,6 +343,8 @@ fn id(args: &[&str]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::net::Shutdown;
+    use std::os::fd::OwnedFd;
     use std::os::unix::net::UnixListener;
 
     use super::*;
@@ -409,6 +411,10 @@ mod tests {
         let listener = UnixListener::bind(&socket).unwrap();
         assert_eq!(computer.0.service().status, CheckStatus::Ok);
         // The file stays behind when the service stops.
+        // Closing it is not enough, because programs that other tests start have
+        // it for a moment too.
+        let listener = UnixStream::from(OwnedFd::from(listener));
+        listener.shutdown(Shutdown::Both).unwrap();
         drop(listener);
         assert_eq!(computer.0.service().status, CheckStatus::Failed);
     }
