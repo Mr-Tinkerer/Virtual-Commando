@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Virtual Commando contributors
 
-//! Holds the pointer in place and tells how far the mouse moved. Guests without
+//! Keeps the pointer in the window, or holds it in place and tells how far the mouse moved. Guests without
 //! an absolute pointer need that. GTK has nothing for it, so this talks to the
 //! compositor or the X server itself.
 
@@ -17,6 +17,7 @@ use gtk::{gio, glib, graphene};
 use wayland_client::protocol::{wl_callback, wl_pointer, wl_registry, wl_surface};
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
 use wayland_protocols::wp::pointer_constraints::zv1::client::{
+    zwp_confined_pointer_v1::ZwpConfinedPointerV1,
     zwp_locked_pointer_v1::ZwpLockedPointerV1,
     zwp_pointer_constraints_v1::{Lifetime, ZwpPointerConstraintsV1},
 };
@@ -33,6 +34,17 @@ type OnMotion = Rc<dyn Fn(f64, f64)>;
 /// The pointer is free again when this is dropped.
 pub struct PointerLock(Backend);
 
+/// How much the pointer can still do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LockKind {
+    /// It moves in the window. Compositors then leave mouse buttons with a
+    /// modifier to the window, such as Super and the left button, which
+    /// otherwise move the window itself. Only on Wayland.
+    Confined,
+    /// It stays in place, and only the distance is known.
+    Locked,
+}
+
 enum Backend {
     Wayland {
         source: Option<glib::SourceId>,
@@ -47,11 +59,17 @@ enum Backend {
 
 impl PointerLock {
     /// `on_motion` gets the distance that the mouse moved.
-    pub fn new(widget: &gtk::Widget, on_motion: impl Fn(f64, f64) + 'static) -> Option<Self> {
+    pub fn new(
+        widget: &gtk::Widget,
+        kind: LockKind,
+        on_motion: impl Fn(f64, f64) + 'static,
+    ) -> Option<Self> {
         let surface = widget.native()?.surface()?;
         let on_motion: OnMotion = Rc::new(on_motion);
         if let Some(surface) = surface.downcast_ref::<WaylandSurface>() {
-            wayland_lock(surface, on_motion).map(Self)
+            wayland_lock(surface, kind, on_motion).map(Self)
+        } else if kind == LockKind::Confined {
+            None
         } else {
             let surface = surface.downcast_ref::<X11Surface>()?;
             Some(Self(x11_lock(widget, surface, on_motion)))
@@ -87,11 +105,13 @@ impl Drop for PointerLock {
 }
 
 struct Wayland {
+    kind: LockKind,
     surface: wl_surface::WlSurface,
     pointer: wl_pointer::WlPointer,
     constraints: Option<ZwpPointerConstraintsV1>,
     relative: Option<ZwpRelativePointerManagerV1>,
     lock: Option<ZwpLockedPointerV1>,
+    confinement: Option<ZwpConfinedPointerV1>,
     motion: Option<ZwpRelativePointerV1>,
     /// Given out after the queue is free again.
     moved: (f64, f64),
@@ -105,6 +125,9 @@ impl Wayland {
         if let Some(lock) = self.lock.take() {
             lock.destroy();
         }
+        if let Some(confinement) = self.confinement.take() {
+            confinement.destroy();
+        }
         if let Some(relative) = self.relative.take() {
             relative.destroy();
         }
@@ -114,7 +137,7 @@ impl Wayland {
     }
 }
 
-fn wayland_lock(surface: &WaylandSurface, on_motion: OnMotion) -> Option<Backend> {
+fn wayland_lock(surface: &WaylandSurface, kind: LockKind, on_motion: OnMotion) -> Option<Backend> {
     let display = surface.display().downcast::<WaylandDisplay>().ok()?;
     let pointer = display
         .default_seat()?
@@ -134,11 +157,13 @@ fn wayland_lock(surface: &WaylandSurface, on_motion: OnMotion) -> Option<Backend
     let state = Rc::new(RefCell::new((
         queue,
         Wayland {
+            kind,
             surface: surface.wl_surface()?,
             pointer,
             constraints: None,
             relative: None,
             lock: None,
+            confinement: None,
             motion: None,
             moved: (0.0, 0.0),
         },
@@ -220,6 +245,11 @@ impl Dispatch<wl_callback::WlCallback, ()> for Wayland {
         };
         let (surface, pointer) = (&state.surface, &state.pointer);
         let lifetime = Lifetime::Persistent;
+        if state.kind == LockKind::Confined {
+            let confined = constraints.confine_pointer(surface, pointer, None, lifetime, queue, ());
+            state.confinement = Some(confined);
+            return;
+        }
         state.lock = Some(constraints.lock_pointer(surface, pointer, None, lifetime, queue, ()));
         state.motion = Some(relative.get_relative_pointer(pointer, queue, ()));
     }
@@ -244,6 +274,7 @@ impl Dispatch<ZwpRelativePointerV1, ()> for Wayland {
 wayland_client::delegate_noop!(Wayland: ignore ZwpPointerConstraintsV1);
 wayland_client::delegate_noop!(Wayland: ignore ZwpRelativePointerManagerV1);
 wayland_client::delegate_noop!(Wayland: ignore ZwpLockedPointerV1);
+wayland_client::delegate_noop!(Wayland: ignore ZwpConfinedPointerV1);
 
 /// X11 has no lock. The pointer goes back to the middle before it gets out.
 fn x11_lock(widget: &gtk::Widget, surface: &X11Surface, on_motion: OnMotion) -> Backend {

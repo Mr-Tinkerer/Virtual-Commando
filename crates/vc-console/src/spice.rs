@@ -21,7 +21,7 @@ use crate::Scaling;
 use crate::frames::{Frames, PixelFormat, Surface};
 use crate::graphics_card::{Buffer, GraphicsCard};
 use crate::keys;
-use crate::pointer_lock::PointerLock;
+use crate::pointer_lock::{LockKind, PointerLock};
 use crate::view::{ConsoleFeatures, ConsoleState, ConsoleView, ConsoleViewImpl};
 
 /// While the user still drags the window, the guest does not have to follow.
@@ -85,7 +85,7 @@ mod imp {
         pub(super) pointer_at: Cell<(i32, i32)>,
         /// The guest takes positions and not only motions.
         pub(super) is_absolute: Cell<bool>,
-        pub(super) lock: RefCell<Option<PointerLock>>,
+        pub(super) lock: RefCell<Option<(LockKind, PointerLock)>>,
         /// The rest of a motion that was less than a pixel.
         pub(super) motion_rest: Cell<(f64, f64)>,
         pub(super) buttons: Cell<i32>,
@@ -319,22 +319,36 @@ mod imp {
         /// Holds the pointer if the guest only understands motions.
         pub(super) fn update_lock(&self) {
             let view = self.obj();
-            let is_needed = view.is_grabbed() && !self.is_absolute.get();
-            if !is_needed {
-                self.lock.take();
-            } else if self.lock.borrow().is_none() {
+            let takes_shortcuts = view.capture_settings().system_shortcuts;
+            let needed = if !view.is_grabbed() {
+                None
+            } else if !self.is_absolute.get() {
+                Some(LockKind::Locked)
+            } else if takes_shortcuts && view.holds_window_key() {
+                Some(LockKind::Confined)
+            } else {
+                None
+            };
+            let current = self.lock.borrow().as_ref().map(|(kind, _)| *kind);
+            if needed == current {
+                return;
+            }
+            // A window can only have one at a time.
+            self.lock.take();
+            if let Some(kind) = needed {
                 let lock = PointerLock::new(
                     view.upcast_ref(),
+                    kind,
                     glib::clone!(
                         #[weak(rename_to = imp)]
                         self,
                         move |x, y| imp.send_motion(x, y)
                     ),
                 );
-                if lock.is_none() {
+                if lock.is_none() && kind == LockKind::Locked {
                     tracing::warn!("This display cannot lock the pointer");
                 }
-                self.lock.replace(lock);
+                self.lock.replace(lock.map(|lock| (kind, lock)));
             }
             self.update_cursor();
         }
@@ -439,6 +453,9 @@ mod imp {
                 } else {
                     inputs.key_release(code);
                 }
+            }
+            if keys::moves_windows(&key) {
+                self.update_lock();
             }
         }
 

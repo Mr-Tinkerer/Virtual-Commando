@@ -554,6 +554,12 @@ impl ConsoleView {
         (self.class().as_ref().key)(self, key, is_pressed);
     }
 
+    /// Many desktops move or resize a window when it is clicked while one of
+    /// these keys is held.
+    pub(crate) fn holds_window_key(&self) -> bool {
+        self.imp().pressed.borrow().iter().any(keys::moves_windows)
+    }
+
     fn release_keys(&self) {
         let pressed = self.imp().pressed.borrow().clone();
         for key in pressed.into_iter().rev() {

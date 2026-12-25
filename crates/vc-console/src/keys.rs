@@ -12,8 +12,15 @@ pub const KEY_LEFTALT: u32 = 56;
 pub const KEY_PRINT: u32 = 99;
 pub const KEY_RIGHTALT: u32 = 100;
 pub const KEY_DELETE: u32 = 111;
+const KEY_LEFTMETA: u32 = 125;
+const KEY_RIGHTMETA: u32 = 126;
 /// F1 to F12.
 pub const KEY_F: [u32; 12] = [59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 87, 88];
+
+/// Whether desktops use this key together with the mouse to move windows.
+pub fn moves_windows(key: &u32) -> bool {
+    [KEY_LEFTMETA, KEY_RIGHTMETA, KEY_LEFTALT, KEY_RIGHTALT].contains(key)
+}
 
 /// The Linux code of a key that GTK reports. It is the same on X11 and Wayland.
 pub fn from_gtk(keycode: u32) -> u32 {
