@@ -129,8 +129,19 @@ impl VcHardwareEditor {
     }
 
     fn set_xml(&self, change: impl FnOnce()) {
-        self.imp().xml_is_broken.set(false);
+        let was_broken = self.imp().xml_is_broken.replace(false);
         change();
+        if was_broken {
+            // It may have missed a renaming. This can change the text, so it
+            // waits until the current event is over.
+            glib::idle_add_local_once(glib::clone!(
+                #[weak(rename_to = editor)]
+                self,
+                move || {
+                    editor.follow_rename();
+                }
+            ));
+        }
     }
 
     /// Asks libvirt's schema about the whole definition, because some parts

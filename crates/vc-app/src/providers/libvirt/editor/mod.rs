@@ -502,13 +502,38 @@ impl VcHardwareEditor {
         let is_same = saved(old.as_ref()) == saved(imp.state.borrow().as_ref());
         if is_same || self.has_changes() || imp.is_applying.get() {
             // Applying combines both, or says what does not fit together.
-            self.edited();
+            if !self.follow_rename() {
+                self.edited();
+            }
             return;
         }
         self.spawn(|editor| async move {
             // The call logs it if it fails.
             let _ = editor.read_edit().await;
         });
+    }
+
+    /// Shows the new names of the VM and its files next to the changes that are
+    /// not applied yet. Says whether there are any.
+    fn follow_rename(&self) -> bool {
+        let imp = self.imp();
+        // That text still has the old names. They follow once it can be read.
+        if imp.xml_is_broken.get() {
+            return false;
+        }
+        let state = imp.state.borrow().clone();
+        let saved = state.and_then(|state| state.inactive);
+        let is_new = match (saved, &mut *imp.edit.borrow_mut()) {
+            (Some(saved), Some(edit)) => edit.follow_rename(&saved),
+            _ => false,
+        };
+        if is_new {
+            tracing::debug!("The open settings took over the new names of the VM");
+            self.edited();
+            // The XML view does not follow by itself.
+            self.show_mode();
+        }
+        is_new
     }
 
     /// What is in a storage pool.

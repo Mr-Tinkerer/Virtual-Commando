@@ -22,6 +22,7 @@ use virtual_commando_xml::{
 
 use crate::domain::{DomainState, definition, has_managed_save, lookup, pending};
 use crate::error::{FIX_SETTINGS, detail, from_virt};
+use crate::rename::{renamed_since, renamed_so_far};
 
 const LIVE: u32 = sys::VIR_DOMAIN_AFFECT_LIVE;
 const CONFIG: u32 = sys::VIR_DOMAIN_AFFECT_CONFIG;
@@ -40,6 +41,8 @@ pub struct DomainEdit {
     /// The names of the disks, the images behind them, and the new sizes.
     disk_sizes: Vec<(String, Option<DiskSource>, u64)>,
     new_volumes: Vec<NewVolume>,
+    /// How many renamings of files it knows about.
+    renamed: usize,
 }
 
 /// A disk image that `apply_changes` creates.
@@ -60,7 +63,61 @@ impl DomainEdit {
             keep: Vec::new(),
             disk_sizes: Vec::new(),
             new_volumes: Vec::new(),
+            renamed: renamed_so_far(),
         }
+    }
+
+    pub(crate) fn read(connect: &Connect, id: &VmId) -> Result<Self, VcError> {
+        // Files that get new names in between count as renamed later.
+        let renamed = renamed_so_far();
+        let mut edit = Self::new(read_for_edit(connect, id)?);
+        edit.renamed = renamed;
+        Ok(edit)
+    }
+
+    /// Takes over the names that the app gave the VM and its files since the
+    /// edit started, so that they don't count as changes by another program.
+    /// `saved` is the stored definition. Says whether anything was different.
+    pub fn follow_rename(&mut self, saved: &DomainDef) -> bool {
+        let old = (self.base.clone(), self.definition.clone());
+        let so_far = renamed_so_far();
+        for files in renamed_since(self.renamed, self.base.uuid()) {
+            files.replace_in(&mut self.base);
+            files.replace_in(&mut self.definition);
+            for (_, source, _) in &mut self.disk_sizes {
+                source
+                    .iter_mut()
+                    .for_each(|source| files.replace_source(source));
+            }
+        }
+        self.renamed = so_far;
+        // Names that were edited as XML stay, and `apply` says if they clash.
+        if self.definition.title() == self.base.title() {
+            self.base.set_title(saved.title());
+            self.definition.set_title(saved.title());
+        }
+        if self.definition.name() == self.base.name() {
+            self.base.set_name(saved.name());
+            self.definition.set_name(saved.name());
+        }
+        // The app itself changes what waits in the same way.
+        let waiting = |definition: &DomainDef| {
+            let data = definition.app_data();
+            let names = (data.pending_rename, data.pending_file_name);
+            (names, data.rename_files, data.keep_files)
+        };
+        if waiting(&self.definition) == waiting(&self.base) {
+            for definition in [&mut self.base, &mut self.definition] {
+                let mut data = definition.app_data();
+                (
+                    (data.pending_rename, data.pending_file_name),
+                    data.rename_files,
+                    data.keep_files,
+                ) = waiting(saved);
+                definition.set_app_data(&data);
+            }
+        }
+        old != (self.base.clone(), self.definition.clone())
     }
 
     /// The definition that the edit started from.
@@ -275,6 +332,9 @@ pub fn apply(connect: &Connect, id: &VmId, edit: &DomainEdit) -> Result<ApplyRep
     let virt = |error: Error| from_virt(&error);
     let domain = lookup(connect, id).map_err(virt)?;
     let current = read_for_edit(connect, id)?;
+    let mut edit = edit.clone();
+    edit.follow_rename(&current);
+    let edit = &edit;
     let wanted = merge(&edit.base, &edit.definition, &current).map_err(conflict)?;
     check_identity(&current, &wanted)?;
     let changes = diff(&current, &wanted);

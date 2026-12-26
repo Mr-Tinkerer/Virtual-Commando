@@ -42,7 +42,7 @@ pub fn change(
     id: &VmId,
     change: impl FnOnce(&mut DomainDef),
 ) -> Result<(), VcError> {
-    let mut edit = DomainEdit::new(apply::read_for_edit(connect, id)?);
+    let mut edit = DomainEdit::read(connect, id)?;
     change(&mut edit.definition);
     let report = apply::apply(connect, id, &edit)?;
     for (change, outcome) in report.changes {

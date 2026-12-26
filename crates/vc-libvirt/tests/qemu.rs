@@ -2349,9 +2349,11 @@ fn files_get_new_names_with_their_vm() {
     );
 
     let exists = |path: &str| std::path::Path::new(path).exists();
+    let libvirt: &LibvirtConnection = connection.as_any().downcast_ref().unwrap();
     let mut before = NAME;
     // First those with the name of the VM but one, then all.
     for (now, all) in [(new.as_str(), false), (NAME, true)] {
+        let mut open = block_on(libvirt.edit(&id)).unwrap();
         let plan = block_on(connection.rename_plan(&id, now)).unwrap();
         let mut names = NewName::new(now);
         if all {
@@ -2364,11 +2366,17 @@ fn files_get_new_names_with_their_vm() {
         model.wait_for("the pending name", |model, _| {
             model.vms[&id].pending_rename.as_deref() == Some(now)
         });
+        // Changes that were open all the time can still be applied.
+        for mut disk in open.definition.disks_mut() {
+            disk.set_serial(Some(now));
+        }
         conformance::finish(&connection.finish_rename(&model.vms[&id])).unwrap();
         model.wait_for("the new name", |model, _| {
             let vm = &model.vms[&id];
             vm.name == now && vm.pending_rename.is_none()
         });
+        block_on(libvirt.apply_changes(&id, open)).unwrap();
+        assert!(definition().disks().all(|disk| disk.serial() == Some(now)));
         for file in &plan {
             let moved = applies(file);
             assert_eq!(moved, all || (file.follows && file.from != own));

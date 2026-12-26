@@ -83,9 +83,7 @@ impl LibvirtConnection {
     pub fn edit(&self, vm: &VmId) -> BoxFuture<'static, Result<DomainEdit, VcError>> {
         let id = vm.clone();
         let call = self.about(Call::read("read settings"), vm);
-        self.call(call, move |connect| {
-            Ok(DomainEdit::new(apply::read_for_edit(connect, &id)?))
-        })
+        self.call(call, move |connect| DomainEdit::read(connect, &id))
     }
 
     /// Stores the changes, and makes as many of them as possible in the

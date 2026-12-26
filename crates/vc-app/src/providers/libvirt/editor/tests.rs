@@ -445,6 +445,53 @@ fn applied_changes_reach_the_vm() {
 }
 
 #[gtk::test]
+fn changes_that_are_not_applied_survive_a_renaming() {
+    let setup = Setup::new(None);
+    let editor = &setup.editor;
+    let imp = editor.imp();
+    let context = glib::MainContext::default();
+    let rename = |title: &str| {
+        let vm = editor.vm();
+        let provider = vm.connection().unwrap().provider().unwrap();
+        context
+            .block_on(provider.rename(&vm.id(), title, None))
+            .unwrap();
+        wait_until(|| vm.display_name() == title);
+        settle();
+    };
+    let shown = || {
+        let row: adw::ActionRow = setup.find_row("Display Name (title)").unwrap();
+        row.subtitle().unwrap_or_default()
+    };
+    editor.change(|edit| edit.definition.set_description(Some("Mine")));
+    rename("Sigma");
+    assert_eq!(shown(), "Sigma");
+    assert_eq!(imp.unsaved.borrow().len(), 1);
+
+    // Also in the XML, and after a text that cannot be read.
+    editor.show_xml_mode();
+    settle();
+    let view: VcXmlView = imp.xml_view.get();
+    rename("Tau");
+    let text = view.text();
+    assert!(text.contains("<title>Tau</title>"), "{text}");
+    view.type_text("<title>");
+    settle();
+    rename("Upsilon");
+    assert_eq!(view.text(), "<title>");
+    view.type_text(&text);
+    settle();
+    let text = view.text();
+    assert!(text.contains("<title>Upsilon</title>"), "{text}");
+    assert_eq!(imp.unsaved.borrow().len(), 1);
+
+    assert!(context.block_on(editor.apply()));
+    settle();
+    assert_eq!(setup.definition().title(), Some("Upsilon"));
+    assert_eq!(setup.definition().description(), Some("Mine"));
+}
+
+#[gtk::test]
 fn a_disk_that_cannot_grow_stops_the_restart() {
     let setup = Setup::new(None);
     let view = VcMainView::new(Rc::new(Library::new(ProviderRegistry::new())));
