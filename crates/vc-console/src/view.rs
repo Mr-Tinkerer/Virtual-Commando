@@ -106,6 +106,7 @@ mod imp {
         /// The window lost the focus, and capturing goes on when it is back.
         pub(super) suspended: Cell<Option<Grab>>,
         pub(super) has_pointer: Cell<bool>,
+        pub(super) pointer: gtk::EventControllerMotion,
         /// What had the focus before the pointer came.
         pub(super) old_focus: glib::WeakRef<gtk::Widget>,
         /// The keys that the guest believes are held down.
@@ -201,7 +202,7 @@ mod imp {
                 move |_| view.imp().focus_left()
             ));
             view.add_controller(focus);
-            let motion = gtk::EventControllerMotion::new();
+            let motion = &self.pointer;
             motion.connect_enter(glib::clone!(
                 #[weak]
                 view,
@@ -218,7 +219,7 @@ mod imp {
                 view,
                 move |_| view.pointer_left()
             ));
-            view.add_controller(motion);
+            view.add_controller(motion.clone());
             view.connect_scale_factor_notify(|view| view.queue_resize());
         }
     }
@@ -784,6 +785,12 @@ impl ConsoleView {
             ((pixels.round() - pixels) / scale) as f32
         };
         area.offset_r(shift(point.x(), x), shift(point.y(), y))
+    }
+
+    /// Tells about the pointer over the console, for as long as the console
+    /// exists.
+    pub(crate) fn pointer_controller(&self) -> gtk::EventControllerMotion {
+        self.imp().pointer.clone()
     }
 
     pub(crate) fn placement(&self) -> Option<Placement> {
