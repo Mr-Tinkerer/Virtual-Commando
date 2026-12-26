@@ -15,7 +15,8 @@ pub struct DeletePlan {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VmFile {
     pub kind: VmFileKind,
-    /// Its path on the host. Empty when only the provider knows it.
+    /// Its path on the host. Empty when only the provider knows it. With a `/`
+    /// at the end, it is a folder that goes with everything in it.
     pub path: String,
     /// The space it takes up, in bytes, if the host can tell.
     pub size: Option<u64>,
@@ -57,6 +58,9 @@ pub enum KeepReason {
     /// The provider could not find out whether a file in this storage pool or
     /// folder needs it.
     UncheckedFiles(String),
+    /// It is a folder with this in it, which is something else. `None` if the
+    /// provider could not find out what is in it.
+    OtherContents(Option<String>),
     /// It is not there any more.
     Missing,
     /// The provider cannot delete it, such as a network disk.

@@ -246,6 +246,9 @@ fn add_row(list: &gtk::ListBox, file: &VmFile) -> gtk::CheckButton {
     ];
     let facts: Vec<String> = facts.into_iter().flatten().collect();
     let mut lines = vec![facts.join(" · ")];
+    if file.path.ends_with('/') {
+        lines.push(gettext("The whole folder goes, with everything in it"));
+    }
     lines.extend(file.keep.as_ref().map(reason));
     lines.retain(|line| !line.is_empty());
 
@@ -281,6 +284,10 @@ fn reason(keep: &KeepReason) -> String {
         KeepReason::UncheckedFiles(place) => {
             gettext("Can't tell whether a file in “{place}” needs it").replace("{place}", place)
         }
+        KeepReason::OtherContents(Some(name)) => {
+            gettext("“{name}” is in it too").replace("{name}", name)
+        }
+        KeepReason::OtherContents(None) => gettext("Can't tell whether other files are in it"),
         KeepReason::Missing => gettext("It does not exist any more"),
         KeepReason::OutOfReach => gettext("It can't be deleted from here"),
     }

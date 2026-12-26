@@ -344,7 +344,7 @@ In the VM tab press **Ctrl+M** → name it → experiment → **Snapshots** view
 Drag an `.ova` onto the window → Import wizard → check the hardware mapping → **Import** → job runs in the sidebar → VM appears in the library → first boot opens its console.
 
 ### 4.5 Delete a VM
-"⋮" → **Delete…** → `AdwAlertDialog` listing every file that will be removed, each with a checkbox (disks ticked unless shared with other VMs or used as a backing file, NVRAM and TPM state ticked unless another VM uses them) and total size → **Delete** (destructive). Running VMs must be forced off first, and the dialog says so.
+"⋮" → **Delete…** → `AdwAlertDialog` listing every file that will be removed, each with a checkbox (disks ticked unless shared with other VMs or used as a backing file, NVRAM and TPM state ticked unless another VM uses them; a TPM folder that the user chose goes as a whole, so the dialog says so and doesn't tick it if other files are in it or the app can't tell) and total size → **Delete** (destructive). Running VMs must be forced off first, and the dialog says so.
 
 ### 4.6 VM context menu (right-click / "⋮")
 The "⋮" menu leaves out Open in New Tab and the power actions, because the header has them already.

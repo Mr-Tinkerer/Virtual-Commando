@@ -72,6 +72,18 @@ pub fn plan(connect: &Connect, id: &VmId) -> Result<DeletePlan, VcError> {
                 keep: users.reason_to_keep(path),
             }));
         }
+        // libvirt deletes a folder that the user chose as a whole.
+        let tpm = files.iter_mut().find(|it| it.kind == VmFileKind::TpmState);
+        let mut storages = definition.tpms().filter_map(|tpm| tpm.storage());
+        if let Some(file) = tpm
+            && storages.any(|it| matches!(it, TpmStorage::Folder(path) if path == file.path))
+        {
+            file.keep = file
+                .keep
+                .take()
+                .or_else(|| users.other_contents(&file.path));
+            file.path = format!("{}/", file.path.trim_end_matches('/'));
+        }
     }
     Ok(DeletePlan {
         files,
@@ -374,6 +386,39 @@ impl Users {
         self.unknown.clone()
     }
 
+    /// Whether the folder of a TPM has anything else in it. Only what swtpm is
+    /// known to write there belongs to the TPM.
+    fn other_contents(&self, folder: &str) -> Option<KeepReason> {
+        // libvirt has no way to list all files on another host.
+        if !self.is_local {
+            return Some(KeepReason::OtherContents(None));
+        }
+        let read = || -> io::Result<Vec<String>> {
+            let mut others = Vec::new();
+            for entry in std::fs::read_dir(folder)? {
+                let entry = entry?;
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !entry.file_type()?.is_file() || !is_of_swtpm(&name) {
+                    others.push(name);
+                }
+            }
+            Ok(others)
+        };
+        match read() {
+            // Always the same one, because the plan is compared later.
+            Ok(others) => {
+                let first = others.into_iter().min()?;
+                Some(KeepReason::OtherContents(Some(first)))
+            }
+            // Also if it is missing. The host may not be this computer after
+            // all, such as with a forwarded socket.
+            Err(error) => {
+                tracing::warn!("Cannot look into the folder of a TPM: {error}");
+                Some(KeepReason::OtherContents(None))
+            }
+        }
+    }
+
     /// Whether anything apart from the VM and its files at `own` may need it.
     pub fn is_needed_outside(&self, path: &str, own: &HashSet<String>) -> bool {
         let path = self.normal(path);
@@ -383,6 +428,13 @@ impl Users {
             || self.vm_with(&path).is_some()
             || overlays.is_some_and(|all| !all.iter().all(is_own))
     }
+}
+
+/// The names of the files that swtpm makes for the TPM of a VM.
+fn is_of_swtpm(name: &str) -> bool {
+    let states = ["tpm-00.", "tpm2-00.", "TMP-00.", "TMP2-00."];
+    let state = states.iter().find_map(|start| name.strip_prefix(start));
+    name == ".lock" || matches!(state, Some("permall" | "volatilestate" | "savestate"))
 }
 
 fn name_of(definition: &DomainDef) -> String {
@@ -632,5 +684,38 @@ fn undefine(
                 .map_err(|error| from_virt(&error).with_detail(detail(&error)))?;
             Err(invalid_state())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_folder_of_a_tpm_may_have_other_files() {
+        let folder = std::env::temp_dir().join(format!("vc-tpm-folder-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.to_str().unwrap();
+        let mut users = Users {
+            is_local: true,
+            ..Users::default()
+        };
+        let other = |name: &str| Some(KeepReason::OtherContents(Some(name.into())));
+        for name in [".lock", "tpm2-00.permall", "tpm-00.volatilestate"] {
+            std::fs::write(folder.join(name), "").unwrap();
+        }
+        assert_eq!(users.other_contents(path), None);
+        std::fs::write(folder.join("tpm2-00.permall.qcow2"), "").unwrap();
+        assert_eq!(users.other_contents(path), other("tpm2-00.permall.qcow2"));
+        // A folder with such a name is not of swtpm.
+        std::fs::create_dir(folder.join("TMP2-00.permall")).unwrap();
+        assert_eq!(users.other_contents(path), other("TMP2-00.permall"));
+
+        users.is_local = false;
+        let unknown = Some(KeepReason::OtherContents(None));
+        assert_eq!(users.other_contents(path), unknown);
+        std::fs::remove_dir_all(&folder).unwrap();
+        users.is_local = true;
+        assert_eq!(users.other_contents(path), unknown);
     }
 }

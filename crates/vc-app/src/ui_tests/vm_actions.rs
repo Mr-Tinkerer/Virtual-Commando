@@ -300,7 +300,8 @@ fn addresses_show_while_the_vm_runs() {
     wait_until(|| !row.is_visible());
 }
 
-/// Two disks, of which the second is shared, and the UEFI settings.
+/// Three disks, of which the second is shared and the third is missing, the UEFI
+/// settings, and a TPM in a folder with something else.
 fn files() -> DeletePlan {
     let disk = |target: &str, keep| VmFile {
         kind: VmFileKind::Disk(target.into()),
@@ -318,6 +319,12 @@ fn files() -> DeletePlan {
                 path: "/nvram/web.fd".into(),
                 size: None,
                 keep: None,
+            },
+            VmFile {
+                kind: VmFileKind::TpmState,
+                path: "/data/tpm/".into(),
+                size: None,
+                keep: Some(KeepReason::OtherContents(Some("disk.img".into()))),
             },
         ],
         snapshots: 1,
@@ -356,7 +363,11 @@ fn deleting_a_vm_lists_its_files() {
     assert!(has_text(&dialog, "Frees 2 GiB"));
     let checks = checks(dialog.upcast_ref());
     let ticked: Vec<bool> = checks.iter().map(CheckButtonExt::is_active).collect();
-    assert_eq!(ticked, [true, false, false, true]);
+    assert_eq!(ticked, [true, false, false, true, false]);
+    assert!(has_text(
+        &dialog,
+        "/data/tpm/\nThe whole folder goes, with everything in it\n“disk.img” is in it too"
+    ));
     assert!(checks[1].is_sensitive() && !checks[2].is_sensitive());
     checks[1].set_active(true);
     assert_eq!(dialog.response_label("delete"), "_Delete VM and 2 Disks");

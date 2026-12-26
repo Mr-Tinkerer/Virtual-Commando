@@ -185,7 +185,10 @@ fn firmware_and_tpm_files_that_others_need_are_flagged() {
         let files = host.plan(vm).files.into_iter();
         files.map(|file| file.keep).collect()
     };
-    assert_eq!(reasons(&host, &one), [None, None]);
+    // Nobody can tell what is in a folder on another host, and it goes as a whole.
+    let unknown = Some(KeepReason::OtherContents(None));
+    assert_eq!(reasons(&host, &one), [None, unknown]);
+    assert_eq!(plan.files[1].path, "/tpm/one/");
 
     // The same file, and a file in the folder.
     let two = host.vm_with_firmware("nvram-two", &nvram("one"), &source("file", "/tpm/one/two"));

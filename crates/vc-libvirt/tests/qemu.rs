@@ -1175,6 +1175,47 @@ fn a_vm_is_deleted_with_its_files() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// libvirt deletes the folder with everything in it.
+#[test]
+#[ignore = "needs QEMU"]
+fn the_folder_of_a_tpm_stays_with_other_files() {
+    let folder = std::env::temp_dir().join(format!("{NAME}-tpm"));
+    std::fs::create_dir_all(&folder).unwrap();
+    let image = folder.join("disk.img");
+    std::fs::write(&image, "data").unwrap();
+    let path = folder.to_str().unwrap();
+    let xml = format!(
+        "<domain type='qemu'><name>{NAME}-tpm</name><memory unit='MiB'>64</memory>\
+         <os><type machine='q35'>hvm</type></os><devices><tpm model='tpm-crb'>\
+         <backend type='emulator' version='2.0'><source type='dir' path='{path}'/></backend>\
+         </tpm></devices></domain>"
+    );
+    let connect_directly = Connect::open(Some(uri().as_str())).unwrap();
+    for has_image in [true, false] {
+        let vm = TestVm(connect_directly.define_domain_xml(&xml).unwrap());
+        let id = vm.id();
+        let (connection, mut model) = connect();
+        block_on(connection.power(&id, PowerAction::Start)).unwrap();
+        model.wait_for_state(&id, VmState::Running);
+        block_on(connection.power(&id, PowerAction::ForceOff)).unwrap();
+        model.wait_for_state(&id, VmState::Off);
+
+        let plan = block_on(connection.delete_plan(&id)).unwrap();
+        let name = has_image.then(|| Some("disk.img".to_owned()));
+        assert_eq!(plan.files[0].kind, VmFileKind::TpmState);
+        assert_eq!(plan.files[0].keep, name.map(KeepReason::OtherContents));
+        // As the dialog ticks them.
+        let files = plan.files.into_iter().filter(|file| file.keep.is_none());
+        let summary = model.vms[&id].clone();
+        conformance::finish(&connection.delete(&summary, files.collect())).unwrap();
+        model.wait_for("the removal", |model, _| !model.vms.contains_key(&id));
+        assert_eq!(folder.exists(), has_image);
+        if has_image {
+            std::fs::remove_file(&image).unwrap();
+        }
+    }
+}
+
 /// libvirt only knows what was in a pool when it last looked there.
 #[test]
 #[ignore = "needs QEMU"]
