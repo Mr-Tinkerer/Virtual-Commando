@@ -628,7 +628,7 @@ impl ConsoleView {
         );
     }
 
-    /// Types a text as if the VM had the same keyboard layout as this
+    /// Types a text as if the VM had the keyboard layout that is active on this
     /// computer. Returns how many characters that has no keys for.
     pub fn type_text(&self, text: &str) -> usize {
         if !self.is_connected() {
