@@ -197,11 +197,14 @@ fn with_original_cpu(domain: &Domain, live: &DomainDef, inactive: &DomainDef) ->
 /// The state, and the reason for it.
 fn state(domain: &Domain) -> Result<(VmState, String), Error> {
     let (state, reason) = domain.state()?;
+    let reason = reason_name(&format!("{reason:?}"));
     let state = match state.known() {
         Some(State::Running | State::Blocked) => VmState::Running,
         Some(State::Paused) => VmState::Paused,
         Some(State::PMSuspended) => VmState::Asleep,
         Some(State::Shutdown) => VmState::ShuttingDown,
+        // The other state for a crash is only for VMs that libvirt keeps then.
+        Some(State::Shutoff) if reason == "crashed" => VmState::Crashed,
         Some(State::Shutoff) => VmState::Off,
         Some(State::Crashed) => VmState::Crashed,
         Some(State::NoState) => VmState::Unknown,
@@ -209,7 +212,7 @@ fn state(domain: &Domain) -> Result<(VmState, String), Error> {
         None if state.to_raw() == u32::MAX => return Err(Error::last_error()),
         None => VmState::Unknown,
     };
-    Ok((state, reason_name(&format!("{reason:?}"))))
+    Ok((state, reason))
 }
 
 /// `Known(Shutoff(Known(Crashed)))` is "crashed".

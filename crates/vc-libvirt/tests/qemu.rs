@@ -117,6 +117,44 @@ fn spice_console_opens_several_times() {
     assert_eq!(error.kind(), ErrorKind::ConnectionLost, "{error:?}");
 }
 
+/// What the console shows of a VM that is not running depends on this.
+#[test]
+#[ignore = "needs QEMU"]
+fn a_crash_and_a_saved_state_are_not_just_off() {
+    let vm = TestVm::define();
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    let start = |model: &mut Model| {
+        block_on(connection.power(&id, PowerAction::Start)).unwrap();
+        model.wait_for_state(&id, VmState::Running);
+    };
+    let stopped = |model: &mut Model| {
+        model.wait_for("the end", |model, _| !model.vms[&id].state.is_active());
+        let vm = &model.vms[&id];
+        (vm.state, vm.has_saved_state)
+    };
+
+    start(&mut model);
+    block_on(connection.power(&id, PowerAction::ForceOff)).unwrap();
+    assert_eq!(stopped(&mut model), (VmState::Off, false));
+
+    // Never off without the saved state, not even for a moment.
+    for _ in 0..5 {
+        start(&mut model);
+        block_on(connection.power(&id, PowerAction::Save)).unwrap();
+        assert_eq!(stopped(&mut model), (VmState::Off, true));
+    }
+
+    start(&mut model);
+    let killed = Command::new("pkill")
+        .args(["-KILL", "-f", &format!("guest={NAME},")])
+        .status()
+        .expect("this test needs pkill");
+    assert!(killed.success());
+    assert_eq!(stopped(&mut model), (VmState::Crashed, false));
+    start(&mut model);
+}
+
 /// Encrypts a password for a SPICE display, with the program of OpenSSL.
 fn encrypted(password: &str, public_key: &[u8]) -> Vec<u8> {
     let key = std::env::temp_dir().join(format!("{NAME}.der"));
