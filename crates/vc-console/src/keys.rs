@@ -9,6 +9,7 @@ pub const KEY_BACKSPACE: u32 = 14;
 pub const KEY_LEFTCTRL: u32 = 29;
 pub const KEY_LEFTSHIFT: u32 = 42;
 pub const KEY_LEFTALT: u32 = 56;
+pub const KEY_CAPSLOCK: u32 = 58;
 pub const KEY_PRINT: u32 = 99;
 pub const KEY_RIGHTALT: u32 = 100;
 pub const KEY_DELETE: u32 = 111;

@@ -474,6 +474,15 @@ mod imp {
             }
         }
 
+        fn has_caps_lock(&self) -> bool {
+            // What the guest shows with the light of the keyboard.
+            self.inputs().is_some_and(|inputs| {
+                let locks =
+                    spice::KeyboardModifiersFlags::from_bits_truncate(inputs.key_modifiers());
+                locks.contains(spice::KeyboardModifiersFlags::CAPS)
+            })
+        }
+
         fn grab_changed(&self) {
             let view = self.obj();
             if !view.is_grabbed() && !view.is_mouse_locked() {
@@ -981,12 +990,13 @@ impl SpiceConsole {
         else {
             return;
         };
+        let mut caps_lock = keyboard.is_caps_locked();
+        if self.sets_caps_lock_later(caps_lock) {
+            caps_lock = self.imp().has_caps_lock();
+        }
         let mut locks = spice::KeyboardModifiersFlags::empty();
         for (is_on, lock) in [
-            (
-                keyboard.is_caps_locked(),
-                spice::KeyboardModifiersFlags::CAPS,
-            ),
+            (caps_lock, spice::KeyboardModifiersFlags::CAPS),
             (keyboard.is_num_locked(), spice::KeyboardModifiersFlags::NUM),
             (
                 keyboard.is_scroll_locked(),
