@@ -75,6 +75,9 @@ impl VcVm {
         let old = self.imp().summary.replace(Some(summary));
         let old = old.expect("set by new()");
         self.update_saved_picture(Status::of(&old));
+        if !self.status().has_picture() {
+            self.imp().last_picture.take();
+        }
         self.emit_by_name::<()>("changed", &[]);
         old
     }

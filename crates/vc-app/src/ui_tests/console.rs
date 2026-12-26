@@ -171,6 +171,62 @@ fn the_last_picture_outlives_its_tab() {
     assert!(vm.last_picture().is_none());
 }
 
+/// Shows a picture on its screen, as if the VM had drawn it in this run.
+fn draw(app: &App, vm: &VcVm) -> VcConsolePage {
+    let console = console(app);
+    console.imp().run.replace(vm.with(|vm| vm.run.clone()));
+    console.screen().show_picture(&picture());
+    console
+}
+
+#[gtk::test]
+fn the_screen_of_a_vm_that_is_off_is_black() {
+    let (app, vm, id) = open_vm(VmState::Running);
+    let start = |run: &str| {
+        app.host.change_vm(&id, |vm| {
+            vm.state = VmState::Running;
+            vm.run = Some(run.into());
+        });
+        settle();
+    };
+    let stop = |state: VmState| {
+        app.host.change_vm(&id, |vm| {
+            vm.state = state;
+            vm.run = None;
+        });
+        settle();
+    };
+    let size = |console: &VcConsolePage| console.screen().guest_size();
+
+    let page = draw(&app, &vm);
+    stop(VmState::Off);
+    assert_eq!(size(&page), (0, 0));
+    assert!(vm.last_picture().is_none());
+
+    // The VM turns off after its tab is closed.
+    start("2");
+    draw(&app, &vm);
+    app.run("win.close-tab");
+    settle();
+    assert!(vm.last_picture().is_some());
+    stop(VmState::Off);
+    assert!(vm.last_picture().is_none());
+    app.view.open(Node::Vm(vm.clone()), true);
+    settle();
+    assert_eq!(size(&console(&app)), (0, 0));
+
+    // The picture of a crash can show what went wrong.
+    start("3");
+    let page = draw(&app, &vm);
+    stop(VmState::Crashed);
+    assert_eq!(size(&page), (64, 48));
+    app.run("win.close-tab");
+    settle();
+    app.view.open(Node::Vm(vm.clone()), true);
+    settle();
+    assert_eq!(size(&console(&app)), (64, 48));
+}
+
 #[gtk::test]
 fn the_sysrq_entries_explain_themselves() {
     let (app, _, _) = open_vm(VmState::Running);

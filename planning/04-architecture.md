@@ -467,7 +467,7 @@ A subclass implements `ConsoleViewImpl` (`open`, `close`, `key`, `grab_changed`,
 - **Modifiers alone, such as Ctrl+Alt, count when they are released**, and only if nothing else was pressed meanwhile. So Ctrl+Alt+Del never captures or releases.
 - **No widget may be removed while GTK moves the pointer or the focus.** A handler for `enter`, `leave`, `has-focus` or `grab-changed` can run in the middle of that, and GTK crashes if a widget that it goes to or comes from has no parent any more. So the console page rebuilds its hint only after the event (`input_changed`).
 - **When the window loses the focus, capturing pauses.** All keys are released in the guest, and capturing goes on when the window has the focus again. A menu does the same.
-- **The last picture stays** after the connection ends, until there is a new one.
+- **The last picture stays** after the connection ends, until there is a new one or `clear_picture` is called.
 
 The app reads `features` to show or hide menu items. That is how "USB redirection needs SPICE · Switch this VM to SPICE" appears only for libmks (Beta) consoles, without the tab knowing which backend it has.
 
@@ -521,6 +521,7 @@ The app reads `features` to show or hide menu items. That is how "USB redirectio
 
 - **It connects when the tab is first looked at** and stays connected while the tab is open, also when another tab is in front.
 - **When the connection breaks while the VM runs,** the last picture stays below a Reconnect banner. If the connection to the host was gone too, it reconnects by itself as soon as the host is back.
+- **When the VM stops,** `Status::has_picture` decides whether the last picture stays: not if the VM is off, but if it is suspended or crashed. A VM counts as crashed also if libvirt says that it is shut off with the reason "crashed". That is the usual state after QEMU died or the guest panicked. `VcVm` drops its copy of the picture by the same rule, so that a new tab does not bring it back.
 - **A display with a password asks for it.** `virDomainOpenGraphicsFD` is called without `VIR_DOMAIN_OPEN_GRAPHICS_SKIPAUTH`, for every VM, because `qemu.conf` can set a password that the XML does not show. The first try has no password. If the display refuses that, the state is `ConsoleState::NeedsPassword`, and the form of `console/login.rs` covers the screen. With SASL it also asks for a user name (not tested with a real host yet).
 - **The password is remembered in memory, by the `VcVm`,** until the app closes or the display refuses it. So a restart of the VM, a Reconnect and a new tab don't ask again. It never goes to the disk or into the log.
 - **Fullscreen uses the same widget.** The window hides everything around it, so there is no second connection.

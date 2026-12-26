@@ -520,17 +520,21 @@ impl VcConsolePage {
         ));
     }
 
-    /// The last picture of a VM that turned off, unless its saved state is gone.
+    /// When the VM stops, its last picture stays only if it still says something,
+    /// see `Status::has_picture`.
     fn update_picture(&self) {
         let imp = self.imp();
-        let is_suspended = self.vm().status() == Status::Suspended;
+        let status = self.vm().status();
+        let is_suspended = status == Status::Suspended;
         let was_suspended = imp.was_suspended.replace(is_suspended);
         if self.is_active() {
             return;
         }
-        self.keep_picture();
+        if status.has_picture() {
+            self.keep_picture();
+        }
         imp.run.take();
-        if was_suspended && !is_suspended {
+        if !status.has_picture() || (was_suspended && !is_suspended) {
             imp.screen.clear_picture();
         }
     }

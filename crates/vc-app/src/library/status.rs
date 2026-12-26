@@ -31,6 +31,13 @@ impl Status {
         }
     }
 
+    /// Whether the last picture of its screen still says something about it. A
+    /// suspended VM goes on from there, and after a crash it can show what went
+    /// wrong.
+    pub fn has_picture(self) -> bool {
+        self != Self::Off
+    }
+
     pub fn text(self) -> String {
         match self {
             Self::Running => gettext("Running"),
