@@ -5,8 +5,9 @@
 //! and everything that the user sees is done here.
 
 use std::cell::{Cell, RefCell};
-use std::os::fd::{AsRawFd, BorrowedFd, IntoRawFd, OwnedFd};
+use std::os::fd::IntoRawFd;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gettextrs::gettext;
@@ -21,9 +22,10 @@ use virtual_commando_core::{
 
 use crate::Scaling;
 use crate::frames::{Frames, PixelFormat, Surface};
-use crate::graphics_card::{Buffer, GraphicsCard};
+use crate::graphics_card::GraphicsCard;
 use crate::keys;
 use crate::pointer_lock::{LockKind, PointerLock};
+use crate::scanout::{self, Buffer, Layout};
 use crate::view::{ConsoleFeatures, ConsoleState, ConsoleView, ConsoleViewImpl};
 
 /// While the user still drags the window, the guest does not have to follow.
@@ -32,8 +34,6 @@ const RESIZE_AFTER: Duration = Duration::from_millis(250);
 const SMALLEST_GUEST: (i32, i32) = (320, 200);
 /// How far a touchpad scrolls for one step of a mouse wheel.
 const SCROLL_STEP: f64 = 40.0;
-/// The compositor and the driver agree on the rest. SPICE does not tell.
-const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
 
 mod imp {
     use super::*;
@@ -82,6 +82,8 @@ mod imp {
         /// Tells the picture that is wanted from older ones.
         pub(super) reading: Cell<u32>,
         pub(super) scanout_is_logged: Cell<bool>,
+        /// GTK is known to show pictures of this kind.
+        pub(super) shown_layout: RefCell<Option<Layout>>,
         /// The part of the picture that the first monitor shows.
         pub(super) monitor: Cell<Option<(u32, u32, u32, u32)>>,
         pub(super) pointer: RefCell<Option<Pointer>>,
@@ -442,6 +444,7 @@ mod imp {
             self.stop_reading();
             self.graphics_card.take();
             self.scanout_is_logged.set(false);
+            self.shown_layout.take();
             self.draw_is_pending.set(false);
             self.buttons.set(0);
             self.asked_size.set((0, 0));
@@ -757,19 +760,18 @@ impl SpiceConsole {
             imp.draw_done();
             return;
         }
-        let Some(scanout) = display.gl_scanout() else {
-            imp.draw_done();
-            return;
+        let (buffer, is_flipped) = match scanout::of(display) {
+            Some(Ok(scanout)) => scanout,
+            Some(Err(error)) => return self.cannot_show("", error.to_string()),
+            None => return imp.draw_done(),
         };
+        if !imp.scanout_is_logged.replace(true) {
+            log_first(&buffer.layout);
+        }
+        let buffer = Arc::new(buffer);
         let Some(card) = imp.graphics_card.borrow().clone() else {
-            self.show_directly(&scanout);
-            return;
+            return self.show_directly(&buffer, is_flipped, None);
         };
-        let buffer = match buffer_of(&scanout) {
-            Ok(buffer) => buffer,
-            Err(detail) => return self.cannot_show(detail),
-        };
-        let is_flipped = !scanout.y0_top();
         imp.stop_reading();
         imp.is_reading.set(true);
         let reading = imp.reading.get();
@@ -780,7 +782,12 @@ impl SpiceConsole {
             display,
             async move {
                 let node = card.node().display().to_string();
-                let read = gio::spawn_blocking(move || card.read(&buffer)).await;
+                let read = gio::spawn_blocking(glib::clone!(
+                    #[strong]
+                    buffer,
+                    move || card.read(&buffer)
+                ))
+                .await;
                 let imp = view.imp();
                 if imp.reading.get() != reading {
                     return;
@@ -788,18 +795,26 @@ impl SpiceConsole {
                 imp.is_reading.set(false);
                 match read {
                     Ok(Ok(texture)) => {
-                        view.log_scanout(&scanout, &node);
+                        view.log_shown(&buffer.layout, &node);
                         view.show_scanout(texture, is_flipped);
                     }
                     failed => {
-                        let error = match failed {
-                            Ok(Err(error)) => error.to_string(),
-                            _ => "the thread stopped".into(),
+                        let (step, error) = match failed {
+                            Ok(Err(failed)) => (failed.step, failed.error.to_string()),
+                            _ => ("thread", "it stopped".into()),
                         };
-                        tracing::warn!(node, error, "Could not read the picture");
+                        tracing::warn!(
+                            node,
+                            step,
+                            error,
+                            mesa = scanout::mesa_version(),
+                            "Could not read the picture"
+                        );
                         // GTK may still be able to show it.
                         imp.graphics_card.take();
-                        view.show_directly(&scanout);
+                        imp.shown_layout.take();
+                        let before = format!("{node}: {step}: {error}");
+                        view.show_directly(&buffer, is_flipped, Some(before));
                     }
                 }
                 if view.is_mapped() && imp.scanout_is_old.take() {
@@ -809,12 +824,35 @@ impl SpiceConsole {
         ));
     }
 
-    /// Without a copy. That only works if GTK draws on the same graphics card.
-    fn show_directly(&self, scanout: &spice::GlScanout) {
-        self.log_scanout(scanout, "");
-        match scanout_texture(&self.display(), scanout) {
-            Ok(texture) => self.show_scanout(texture, !scanout.y0_top()),
-            Err(detail) => self.cannot_show(detail),
+    /// Without a copy. That only works if GTK can use the memory of the graphics
+    /// card that the VM draws on. `before` is why the copy failed.
+    fn show_directly(&self, buffer: &Arc<Buffer>, is_flipped: bool, before: Option<String>) {
+        let imp = self.imp();
+        let layout = &buffer.layout;
+        let shown = scanout::texture(&self.display(), buffer).and_then(|texture| {
+            // This takes a while, so not for every picture.
+            let is_known = imp.shown_layout.borrow().as_ref() == Some(layout);
+            if is_known || scanout::is_readable(&texture) {
+                Ok(texture)
+            } else {
+                Err("cannot read the picture".into())
+            }
+        });
+        match shown {
+            Ok(texture) => {
+                self.log_shown(layout, "");
+                self.show_scanout(texture, is_flipped);
+            }
+            Err(error) => {
+                tracing::warn!(
+                    error,
+                    mesa = scanout::mesa_version(),
+                    "GTK could not show the picture"
+                );
+                let mut message = before.map_or_else(String::new, |before| before + "\n");
+                message += &format!("GTK: {error}\n{layout}");
+                self.cannot_show(&layout.format_name(), message);
+            }
         }
     }
 
@@ -831,7 +869,7 @@ impl SpiceConsole {
         }
     }
 
-    fn cannot_show(&self, detail: ErrorDetail) {
+    fn cannot_show(&self, format: &str, message: String) {
         let imp = self.imp();
         imp.draw_done();
         imp.finish(Some(
@@ -841,19 +879,25 @@ impl SpiceConsole {
                     "This computer’s graphics card cannot show the picture of this virtual machine. Turn off OpenGL in its display settings.",
                 ),
             )
-            .with_detail(detail),
+            .with_detail(ErrorDetail {
+                message,
+                source: "dmabuf".into(),
+                code: format.into(),
+            }),
         ));
     }
 
-    /// Only the first picture of a connection.
-    fn log_scanout(&self, scanout: &spice::GlScanout, node: &str) {
-        if !self.imp().scanout_is_logged.replace(true) {
+    /// Only the first picture of its kind. `node` is empty if it was not copied.
+    fn log_shown(&self, layout: &Layout, node: &str) {
+        let is_new = self.imp().shown_layout.borrow().as_ref() != Some(layout);
+        if is_new {
+            self.imp().shown_layout.replace(Some(layout.clone()));
             tracing::info!(
                 copied_from = node,
-                format = %format_name(scanout.format()),
-                width = scanout.width(),
-                height = scanout.height(),
-                "The guest draws with OpenGL"
+                width = layout.width,
+                height = layout.height,
+                mesa = scanout::mesa_version(),
+                "The picture from the graphics card is shown"
             );
         }
     }
@@ -1148,60 +1192,17 @@ fn pointer_of(shape: &spice::CursorShape) -> Option<imp::Pointer> {
     })
 }
 
-fn scanout_texture(
-    display: &gdk::Display,
-    scanout: &spice::GlScanout,
-) -> Result<gdk::Texture, ErrorDetail> {
-    let Buffer { fd, .. } = buffer_of(scanout)?;
-    let builder = gdk::DmabufTextureBuilder::new()
-        .set_display(display)
-        .set_width(scanout.width())
-        .set_height(scanout.height())
-        .set_fourcc(scanout.format())
-        .set_modifier(DRM_FORMAT_MOD_INVALID)
-        .set_premultiplied(true)
-        .set_n_planes(1)
-        .set_offset(0, 0)
-        .set_stride(0, scanout.stride());
-    // SAFETY: the descriptor is a copy that lives as long as the texture,
-    // because the release function owns it.
-    #[allow(unsafe_code)]
-    unsafe {
-        builder
-            .set_fd(0, fd.as_raw_fd())
-            .build_with_release_func(move || drop(fd))
-            .map_err(|error| scanout_error(scanout, error.message().to_string()))
-    }
-}
-
-/// A copy, which stays valid when the guest draws its next picture elsewhere.
-fn buffer_of(scanout: &spice::GlScanout) -> Result<Buffer, ErrorDetail> {
-    if scanout.fd() < 0 {
-        return Err(scanout_error(scanout, "no buffer".into()));
-    }
-    // SAFETY: `scanout` keeps its descriptor open while it is borrowed.
-    #[allow(unsafe_code)]
-    let fd: OwnedFd = unsafe { BorrowedFd::borrow_raw(scanout.fd()) }
-        .try_clone_to_owned()
-        .map_err(|error| scanout_error(scanout, error.to_string()))?;
-    Ok(Buffer {
-        fd,
-        width: scanout.width(),
-        height: scanout.height(),
-        stride: scanout.stride(),
-        format: scanout.format(),
-    })
-}
-
-fn scanout_error(scanout: &spice::GlScanout, message: String) -> ErrorDetail {
-    ErrorDetail {
-        message,
-        source: "dmabuf".into(),
-        code: format_name(scanout.format()),
-    }
-}
-
-/// Such as `XB24`.
-fn format_name(fourcc: u32) -> String {
-    String::from_utf8_lossy(&fourcc.to_le_bytes()).into_owned()
+/// Before anything is done with it, because the driver could crash on it.
+fn log_first(layout: &Layout) {
+    tracing::info!(
+        format = %layout.format_name(),
+        modifier = %layout.modifier_name(),
+        width = layout.width,
+        height = layout.height,
+        planes = layout.planes.len(),
+        strides = ?layout.planes.iter().map(|plane| plane.stride).collect::<Vec<_>>(),
+        offsets = ?layout.planes.iter().map(|plane| plane.offset).collect::<Vec<_>>(),
+        spice_gtk = spice::version().as_deref(),
+        "The guest draws with OpenGL"
+    );
 }

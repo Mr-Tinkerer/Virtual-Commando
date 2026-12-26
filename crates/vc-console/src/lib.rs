@@ -10,6 +10,7 @@ mod keys;
 mod layout;
 mod pointer_lock;
 mod protocol_error;
+mod scanout;
 mod spice;
 mod typing;
 mod view;

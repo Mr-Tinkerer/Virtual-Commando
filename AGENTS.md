@@ -140,7 +140,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-The widget tests in `crates/vc-app/src/ui_tests.rs` need a display and `blueprint-compiler`. Without a display, or to keep test windows off your screen, use `xvfb-run -a cargo test --workspace`.
+The widget tests in `crates/vc-app/src/ui_tests.rs` need a display and `blueprint-compiler`, and one test in `crates/vc-console/src/scanout.rs` needs a display. Without a display, or to keep test windows off your screen, use `xvfb-run -a cargo test --workspace`.
 
 The [README](README.md#building) has the steps to build and run the app. CI also runs `cargo deny check`, `cargo audit` and `reuse lint`, and builds and opens the app from each distro's package. Check that CI passes after you push.
 

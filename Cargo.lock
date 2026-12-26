@@ -1475,6 +1475,7 @@ dependencies = [
  "gettext-rs",
  "glib-unix",
  "gtk4",
+ "libc",
  "spice-client-glib",
  "tracing",
  "virtual-commando-core",
