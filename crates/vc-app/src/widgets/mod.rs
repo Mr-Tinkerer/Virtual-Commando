@@ -112,7 +112,7 @@ pub fn status_icon(status: Status) -> gdk::Texture {
         Status::Running => ([0x2e, 0xc2, 0x7e], false),
         Status::Paused | Status::Asleep | Status::ShuttingDown => ([0xe5, 0xa5, 0x0a], false),
         Status::Suspended => ([0x35, 0x84, 0xe4], false),
-        Status::Crashed => ([0xe0, 0x1b, 0x24], false),
+        Status::Crashed | Status::Preserved => ([0xe0, 0x1b, 0x24], false),
         Status::Off | Status::Unknown => ([0x90, 0x90, 0x90], true),
     };
     let center = (SIZE as f64 - 1.0) / 2.0;

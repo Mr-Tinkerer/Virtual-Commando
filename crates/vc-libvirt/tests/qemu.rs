@@ -157,6 +157,58 @@ fn a_crash_and_a_saved_state_are_not_just_off() {
     start(&mut model);
 }
 
+/// Tells the panic device that the guest crashed: `mov dx, 0x505`,
+/// `mov al, 1`, `out dx, al`, and then it halts.
+const PANIC_GUEST: [u8; 9] = [0xba, 0x05, 0x05, 0xb0, 0x01, 0xee, 0xf4, 0xeb, 0xfd];
+
+#[test]
+#[ignore = "needs QEMU"]
+fn a_preserved_vm_is_still_on() {
+    let vm = TestVm::define();
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    let images = Images::new();
+    let settings = Settings {
+        vm: &vm,
+        connection: Arc::clone(&connection),
+    };
+    settings.edit(|edit| {
+        let disk = images.disk("panic.img", DiskDevice::Disk, DiskBus::Virtio);
+        edit.definition.add_disk(disk);
+    });
+    let mut sector = [0; 512];
+    sector[..PANIC_GUEST.len()].copy_from_slice(&PANIC_GUEST);
+    sector[510..].copy_from_slice(&[0x55, 0xaa]);
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(images.0.join("panic.img"));
+    file.unwrap().write_all(&sector).unwrap();
+    let xml = vm.0.xml_desc(sys::VIR_DOMAIN_XML_INACTIVE).unwrap();
+    let xml = xml
+        .replace(
+            "<on_crash>destroy</on_crash>",
+            "<on_crash>preserve</on_crash>",
+        )
+        .replace("</devices>", "<panic model='isa'/></devices>");
+    assert!(xml.contains("preserve"), "{xml}");
+    Connect::open(Some(uri().as_str()))
+        .unwrap()
+        .define_domain_xml(&xml)
+        .unwrap();
+
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Preserved);
+    assert!(vm.0.is_active().unwrap());
+    assert!(model.vms[&id].state.is_active());
+    assert!(model.vms[&id].run.is_some());
+    let error = block_on(connection.power(&id, PowerAction::Start)).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidState, "{error:?}");
+    block_on(connection.power(&id, PowerAction::ForceOff)).unwrap();
+    model.wait_for_state(&id, VmState::Off);
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Preserved);
+}
+
 /// Saving has an event, but discarding has none.
 #[test]
 #[ignore = "needs QEMU"]

@@ -376,6 +376,30 @@ fn deleting_a_vm_lists_its_files() {
 }
 
 #[gtk::test]
+fn a_crashed_vm_that_is_kept_on_can_be_forced_off() {
+    let (app, vm) = app_with_vm(VmState::Preserved, FakeProvider::full_capabilities());
+    let is_enabled = |name| app.vm_action(name).is_enabled();
+    settle();
+    assert_eq!(vm.status_text(), "Crashed");
+    assert!(has_text(&app.view, "The Virtual Machine Crashed"));
+    assert!(!is_enabled("run") && !is_enabled("start-paused") && !is_enabled("shut-down"));
+    assert!(is_enabled("force-off"));
+
+    // The new name waits until it is off.
+    app.host
+        .change_vm(&vm.id(), |vm| vm.pending_rename = Some("mail".into()));
+    settle();
+    assert_eq!(vm.with(|vm| vm.name.clone()), "web");
+    app.vm_action("delete").activate(None);
+    settle();
+    let dialog = app.dialog().expect("the first question");
+    wait_until(|| has_text(&dialog, "“web” Is Still On"));
+    answer(&app, "force-off");
+    wait_until(|| vm.status() == Status::Off && vm.with(|vm| vm.name == "mail"));
+    wait_until(|| is_enabled("run"));
+}
+
+#[gtk::test]
 fn only_what_can_be_deleted_offers_it() {
     let capabilities = Capabilities {
         delete: false,

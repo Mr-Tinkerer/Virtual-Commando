@@ -38,7 +38,10 @@ pub enum VmState {
     Asleep,
     ShuttingDown,
     Off,
+    /// It is off, because it crashed.
     Crashed,
+    /// The guest crashed, but the VM is kept on so that somebody can look at it.
+    Preserved,
     /// The provider reported something this version does not know.
     Unknown,
 }
@@ -48,7 +51,7 @@ impl VmState {
     pub fn is_active(self) -> bool {
         matches!(
             self,
-            Self::Running | Self::Paused | Self::Asleep | Self::ShuttingDown
+            Self::Running | Self::Paused | Self::Asleep | Self::ShuttingDown | Self::Preserved
         )
     }
 }

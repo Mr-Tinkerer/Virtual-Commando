@@ -495,7 +495,8 @@ pub fn primary(vm: &VcVm) -> Primary {
         }
         Status::Paused | Status::Asleep => (gettext("Resume"), PowerAction::Resume),
         Status::Suspended => (gettext("Restore"), PowerAction::Start),
-        Status::Off | Status::Crashed => (gettext("Start"), PowerAction::Start),
+        // Grey while it is preserved, see `fits`.
+        Status::Off | Status::Crashed | Status::Preserved => (gettext("Start"), PowerAction::Start),
     };
     Primary {
         action: "vm.run",

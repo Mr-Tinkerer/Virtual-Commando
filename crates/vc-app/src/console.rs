@@ -697,6 +697,16 @@ impl VcConsolePage {
         if let Some(cover) = self.login_cover() {
             return Some(cover);
         }
+        if status == Status::Preserved {
+            return Some(Cover {
+                is_dim: true,
+                title: gettext("The Virtual Machine Crashed"),
+                text: gettext(
+                    "It is kept on, so that you can find out what happened. To start it again, force it off first.",
+                ),
+                ..Cover::default()
+            });
+        }
         if matches!(status, Status::Paused | Status::Asleep) {
             return Some(Cover {
                 is_dim: true,
