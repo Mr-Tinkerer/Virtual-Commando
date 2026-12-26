@@ -28,9 +28,22 @@ Architecture: any
 Depends:
  adwaita-icon-theme,
  dconf-gsettings-backend | gsettings-backend,
+ libvirt-daemon-system,
+ qemu-system-arm [arm64],
+ qemu-system-modules-spice,
+ qemu-system-x86 [amd64],
  ${misc:Depends},
  ${shlibs:Depends},
-Recommends: libxml2-utils, pkexec, qemu-system-modules-spice, qemu-utils
+Recommends:
+ dnsmasq-base,
+ libxml2-utils,
+ ovmf [amd64],
+ passt,
+ pkexec,
+ qemu-efi-aarch64 [arm64],
+ qemu-utils,
+ swtpm-tools,
+ virtiofsd,
 Description: Manage QEMU/KVM virtual machines through libvirt
  Virtual Commando is a desktop app for managing QEMU/KVM virtual machines.
  .

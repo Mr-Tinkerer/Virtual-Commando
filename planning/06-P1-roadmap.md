@@ -108,7 +108,7 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 - All power actions and `console_source` already work in `vc-libvirt`, checked on `qemu:///system` with software emulation. M5 and M6 add the UI.
 - `VmSummary` has no IP addresses yet. M5 adds them. The optional parts of `Connection`, such as snapshots, come with their milestones (doc 04 §3.3).
 - The scripted QEMU checks are in `crates/vc-libvirt/tests/qemu.rs`. Not tested yet: real KVM, a remote host with a password, and a host that stops responding.
-- On Ubuntu, QEMU's SPICE support is in a separate package, `qemu-system-modules-spice`. Without it, libvirt reports no SPICE and refuses such VMs. M6 has to explain that, and the `.deb` should recommend it.
+- On Ubuntu, QEMU's SPICE support is in a separate package, `qemu-system-modules-spice`. Without it, libvirt reports no SPICE and refuses such VMs. M6 has to explain that, and the `.deb` depends on it.
 
 **Builds:** the provider boundary from doc 04 §3 and the read half of the libvirt provider from §4.
 

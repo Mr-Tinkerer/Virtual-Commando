@@ -565,7 +565,7 @@ The provider returns a `SerialSource` (3.5): for libvirt, `vc-libvirt` opens `vi
 | Distro | Package | Notes |
 |---|---|---|
 | Fedora / RHEL-family | RPM spec, COPR repository for testing | Fedora is a natural first target: newest libvirt, libmks (Beta) likely packaged soonest. Depends on `libvirt-daemon-kvm`, which brings QEMU. |
-| Debian / Ubuntu | `.deb` via a PPA or our own apt repo | Debian 13 sets our minimum versions (below). Ubuntu support starts at 26.04 LTS. |
+| Debian / Ubuntu | `.deb` via a PPA or our own apt repo | Debian 13 sets our minimum versions (below). Ubuntu support starts at 26.04 LTS. Depends on `libvirt-daemon-system`, QEMU and `qemu-system-modules-spice`, and recommends the programs for single features. |
 | Arch | `PKGBUILD` in the AUR | Depends on `qemu-desktop`, because Arch's libvirt only suggests QEMU and the app cannot run a VM without it. Programs for single features, such as `swtpm`, are optional dependencies. |
 
 Build with Meson (which calls Cargo), so packagers get the usual `meson setup && meson install`. Vendor Rust crates in release tarballs (`cargo vendor`) because distro builders run offline. libmks (Beta) is pinned to a known-good commit (doc 01) and built as a Meson subproject until distros ship 1.0.
