@@ -354,3 +354,21 @@ fn starting_paused_needs_a_host_that_can_do_it() {
     assert!(has_text(&console(&app), "Start"));
     assert!(!has_text(&console(&app), "Start Paused"));
 }
+
+/// GTK crashes if a label that the pointer goes to is removed on the way, and
+/// both signals can come then.
+#[gtk::test]
+fn the_hint_stays_until_gtk_is_done_with_the_pointer() {
+    let (app, _, _) = open_vm(VmState::Running);
+    let console = console(&app);
+    for signal in ["notify::has-focus", "grab-changed"] {
+        let old = console.imp().hint.last_child().expect("a label");
+        match signal.strip_prefix("notify::") {
+            Some(property) => console.screen().notify(property),
+            None => console.screen().emit_by_name::<()>(signal, &[]),
+        }
+        assert!(old.parent().is_some(), "{signal} removed it at once");
+        settle();
+        assert!(old.parent().is_none(), "{signal} did not update the hint");
+    }
+}

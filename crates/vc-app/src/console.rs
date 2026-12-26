@@ -243,14 +243,13 @@ impl VcConsolePage {
                 let (is_captured, is_mouse_locked) =
                     (screen.is_grabbed(), screen.is_mouse_locked());
                 tracing::info!(is_captured, is_mouse_locked, "input");
-                page.update_hint();
-                page.update_status();
+                page.input_changed();
             }
         ));
         imp.screen.connect_has_focus_notify(glib::clone!(
             #[weak(rename_to = page)]
             self,
-            move |_| page.update_hint()
+            move |_| page.input_changed()
         ));
         imp.banner.connect_button_clicked(glib::clone!(
             #[weak(rename_to = page)]
@@ -747,6 +746,21 @@ impl VcConsolePage {
             ));
         }
         imp.banner.set_revealed(is_lost);
+    }
+
+    /// The focus or the captured input changed. That can be because the pointer
+    /// is on its way to the hint, and GTK crashes if a widget that it goes to
+    /// loses its parent meanwhile. So this waits until GTK is done with it, but
+    /// not until the next picture.
+    fn input_changed(&self) {
+        let page = self.downgrade();
+        glib::idle_add_local_full(glib::Priority::HIGH_IDLE, move || {
+            if let Some(page) = page.upgrade() {
+                page.update_hint();
+                page.update_status();
+            }
+            glib::ControlFlow::Break
+        });
     }
 
     /// How to give the input to the VM, or how to get it back.
