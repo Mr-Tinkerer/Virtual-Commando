@@ -209,6 +209,40 @@ fn firmware_and_tpm_files_that_others_need_are_flagged() {
     assert_eq!(host.plan(&three).files[1].path, "");
 }
 
+/// The host of the test driver is not this computer, so links can't be resolved.
+#[test]
+fn files_that_may_be_the_same_through_a_link_are_flagged() {
+    let mut host = Host::new();
+    let (_, one) = host.volume("link-one", "");
+    let (_, base) = host.volume("link-base", "");
+    let (_, free) = host.volume("link-free", "");
+    let backing = "<backingStore><path>/link/link-base</path><format type='raw'/></backingStore>";
+    host.volume("link-overlay", backing);
+    let disks = [(&one, "vda"), (&base, "vdb"), (&free, "vdc")];
+    let disks = disks.map(|(path, target)| disk(path, target)).concat();
+    let nvram = |path: &str| {
+        format!("<loader readonly='yes' type='pflash'>/code.fd</loader><nvram>{path}</nvram>")
+    };
+    let vm = host.vm("link-mine", &disks);
+    let firmware = host.vm_with_firmware("link-firmware", &nvram("/nvram/link.fd"), "");
+    let other = disk("/link/link-one", "vda");
+    host.vm_with_firmware("link-other", &nvram("/link/link.fd"), &other);
+
+    let files = host.plan(&vm).files;
+    let reasons: Vec<_> = files.iter().map(|file| file.keep.clone()).collect();
+    let doubt = Some(KeepReason::Unchecked("link-other".into()));
+    let overlay = Some(KeepReason::UncheckedFiles("/default-pool".into()));
+    // The test driver has no file at the path in the overlay, and nobody can
+    // tell what a missing one is built on.
+    let missing = Some(KeepReason::UncheckedFiles("/link".into()));
+    assert_eq!(reasons, [doubt.clone(), overlay, missing]);
+    assert_eq!(host.plan(&firmware).files[0].keep, doubt);
+
+    // The user may know better.
+    finish(&host.connection.delete(&vm, files[..1].to_vec())).unwrap();
+    assert!(!host.exists(&one) && host.exists(&base));
+}
+
 #[test]
 fn a_file_that_someone_uses_by_now_stops_it() {
     let mut host = Host::new();

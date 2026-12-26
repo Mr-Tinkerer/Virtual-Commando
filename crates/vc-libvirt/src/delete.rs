@@ -166,6 +166,13 @@ struct Overlay {
     path: Option<String>,
 }
 
+/// What tells files apart if the app can't resolve links in their paths.
+struct FileState {
+    size: Option<u64>,
+    /// The time of the last change, in nanoseconds. libvirt follows links.
+    changed: Option<String>,
+}
+
 /// Who else needs which file.
 #[derive(Default)]
 pub struct Users {
@@ -177,7 +184,9 @@ pub struct Users {
     /// Where `look_around` was.
     folders: HashSet<PathBuf>,
     /// The volumes that were read.
-    known: HashSet<String>,
+    known: HashMap<String, FileState>,
+    /// The names of the VMs that run, so their files can change at any time.
+    active: HashSet<String>,
     /// What could not be looked at, so there may be more.
     unknown: Option<KeepReason>,
 }
@@ -229,12 +238,12 @@ impl Users {
         for path in others {
             let normal = users.normal(&path);
             let vm = users.vms.get(&normal).cloned().unwrap_or_default();
-            if users.known.contains(&normal) {
+            if users.known.contains_key(&normal) {
                 continue;
             }
             match with_volume(connect, &path, read_volume) {
-                Ok(Some(Some((path, backing)))) => {
-                    users.known.insert(normal);
+                Ok(Some(Some((path, backing, state)))) => {
+                    users.known.insert(normal, state);
                     users.add_overlay(&path, backing);
                 }
                 // Without a file, it has no backing file.
@@ -253,9 +262,13 @@ impl Users {
     /// Reads the backing files that were not read yet, because each of them
     /// can have another one, anywhere on the host.
     fn follow_chains(&mut self, connect: &Connect) {
+        // Not `known`, which would say that they have no size.
+        let mut unreadable = HashSet::new();
         loop {
             let paths = self.overlays.keys();
-            let paths = paths.filter(|path| !self.known.contains(*path) && !is_remote(path));
+            let paths = paths.filter(|path| {
+                !self.known.contains_key(*path) && !unreadable.contains(*path) && !is_remote(path)
+            });
             let mut paths: Vec<_> = paths.cloned().collect();
             if paths.is_empty() {
                 return;
@@ -263,11 +276,11 @@ impl Users {
             // `delete` expects the same reasons as in the plan before.
             paths.sort();
             for path in paths {
-                // Also if that fails, and a chain can be a loop.
-                self.known.insert(path.clone());
                 match with_volume(connect, &path, read_volume) {
-                    Ok(Some(Some((path, backing)))) => {
-                        self.add_overlay(&path, backing);
+                    Ok(Some(Some((file, backing, state)))) => {
+                        // A chain can be a loop.
+                        self.known.insert(path, state);
+                        self.add_overlay(&file, backing);
                         continue;
                     }
                     // It may be on a drive that is not connected.
@@ -279,6 +292,7 @@ impl Users {
                 let folder = Path::new(&path).parent().unwrap_or(Path::new("/"));
                 let reason = KeepReason::UncheckedFiles(folder.display().to_string());
                 self.unknown.get_or_insert(reason);
+                unreadable.insert(path);
             }
         }
     }
@@ -323,8 +337,8 @@ impl Users {
         let mut result = Ok(());
         for volume in pool.list_all_volumes(0)? {
             match read_volume(&volume) {
-                Ok(Some((path, backing))) => {
-                    self.known.insert(self.normal(&path));
+                Ok(Some((path, backing, state))) => {
+                    self.known.insert(self.normal(&path), state);
                     self.add_overlay(&path, backing);
                 }
                 Ok(None) => {
@@ -346,12 +360,16 @@ impl Users {
         if domain.is_persistent().map_err(virt)? {
             definitions.push(definition(domain, sys::VIR_DOMAIN_XML_INACTIVE)?);
         }
-        if domain.is_active().map_err(virt)? {
+        let is_active = domain.is_active().map_err(virt)?;
+        if is_active {
             definitions.push(definition(domain, 0)?);
         }
         let mut paths = Vec::new();
         for definition in definitions {
             let name = name_of(&definition);
+            if is_active {
+                self.active.insert(name.clone());
+            }
             let mut more = Vec::new();
             if let Some(os) = definition.element().find("os") {
                 add_paths(os, &mut more);
@@ -391,7 +409,8 @@ impl Users {
         }
     }
 
-    /// The same text for the same file, even through a symbolic link.
+    /// The same text for the same file, even through a symbolic link. On another
+    /// computer, the app can't resolve links, see `may_be_same`.
     pub fn normal(&self, path: &str) -> String {
         if self.is_local
             && let Ok(path) = std::fs::canonicalize(path)
@@ -413,6 +432,56 @@ impl Users {
             .map(|(_, vm)| vm)
     }
 
+    /// Whether two different paths could lead to the same file through a link
+    /// that `normal` can't see. `is_changing` is for files that something may
+    /// have written to after the app read the state of one of them.
+    fn may_be_same(&self, path: &str, other: &str, is_changing: bool) -> bool {
+        if path == other {
+            return false;
+        }
+        let states = self.known.get(path).zip(self.known.get(other));
+        let seems_same = match states {
+            Some((one, two)) if one.size != two.size => false,
+            Some((one, two)) if one.changed.is_some() && one.changed == two.changed => true,
+            Some((one, two)) if one.changed.is_some() && two.changed.is_some() && !is_changing => {
+                false
+            }
+            _ => Path::new(path).file_name() == Path::new(other).file_name(),
+        };
+        let is_resolved = |path: &str| {
+            let error = std::fs::canonicalize(path).err();
+            self.is_local && error.is_none_or(|error| error.kind() == io::ErrorKind::NotFound)
+        };
+        seems_same && !(is_resolved(path) && is_resolved(other))
+    }
+
+    /// If something apart from the files at `own` may need the file by another
+    /// path. Always the same one, because `delete` compares the plans.
+    fn reason_to_doubt(&self, path: &str, own: &HashSet<String>) -> Option<KeepReason> {
+        let vms = self.vms.iter().filter(|(other, vm)| {
+            let is_changing = self.active.contains(*vm);
+            self.may_be_same(path, other, is_changing)
+        });
+        if let Some(vm) = vms.map(|(_, vm)| vm).min() {
+            return Some(KeepReason::Unchecked(vm.clone()));
+        }
+        let bases = self.overlays.iter();
+        let bases = bases.filter(|(base, _)| self.may_be_same(path, base, false));
+        let overlays = bases.flat_map(|(_, overlays)| overlays);
+        let others = overlays.filter(|overlay| {
+            let other = overlay.path.as_ref();
+            other.is_none_or(|other| other != path && !own.contains(other))
+        });
+        let overlay = others.min_by_key(|overlay| (&overlay.path, &overlay.name))?;
+        Some(match &overlay.path {
+            Some(path) => {
+                let folder = Path::new(path).parent().unwrap_or(Path::new("/"));
+                KeepReason::UncheckedFiles(folder.display().to_string())
+            }
+            None => KeepReason::Unchecked(overlay.name.clone()),
+        })
+    }
+
     fn reason_to_keep(&self, path: &str) -> Option<KeepReason> {
         let path = self.normal(path);
         if let Some(vm) = self.vm_with(&path) {
@@ -421,7 +490,8 @@ impl Users {
         if let Some(overlay) = self.overlays.get(&path).and_then(|all| all.first()) {
             return Some(KeepReason::BackingFileOf(overlay.name.clone()));
         }
-        self.unknown.clone()
+        let doubt = self.reason_to_doubt(&path, &HashSet::new());
+        doubt.or_else(|| self.unknown.clone())
     }
 
     /// Whether the folder of a TPM has anything else in it. Only what swtpm is
@@ -465,6 +535,7 @@ impl Users {
         self.unknown.is_some()
             || self.vm_with(&path).is_some()
             || overlays.is_some_and(|all| !all.iter().all(is_own))
+            || self.reason_to_doubt(&path, own).is_some()
     }
 }
 
@@ -514,13 +585,18 @@ fn is_remote(path: &str) -> bool {
     })
 }
 
-/// The path of a volume and of its backing file. `None` if libvirt's
-/// description makes no sense.
-fn read_volume(volume: &StorageVol) -> Result<Option<(String, Option<String>)>, Error> {
+/// The path of a volume, that of its backing file, and its state. `None` if
+/// libvirt's description makes no sense.
+fn read_volume(volume: &StorageVol) -> Result<Option<(String, Option<String>, FileState)>, Error> {
     let xml = volume.xml_desc(0)?;
     Ok(VolumeDef::parse(xml).ok().and_then(|volume| {
         let backing = volume.backing_path().map(str::to_owned);
-        Some((volume.path()?.to_owned(), backing))
+        let times = volume.element().find("target/timestamps");
+        let state = FileState {
+            size: volume.capacity(),
+            changed: times.and_then(|it| it.get("ctime")).map(str::to_owned),
+        };
+        Some((volume.path()?.to_owned(), backing, state))
     }))
 }
 

@@ -1379,6 +1379,89 @@ fn a_chain_of_images_protects_its_base() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// On another computer, the app can't resolve links. This one plays the other
+/// computer, through a connection that names a host.
+#[test]
+#[ignore = "needs QEMU and virt-ssh-helper"]
+fn a_link_on_another_computer_protects_a_file() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let folder = std::env::temp_dir().join(format!("{NAME}-links"));
+    // From a run that failed.
+    let _ = std::fs::remove_dir_all(&folder);
+    let path = |name: &str| folder.join(name).to_str().unwrap().to_owned();
+    for name in ["images", "far"] {
+        std::fs::create_dir_all(folder.join(name)).unwrap();
+    }
+    symlink("images", folder.join("link")).unwrap();
+    let own = ["a", "b", "c", "d"].map(|name| path(&format!("images/{name}.qcow2")));
+    for file in own.iter().chain([&path("far/d.qcow2")]) {
+        create_image(&[file, "16M"]);
+    }
+    symlink("../images/c.qcow2", path("far/other.qcow2")).unwrap();
+    let base = path("link/b.qcow2");
+    create_image(&["-F", "qcow2", "-b", &base, &path("images/overlay.qcow2")]);
+
+    let connect_directly = Connect::open(Some(uri().as_str())).unwrap();
+    let define = |name: &str, files: &[String]| {
+        let disks = files.iter().zip(["vda", "vdb", "vdc", "vdd"]);
+        let disks: String = disks
+            .map(|(path, target)| {
+                format!(
+                    "<disk type='file' device='disk'><driver name='qemu' type='qcow2'/>\
+                     <source file='{path}'/><target dev='{target}' bus='virtio'/></disk>"
+                )
+            })
+            .collect();
+        let xml = format!(
+            "<domain type='qemu'><name>{NAME}-{name}</name><memory unit='MiB'>64</memory>\
+             <os><type machine='q35'>hvm</type></os><devices>{disks}</devices></domain>"
+        );
+        TestVm(connect_directly.define_domain_xml(&xml).unwrap())
+    };
+    let one = define("one", &own);
+    let others = ["link/a.qcow2", "far/other.qcow2", "far/d.qcow2"].map(path);
+    let two = define("two", &others);
+
+    let script = folder.join("helper");
+    // libvirt runs it without this variable, and it would find another service.
+    let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_default();
+    let text = format!(
+        "#!/bin/sh\nXDG_RUNTIME_DIR='{runtime}' exec virt-ssh-helper '{}'\n",
+        uri().as_str()
+    );
+    std::fs::write(&script, text).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let remote = format!(
+        "qemu+ext://example.org/session?command={}",
+        script.display()
+    );
+    let kept = |uri: &Uri| {
+        let connection = block_on(LibvirtProvider.connect(uri, AuthBroker::unattended())).unwrap();
+        let plan = block_on(connection.delete_plan(&one.id())).unwrap();
+        let reasons = plan.files.into_iter().map(|file| file.keep);
+        reasons.collect::<Vec<_>>()
+    };
+    let remote = Uri::parse(&remote).unwrap();
+    let used = Some(KeepReason::UsedBy(format!("{NAME}-two")));
+    let base = Some(KeepReason::BackingFileOf("overlay.qcow2".into()));
+    let known = [used.clone(), base, used, None];
+    assert_eq!(kept(&uri()), known);
+    let doubt = Some(KeepReason::Unchecked(format!("{NAME}-two")));
+    let overlay = Some(KeepReason::UncheckedFiles(path("images")));
+    // The last one only has the same name and size.
+    let doubts = [doubt.clone(), overlay, doubt.clone(), None];
+    assert_eq!(kept(&remote), doubts);
+
+    // Now it could have changed between two looks at the same file.
+    two.0.create().unwrap();
+    assert_eq!(kept(&remote)[3], doubt);
+    assert_eq!(kept(&uri()), known);
+
+    drop((one, two));
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 /// A copy that was made with `virsh dumpxml` and `virsh define`.
 #[test]
 #[ignore = "needs QEMU"]
