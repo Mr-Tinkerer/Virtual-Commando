@@ -1795,6 +1795,115 @@ fn a_new_overlay_in_a_pool_protects_its_base() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// libvirt refuses a second pool for the folder of one that is not running.
+#[test]
+#[ignore = "needs QEMU"]
+fn files_in_a_stopped_pool_are_found() {
+    struct TestPool(StoragePool);
+    impl Drop for TestPool {
+        fn drop(&mut self) {
+            let _ = self.0.destroy();
+            let _ = self.0.undefine();
+        }
+    }
+    let folder = std::env::temp_dir().join(format!("{NAME}-stopped"));
+    // From a run that failed.
+    let _ = std::fs::remove_dir_all(&folder);
+    for name in ["pool", "elsewhere", "remote"] {
+        std::fs::create_dir_all(folder.join(name)).unwrap();
+    }
+    let path = |name: &str| folder.join(name).to_str().unwrap().to_owned();
+    let (own, used) = (path("pool/own.qcow2"), path("pool/used.qcow2"));
+    let (other, base) = (path("elsewhere/other.qcow2"), path("elsewhere/base.qcow2"));
+    for file in [&own, &used, &other, &base] {
+        create_image(&[file, "16M"]);
+    }
+    // No VM has this one.
+    create_image(&["-F", "qcow2", "-b", &base, &path("pool/overlay.qcow2")]);
+    let connect_directly = Connect::open(Some(uri().as_str())).unwrap();
+    let pool_name = format!("{NAME}-stopped");
+    let pool = PoolDef::new_directory(&pool_name, &path("pool"));
+    let pool = connect_directly.define_storage_pool_xml(&pool.xml(), 0);
+    let pool = TestPool(pool.unwrap());
+
+    let define = |name: &str, kind: &str, sources: &[String]| {
+        let disks = sources.iter().zip(["vda", "vdb"]).map(|(source, target)| {
+            format!(
+                "<disk type='{kind}' device='disk'><driver name='qemu' type='qcow2'/>\
+                 <source {source}/><target dev='{target}' bus='virtio'/></disk>"
+            )
+        });
+        let xml = format!(
+            "<domain type='qemu'><name>{NAME}-{name}</name><memory unit='MiB'>64</memory>\
+             <os><type machine='q35'>hvm</type></os><devices>{}</devices></domain>",
+            disks.collect::<String>()
+        );
+        TestVm(connect_directly.define_domain_xml(&xml).unwrap())
+    };
+    let file = |path: &str| format!("file='{path}'");
+    let inside = define("inside", "file", &[file(&own), file(&used)]);
+    let outside = define("outside", "file", &[file(&other), file(&base)]);
+    // It names the pool, and not the path.
+    let volume = format!("pool='{pool_name}' volume='used.qcow2'");
+    let by_name = define("by-name", "volume", &[volume]);
+
+    let (connection, mut model) = connect();
+    let plan = |vm: &TestVm| block_on(connection.delete_plan(&vm.id())).unwrap().files;
+    let kept = |vm: &TestVm| plan(vm).into_iter().map(|file| file.keep);
+    let renamed = |vm: &TestVm| {
+        let files = block_on(connection.rename_plan(&vm.id(), "any")).unwrap();
+        files.into_iter().map(|file| file.from).collect::<Vec<_>>()
+    };
+    let used_by = |name: &str| Some(KeepReason::UsedBy(format!("{NAME}-{name}")));
+    assert_eq!(
+        kept(&inside).collect::<Vec<_>>(),
+        [None, used_by("by-name")]
+    );
+    let needed = Some(KeepReason::BackingFileOf("overlay.qcow2".into()));
+    assert_eq!(kept(&outside).collect::<Vec<_>>(), [None, needed]);
+    assert_eq!(kept(&by_name).collect::<Vec<_>>(), [used_by("inside")]);
+    assert_eq!(renamed(&inside), [own.as_str()]);
+    assert_eq!(renamed(&outside), [other.as_str()]);
+    assert!(renamed(&by_name).is_empty());
+
+    // While this one is not mounted, nobody knows what the file is.
+    let remote = format!(
+        "<pool type='netfs'><name>{NAME}-remote</name><source><host name='localhost'/>\
+         <dir path='/none'/></source><target><path>{}</path></target></pool>",
+        path("remote")
+    );
+    let remote = TestPool(
+        connect_directly
+            .define_storage_pool_xml(&remote, 0)
+            .unwrap(),
+    );
+    let volume = format!("pool='{NAME}-remote' volume='any.qcow2'");
+    let hidden = define("hidden", "volume", &[volume]);
+    let unchecked = Some(KeepReason::Unchecked(format!("{NAME}-hidden")));
+    assert_eq!(kept(&outside).next(), Some(unchecked));
+    assert!(renamed(&outside).is_empty());
+    assert_eq!(
+        kept(&hidden).collect::<Vec<_>>(),
+        [Some(KeepReason::OutOfReach)]
+    );
+    drop((hidden, remote));
+
+    let id = inside.id();
+    model.wait_for("the VM", |model, _| model.vms.contains_key(&id));
+    let mut files = plan(&inside);
+    files.truncate(1);
+    let summary = model.vms[&id].clone();
+    conformance::finish(&connection.delete(&summary, files)).unwrap();
+    assert!(!std::path::Path::new(&own).exists());
+    assert!(std::path::Path::new(&used).exists());
+    // Nobody else has the file now.
+    assert_eq!(kept(&by_name).collect::<Vec<_>>(), [None]);
+    assert!(!pool.0.is_active().unwrap());
+
+    drop((inside, outside, by_name, pool));
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 /// libvirt says nothing about files that it may not read.
 #[test]
 #[ignore = "needs QEMU, and must not run as root"]

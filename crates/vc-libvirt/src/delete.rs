@@ -19,7 +19,7 @@ use virt::sys;
 use virtual_commando_core::job::{JobContext, JobStep};
 use virtual_commando_core::{DeletePlan, ErrorKind, KeepReason, VcError, VmFile, VmFileKind, VmId};
 use virtual_commando_xml::{
-    Disk, DiskSource, DomainDef, Element, PoolDef, TpmBackend, TpmStorage, VolumeDef,
+    Disk, DiskSource, DomainDef, Element, PoolDef, PoolType, TpmBackend, TpmStorage, VolumeDef,
 };
 
 use crate::apply::read_for_edit;
@@ -377,10 +377,26 @@ pub fn source_path(connect: &Connect, source: &DiskSource) -> Option<String> {
         DiskSource::File(path) | DiskSource::Block(path) => Some(path.clone()),
         DiskSource::Volume { pool, volume } => {
             let pool = connect.lookup_storage_pool_by_name(pool).ok()?;
-            pool.lookup_storage_vol_by_name(volume).ok()?.path().ok()
+            let known = pool.lookup_storage_vol_by_name(volume);
+            let path = known.and_then(|volume| volume.path()).ok();
+            path.or_else(|| path_in_folder(&pool, volume))
         }
         DiskSource::Other(_) => None,
     }
+}
+
+/// Where a volume is that libvirt does not know now, because the pool is not
+/// running or the file is new. `None` if the volumes are not files in a folder,
+/// or if the folder is not mounted now.
+fn path_in_folder(pool: &StoragePool, volume: &str) -> Option<String> {
+    let definition = PoolDef::parse(pool.xml_desc(0).ok()?).ok()?;
+    let has_files = match definition.kind()? {
+        PoolType::Directory => true,
+        PoolType::FileSystem | PoolType::NetworkFileSystem => pool.is_active().ok()?,
+        _ => false,
+    };
+    let folder = definition.path().filter(|_| has_files)?;
+    Some(format!("{}/{volume}", folder.trim_end_matches('/')))
 }
 
 /// Something that stores its differences to a file.
@@ -466,7 +482,7 @@ impl Users {
             if users.known.contains_key(&normal) {
                 continue;
             }
-            match with_volume(connect, &path, read_volume) {
+            match users.read_file(connect, &path) {
                 Ok(Some(Some((path, backing, state)))) => {
                     users.known.insert(normal, state);
                     users.add_overlay(&path, backing);
@@ -501,7 +517,7 @@ impl Users {
             // `delete` expects the same reasons as in the plan before.
             paths.sort();
             for path in paths {
-                match with_volume(connect, &path, read_volume) {
+                match self.read_file(connect, &path) {
                     Ok(Some(Some((file, backing, state)))) => {
                         // A chain can be a loop.
                         self.known.insert(path, state);
@@ -520,6 +536,18 @@ impl Users {
                 unreadable.insert(path);
             }
         }
+    }
+
+    /// Reads the file at `path`. If it is in a pool of the user that was not
+    /// running, this is the chance to read the rest of the pool too.
+    fn read_file(&mut self, connect: &Connect, path: &str) -> Result<Option<Volume>, VcError> {
+        with_volume(connect, path, |volume| {
+            let pool = volume.lookup_storage_pool()?;
+            if pool.is_persistent()? {
+                self.add_volumes(&pool)?;
+            }
+            read_volume(volume)
+        })
     }
 
     /// Looks at the other files in the folder of `path`, which may not be in a
@@ -640,9 +668,14 @@ impl Users {
             }
             for disk in definition.disks() {
                 let source = disk.source();
-                if let Some(path) = source.and_then(|source| source_path(connect, &source)) {
+                let path = source.as_ref().and_then(|it| source_path(connect, it));
+                if let Some(path) = path {
                     self.vms.insert(self.normal(&path), name.clone());
                     paths.push(path);
+                } else if matches!(source, Some(DiskSource::Volume { .. })) {
+                    // It could be any file.
+                    tracing::warn!("Cannot tell where a volume of {name} is");
+                    self.unknown = Some(KeepReason::Unchecked(name.clone()));
                 }
                 // While it runs, libvirt lists all its backing files.
                 for path in backing_paths(disk.element()) {
@@ -863,7 +896,9 @@ fn is_remote(path: &str) -> bool {
 
 /// The path of a volume, that of its backing file, and its state. `None` if
 /// libvirt's description makes no sense.
-fn read_volume(volume: &StorageVol) -> Result<Option<(String, Option<String>, FileState)>, Error> {
+type Volume = Option<(String, Option<String>, FileState)>;
+
+fn read_volume(volume: &StorageVol) -> Result<Volume, Error> {
     let xml = volume.xml_desc(0)?;
     Ok(VolumeDef::parse(xml).ok().and_then(|volume| {
         let backing = volume.backing_path().map(str::to_owned);
@@ -878,7 +913,7 @@ fn read_volume(volume: &StorageVol) -> Result<Option<(String, Option<String>, Fi
 
 /// Calls `work` with the volume at `path`, or returns `None` if there is no
 /// such file. libvirt only knows volumes in active pools, so this may have to
-/// start a pool for the folder, which is gone again afterwards.
+/// start a pool for the folder, which is stopped again afterwards.
 pub fn with_volume<T>(
     connect: &Connect,
     path: &str,
@@ -921,29 +956,46 @@ impl TemporaryPool {
         // It protects no data that a panic could leave half done.
         let only = ONLY.lock().unwrap_or_else(PoisonError::into_inner);
         let stop = match connect.lookup_storage_pool_by_target_path(folder) {
-            Ok(pool) if pool.is_active()? => {
+            // libvirt only finds active pools like this.
+            Ok(pool) => {
                 // The file may be newer than what libvirt knows.
                 pool.refresh(0)?;
                 None
-            }
-            Ok(pool) => {
-                pool.create(0)?;
-                Some(pool)
             }
             // The test driver cannot look for pools by folder.
             Err(error)
                 if error.code().is(ErrorNumber::NoStoragePool)
                     || error.code().is(ErrorNumber::NoSupport) =>
             {
-                let id = std::process::id();
-                let name = format!("virtual-commando-{id}-{}", next_number());
-                let definition = PoolDef::new_directory(&name, folder);
-                let pool = connect.create_storage_pool_xml(&definition.xml(), 0)?;
-                Some(pool)
+                if let Some(pool) = Self::stopped(connect, folder)? {
+                    pool.create(0)?;
+                    Some(pool)
+                } else {
+                    let id = std::process::id();
+                    let name = format!("virtual-commando-{id}-{}", next_number());
+                    let definition = PoolDef::new_directory(&name, folder);
+                    Some(connect.create_storage_pool_xml(&definition.xml(), 0)?)
+                }
             }
             Err(error) => return Err(error),
         };
         Ok(Self { stop, _only: only })
+    }
+
+    /// The pool of the user for this folder that is not running. Other types
+    /// than a plain folder are left out, because starting them mounts
+    /// something.
+    fn stopped(connect: &Connect, folder: &str) -> Result<Option<StoragePool>, Error> {
+        let inactive = sys::VIR_CONNECT_LIST_STORAGE_POOLS_INACTIVE;
+        let mut pools = connect.list_all_storage_pools(inactive)?.into_iter();
+        Ok(pools.find(|pool| {
+            let xml = pool.xml_desc(0).ok();
+            let definition = xml.and_then(|xml| PoolDef::parse(xml).ok());
+            definition.is_some_and(|it| {
+                it.kind() == Some(PoolType::Directory)
+                    && it.path().map(Path::new) == Some(Path::new(folder))
+            })
+        }))
     }
 }
 
