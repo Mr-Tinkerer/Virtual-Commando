@@ -1087,6 +1087,61 @@ fn qemu_accepts_what_the_forms_write() {
 
 #[test]
 #[ignore = "needs QEMU"]
+fn options_of_an_old_choice_are_not_in_the_way() {
+    let vm = TestVm::define();
+    let xml = vm.0.xml_desc(sys::VIR_DOMAIN_XML_INACTIVE).unwrap();
+    let mut old = DomainDef::parse(&xml).unwrap();
+    old.set_shared_memory(true);
+    // libvirt adds a processor of its own.
+    old.element_mut().remove("cpu");
+    let xml = old.xml().replace(
+        "<devices>",
+        "<cpu mode='maximum'><cache mode='passthrough'/></cpu><devices>\
+         <filesystem type='mount' accessmode='mapped' fmode='0644' dmode='0755' \
+         multidevs='remap'><driver type='path'/><source dir='/srv'/><target dir='a'/>\
+         </filesystem>\
+         <interface type='bridge'><source bridge='virbr0'/><model type='virtio'/>\
+         <driver queues='2'/><vlan><tag id='4'/></vlan><port isolated='yes'/>\
+         <coalesce><rx><frames max='7'/></rx></coalesce><mtu size='1400'/></interface>",
+    );
+    let connection = vm.0.connect().unwrap();
+    connection.define_domain_xml(&xml).unwrap();
+    assert_eq!(DomainDef::parse(&xml).unwrap().cpu(), CpuModel::Maximum);
+    let define = |change: &dyn Fn(&mut DomainDef)| {
+        let mut new = DomainDef::parse(&xml).unwrap();
+        change(&mut new);
+        connection.define_domain_xml(&new.xml()).unwrap();
+    };
+    for cpu in [
+        CpuModel::HostModel,
+        CpuModel::Custom("Nehalem".into()),
+        CpuModel::Default,
+    ] {
+        define(&|vm| vm.set_cpu(&cpu));
+    }
+    let folder = DeviceRef::new("filesystem", 0);
+    for mode in [AccessMode::Passthrough, AccessMode::Squash] {
+        define(&|vm| {
+            Filesystem(vm.device_mut(&folder).unwrap()).set_access_mode(Some(mode.clone()));
+        });
+    }
+    define(&|vm| {
+        Filesystem(vm.device_mut(&folder).unwrap()).set_driver(&FilesystemDriver::Virtiofs);
+    });
+    let nic = DeviceRef::new("interface", 0);
+    for backend in [UserBackend::Slirp, UserBackend::Passt] {
+        define(&|vm| {
+            let source = NicSource::User(backend.clone());
+            Interface(vm.device_mut(&nic).unwrap()).set_source(&source);
+        });
+        // libvirt checks some of the options only here.
+        vm.0.create().unwrap();
+        vm.0.destroy().unwrap();
+    }
+}
+
+#[test]
+#[ignore = "needs QEMU"]
 fn memory_modules_are_not_added_to_the_new_size() {
     const MIB: u64 = 1 << 20;
     let vm = TestVm::define();

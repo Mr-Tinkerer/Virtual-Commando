@@ -548,6 +548,23 @@ impl<E: BorrowMut<Element>> Interface<E> {
         // These belong to the old connection.
         element.remove("source");
         element.remove("virtualport");
+        // Only a card that the user connects by hand has it.
+        element.remove_options(["target@managed"]);
+        if kind == "user" {
+            // These need a network device on the host. libvirt refuses them
+            // now or when the VM starts.
+            element.remove_options([
+                "coalesce",
+                "port",
+                "vlan",
+                "script",
+                "downscript",
+                "driver@queues",
+            ]);
+        }
+        if *source == NicSource::User(UserBackend::Slirp) {
+            element.remove("mtu");
+        }
         if was_user || kind == "user" {
             element.remove("backend");
             element.remove_all(|child| matches!(child.name(), "ip" | "portForward"));
@@ -1426,9 +1443,8 @@ values! {
 
 element! {
     /// A folder of the host that the guest can use.
-    Filesystem at "domain/devices/filesystem" also "driver@type";
+    Filesystem at "domain/devices/filesystem" also "driver@type" "@accessmode";
     kind / set_kind: str "@type";
-    access_mode / set_access_mode: [AccessMode] "@accessmode";
     source / set_source: str "source@dir";
     /// The name that the guest mounts it by.
     target / set_target: str "target@dir";
@@ -1440,6 +1456,10 @@ impl<E: Borrow<Element>> Filesystem<E> {
         self.element()
             .get("driver@type")
             .map_or(FilesystemDriver::Path, FilesystemDriver::from)
+    }
+
+    pub fn access_mode(&self) -> Option<AccessMode> {
+        self.element().get("@accessmode").map(AccessMode::from)
     }
 }
 
@@ -1462,6 +1482,15 @@ impl Filesystem<Element> {
 }
 
 impl<E: BorrowMut<Element>> Filesystem<E> {
+    /// Also drops the permissions of new files, which only "mapped" has.
+    pub fn set_access_mode(&mut self, mode: Option<AccessMode>) {
+        let element = self.element_mut();
+        if mode != Some(AccessMode::Mapped) {
+            element.remove_options(["@fmode", "@dmode"]);
+        }
+        element.set("@accessmode", mode.as_ref().map(AccessMode::as_str));
+    }
+
     /// Also drops the options of the old driver.
     pub fn set_driver(&mut self, driver: &FilesystemDriver) {
         if self.driver() == *driver {
@@ -1470,6 +1499,7 @@ impl<E: BorrowMut<Element>> Filesystem<E> {
         if *driver == FilesystemDriver::Virtiofs {
             // It supports nothing else.
             self.set_access_mode(Some(AccessMode::Passthrough));
+            self.element_mut().set("@multidevs", None);
         }
         let element = self.element_mut();
         element.remove("binary");
@@ -1620,6 +1650,63 @@ mod tests {
         assert!(!nic.link_up());
         nic.set_link_up(true);
         assert_eq!(nic.element().to_string(), before);
+    }
+
+    #[test]
+    fn a_user_network_loses_what_needs_a_device_on_the_host() {
+        let options = "<vlan><tag id='4'/></vlan><port isolated='yes'/><script path='/a'/>\
+                       <downscript path='/b'/><coalesce><rx><frames max='7'/></rx></coalesce>";
+        let xml = format!(
+            "<interface type='bridge'><source bridge='br0'/><target dev='a'/>\
+             <driver name='qemu' queues='2'/>{options}<mtu size='1400'/></interface>"
+        );
+        let mut nic = Interface(Element::parse(&xml).unwrap());
+        nic.set_source(&NicSource::Network("default".into()));
+        for name in ["vlan", "port", "script", "downscript", "coalesce", "mtu"] {
+            assert!(nic.element().find(name).is_some(), "{name}");
+        }
+        assert_eq!(nic.element().get("driver@queues"), Some("2"));
+        nic.set_source(&NicSource::User(UserBackend::Passt));
+        assert_eq!(
+            nic.element().to_string(),
+            "<interface type='user'><target dev='a'/><backend type='passt'/>\
+             <driver name='qemu'/><mtu size='1400'/></interface>"
+        );
+        nic.set_source(&NicSource::User(UserBackend::Slirp));
+        assert!(nic.element().find("mtu").is_none());
+
+        let xml = "<interface type='ethernet'><target dev='a' managed='no'/></interface>";
+        let mut nic = Interface(Element::parse(xml).unwrap());
+        nic.set_source(&NicSource::Bridge("br0".into()));
+        assert_eq!(nic.element().get("target@managed"), None);
+        assert_eq!(nic.target(), Some("a"));
+    }
+
+    #[test]
+    fn a_folder_only_keeps_the_options_of_its_permissions_and_method() {
+        let xml = "<filesystem type='mount' accessmode='mapped' fmode='0644' dmode='0755' \
+                   multidevs='remap'><driver type='path'/></filesystem>";
+        let folder = || Filesystem(Element::parse(xml).unwrap());
+        let options = |folder: &Filesystem<Element>| {
+            ["@fmode", "@dmode", "@multidevs"].map(|name| folder.element().get(name).is_some())
+        };
+        let mut same = folder();
+        same.set_access_mode(Some(AccessMode::Mapped));
+        assert_eq!(options(&same), [true; 3]);
+        // Without a mode, it is "passthrough".
+        for mode in [
+            Some(AccessMode::Passthrough),
+            Some(AccessMode::Squash),
+            None,
+        ] {
+            let mut other = folder();
+            other.set_access_mode(mode.clone());
+            assert_eq!(other.access_mode(), mode);
+            assert_eq!(options(&other), [false, false, true]);
+        }
+        let mut virtiofs = folder();
+        virtiofs.set_driver(&FilesystemDriver::Virtiofs);
+        assert_eq!(options(&virtiofs), [false; 3]);
     }
 
     #[test]

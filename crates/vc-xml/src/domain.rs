@@ -977,6 +977,12 @@ impl DomainDef {
             cpu.remove_attribute(name);
         }
         cpu.remove_all(|child| matches!(child.name(), "model" | "vendor" | "feature"));
+        // libvirt refuses the host's cache for any other processor.
+        if !matches!(model, CpuModel::HostPassthrough | CpuModel::Maximum)
+            && cpu.get("cache@mode") == Some("passthrough")
+        {
+            cpu.remove("cache");
+        }
         match model {
             CpuModel::Default => {
                 if cpu.is_empty() {
@@ -2262,6 +2268,29 @@ mod tests {
         }
         domain.set_cpu(&CpuModel::Default);
         assert_eq!(domain.xml(), before);
+    }
+
+    #[test]
+    fn only_the_hosts_cpu_keeps_the_hosts_cache() {
+        let vm = |cache: &str| {
+            domain(&format!(
+                "<cpu mode='host-passthrough'><cache mode='{cache}'/></cpu>"
+            ))
+        };
+        let custom = CpuModel::Custom("EPYC".into());
+        for (model, keeps) in [
+            (CpuModel::Maximum, true),
+            (CpuModel::HostModel, false),
+            (custom, false),
+            (CpuModel::Default, false),
+        ] {
+            let mut host = vm("passthrough");
+            host.set_cpu(&model);
+            assert_eq!(host.element().find("cpu/cache").is_some(), keeps);
+            let mut disabled = vm("disable");
+            disabled.set_cpu(&model);
+            assert!(disabled.element().find("cpu/cache").is_some());
+        }
     }
 
     #[test]

@@ -671,6 +671,7 @@ fn setting_rules(name: &str) -> Vec<Rule> {
                     "model",
                     "vendor",
                     "feature",
+                    "cache",
                 ],
                 |cpu| {
                     let model = cpu.get("model").or(cpu.get("@mode"));
@@ -758,6 +759,14 @@ fn device_rules(device: &Element) -> Vec<Rule> {
                     "virtualport",
                     "ip",
                     "portForward",
+                    "target@managed",
+                    "coalesce",
+                    "port",
+                    "vlan",
+                    "script",
+                    "downscript",
+                    "driver@queues",
+                    "mtu",
                 ],
                 |nic| devices::network_name(&Interface(nic).source()),
             ),
@@ -1093,15 +1102,24 @@ fn device_rules(device: &Element) -> Vec<Rule> {
             }),
             rule(
                 gettext("Method"),
-                &["driver@type", "@accessmode", "binary"],
+                &[
+                    "driver@type",
+                    "@accessmode",
+                    "@fmode",
+                    "@dmode",
+                    "@multidevs",
+                    "binary",
+                ],
                 |folder| match Filesystem(folder).driver() {
                     virtual_commando_xml::FilesystemDriver::Path => "9p".into(),
                     driver => driver.to_string(),
                 },
             ),
-            rule(gettext("Permissions"), &["@accessmode"], |folder| {
-                text(folder, "@accessmode")
-            }),
+            rule(
+                gettext("Permissions"),
+                &["@accessmode", "@fmode", "@dmode"],
+                |folder| text(folder, "@accessmode"),
+            ),
         ],
         "hostdev" => vec![rule(gettext("Device"), &["source"], |device| {
             HostDevice(device)
@@ -1245,7 +1263,10 @@ impl Line {
 
 #[cfg(test)]
 mod tests {
-    use virtual_commando_xml::{diff, pending_changes, undo};
+    use virtual_commando_xml::{
+        AccessMode, CpuModel, DeviceRef, FilesystemDriver, NicSource, UserBackend, diff,
+        pending_changes, undo,
+    };
 
     use super::*;
 
@@ -1570,6 +1591,34 @@ mod tests {
             }
             assert_eq!(pending_changes(&old, &new), []);
         }
+    }
+
+    /// So that undoing it brings back everything.
+    #[test]
+    fn options_that_go_away_with_a_choice_are_part_of_its_change() {
+        let mut new = DomainDef::parse(
+            "<domain><cpu mode='host-passthrough'><cache mode='passthrough'/></cpu><devices>\
+             <filesystem type='mount' accessmode='mapped' fmode='0644' multidevs='remap'>\
+             <target dir='a'/></filesystem>\
+             <filesystem type='mount' accessmode='mapped' dmode='0755'>\
+             <target dir='b'/></filesystem>\
+             <interface type='bridge'><mac address='52:54:00:11:22:33'/><source bridge='br0'/>\
+             <vlan><tag id='4'/></vlan><mtu size='1400'/></interface></devices></domain>",
+        )
+        .unwrap();
+        let old = new.xml();
+        new.set_cpu(&CpuModel::HostModel);
+        let device = |tag, index| DeviceRef::new(tag, index);
+        Filesystem(new.device_mut(&device("filesystem", 0)).unwrap())
+            .set_driver(&FilesystemDriver::Virtiofs);
+        Filesystem(new.device_mut(&device("filesystem", 1)).unwrap())
+            .set_access_mode(Some(AccessMode::Squash));
+        Interface(new.device_mut(&device("interface", 0)).unwrap())
+            .set_source(&NicSource::User(UserBackend::Slirp));
+        let lines = lines_between(&old, &new.xml());
+        let mut labels: Vec<_> = lines.iter().map(|line| line.label.as_str()).collect();
+        labels.sort_unstable();
+        assert_eq!(labels, ["Connection", "Method", "Model", "Permissions"]);
     }
 
     #[test]
