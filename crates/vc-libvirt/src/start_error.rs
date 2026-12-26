@@ -29,6 +29,7 @@ use crate::setup::{KvmDevice, kvm_device};
 pub fn explain(connect: &Connect, domain: &Domain, error: &Error) -> Option<VcError> {
     let definition = definition(domain, sys::VIR_DOMAIN_XML_INACTIVE).ok()?;
     let is_local = connect.uri().is_ok_and(|uri| uri.contains(":///"));
+    let is_system = connect.uri().is_ok_and(|uri| uri.contains("/system"));
     let reason = definition
         .device_refs()
         .find_map(|(place, device)| match place.tag.as_str() {
@@ -50,7 +51,8 @@ pub fn explain(connect: &Connect, domain: &Domain, error: &Error) -> Option<VcEr
             _ => None,
         })
         .or_else(|| kvm(&definition).filter(|_| is_local))
-        .or_else(|| no_access(&definition, error.message()))
+        .or_else(|| no_access(&definition, error.message(), is_system))
+        .or_else(|| no_access_to_other_file(error.message()))
         .or_else(|| from_qemu(&without_own_names(&definition, error.message())));
     reason.map(|reason| reason.with_detail(detail(error)))
 }
@@ -248,9 +250,20 @@ fn kvm(definition: &DomainDef) -> Option<VcError> {
     })
 }
 
-/// QEMU may not use a socket, a device or a folder of the host. The definition
-/// says what it is for, because the messages are the same for all of them.
-fn no_access(definition: &DomainDef, message: &str) -> Option<VcError> {
+fn not_allowed(path: &str) -> String {
+    gettext("QEMU may not use “{path}”, which the virtual machine needs.").replace("{path}", path)
+}
+
+fn give_access() -> String {
+    gettext(
+        "Give the user that QEMU runs as access to it and to all folders above it. For “User VMs” that is you, otherwise often “qemu” or “libvirt-qemu”.",
+    )
+}
+
+/// QEMU may not use an image, a socket, a device or a folder of the host. The
+/// definition says what it is for, because the messages are the same for all
+/// of them. libvirt looks at images itself before it starts QEMU.
+fn no_access(definition: &DomainDef, message: &str, is_system: bool) -> Option<VcError> {
     let mut denied = message
         .lines()
         .filter(|line| line.contains("Permission denied"));
@@ -258,26 +271,49 @@ fn no_access(definition: &DomainDef, message: &str) -> Option<VcError> {
         let is_socket = line.contains("Failed to connect to");
         let mut devices = definition.device_refs();
         let (place, path) = devices.find_map(|(place, device)| {
-            // Files of a disk have an explanation of their own.
-            let is_other = is_socket || place.tag != "disk";
-            let path = is_other.then(|| path_in(device, line)).flatten()?;
+            let path = path_in(device, line)?;
             Some((place, path))
         })?;
+        // libvirt names the disk's own image too, but that one is fine.
+        let base = line
+            .split_once("backing file '")
+            .and_then(|(_, rest)| rest.split_once("' of storage file '"))
+            .map(|(base, _)| base);
         let summary = if is_socket {
             gettext(
                 "The virtual machine connects to another program through the socket “{path}”, but QEMU may not use it.",
             )
+            .replace("{path}", &path)
         } else {
-            gettext("QEMU may not use “{path}”, which the virtual machine needs.")
+            not_allowed(base.unwrap_or(&path))
         };
-        Some(settings(
-            summary.replace("{path}", &path),
+        // A base image has to stay where the other image expects it.
+        let can_move = place.tag == "disk"
+            && is_system
+            && !is_socket
+            && base.is_none()
+            && !path.starts_with("/dev/");
+        let text = if can_move {
             gettext(
-                "Give the user that QEMU runs as access to it and to all folders above it. For “User VMs” that is you, otherwise often “qemu” or “libvirt-qemu”.",
-            ),
-            &place,
-        ))
+                "Images in your home folder often have this problem. Move it to a storage pool, such as /var/lib/libvirt/images, and choose it again.",
+            )
+        } else {
+            give_access()
+        };
+        Some(settings(summary, text, &place))
     })
+}
+
+/// For a file that is not in the definition, such as the base of an image. For
+/// user VMs, the message does not say which disk needs it.
+fn no_access_to_other_file(message: &str) -> Option<VcError> {
+    let path = message.lines().find_map(|line| {
+        let (_, rest) = line
+            .split_once("Failed to open file '")
+            .or_else(|| line.split_once("Could not open '"))?;
+        Some(rest.split_once("': Permission denied")?.0)
+    })?;
+    Some(failed(format!("{} {}", not_allowed(path), give_access())))
 }
 
 /// The path in the settings of a device that `line` is about.
@@ -357,10 +393,6 @@ fn from_qemu(message: &str) -> Option<VcError> {
         gettext("The computer does not have enough free memory for this virtual machine.")
     } else if has("Failed to get \"write\" lock") || has("Failed to get shared \"write\" lock") {
         gettext("Another virtual machine or program already uses one of the disk images.")
-    } else if has("Could not open") && has("Permission denied") {
-        gettext(
-            "QEMU may not open one of the disk images. Images in your home folder often have this problem. Move it to a storage pool, such as /var/lib/libvirt/images.",
-        )
     } else if has("CPU mode '") && has("is not supported by hypervisor") {
         let error = failed(gettext(
             "This computer cannot provide the kind of processor that the virtual machine uses.",
@@ -580,7 +612,7 @@ mod tests {
                  <disk type='file'><source file='/a/b'/></disk>{device}</devices></domain>"
             );
             let message = format!("internal error: process exited\nqemu: {message}\n");
-            no_access(&DomainDef::parse(&xml).unwrap(), &message)
+            no_access(&DomainDef::parse(&xml).unwrap(), &message, true)
         };
         let socket = |id: &str| {
             format!(
@@ -658,9 +690,71 @@ mod tests {
             assert_eq!(page(&error), Some(wanted));
             assert!(error.summary().contains("“/dev/x”"), "{device}");
         }
-        assert_eq!(check("", "Could not open '/a/b': Permission denied"), None);
         assert_eq!(check("", &socket("other")), None);
         assert_eq!(from_qemu(&socket("other")), None);
+    }
+
+    /// The messages are from QEMU 10.2 and libvirt 12.0.
+    #[test]
+    fn an_image_without_permission_is_explained() {
+        let definition = DomainDef::parse(
+            "<domain><devices>\
+             <disk type='file' device='cdrom'><source file='/a/cd.iso'/></disk>\
+             <disk type='file'><source file='/a/b.qcow2'/></disk>\
+             <disk type='block'><source dev='/dev/x'/></disk>\
+             </devices></domain>",
+        )
+        .unwrap();
+        for (message, path, wanted, can_move) in [
+            (
+                "Cannot access storage file '/a/b.qcow2' (as uid:64055, gid:992): Permission denied",
+                "/a/b.qcow2",
+                "disk 1",
+                true,
+            ),
+            (
+                "Failed to open file '/a/b.qcow2': Permission denied",
+                "/a/b.qcow2",
+                "disk 1",
+                true,
+            ),
+            (
+                "-blockdev {\"filename\":\"/a/cd.iso\"}: Could not open '/a/cd.iso': Permission denied",
+                "/a/cd.iso",
+                "disk 0",
+                true,
+            ),
+            (
+                "Cannot access backing file '/a/base.qcow2' of storage file '/a/b.qcow2' (as uid:64055, gid:992): Permission denied",
+                "/a/base.qcow2",
+                "disk 1",
+                false,
+            ),
+            (
+                "Could not open '/dev/x': Permission denied",
+                "/dev/x",
+                "disk 2",
+                false,
+            ),
+        ] {
+            for is_system in [true, false] {
+                let error = no_access(&definition, message, is_system).unwrap();
+                assert!(error.summary().contains(&format!("“{path}”")), "{message}");
+                assert_eq!(page(&error), Some(wanted), "{message}");
+                let is_moved = error.fix().unwrap().text.contains("storage pool");
+                assert_eq!(is_moved, can_move && is_system, "{message}");
+            }
+            let missing = message.replace("Permission denied", "No such file or directory");
+            assert_eq!(no_access(&definition, &missing, true), None);
+        }
+
+        // Of a user VM, whose definition does not have the base image.
+        let base = "Failed to open file '/a/base.qcow2': Permission denied";
+        assert_eq!(no_access(&definition, base, false), None);
+        let error = no_access_to_other_file(base).unwrap();
+        assert!(error.summary().contains("“/a/base.qcow2”"));
+        assert_eq!(error.fix(), None);
+        assert_eq!(no_access_to_other_file("Permission denied"), None);
     }
 
     /// The messages are from QEMU 10.2 and libvirt 12.0.
@@ -724,8 +818,6 @@ mod tests {
         assert!(from_qemu(lock).is_some());
         let refused = "-chardev socket,id=charredir0: Failed to connect to '127.0.0.1:4557'";
         assert!(from_qemu(refused).is_some());
-        let denied = "Could not open '/home/me/a.qcow2': Permission denied";
-        assert!(from_qemu(denied).is_some());
         for (message, wanted) in [
             (
                 "Could not run '/usr/bin/swtpm_setup'. exitstatus: 1",

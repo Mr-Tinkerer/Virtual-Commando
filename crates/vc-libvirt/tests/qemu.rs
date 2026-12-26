@@ -1045,6 +1045,44 @@ fn a_socket_without_permission_is_explained() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// libvirt looks at the images before QEMU does, with messages of its own.
+#[test]
+#[ignore = "needs QEMU"]
+fn an_image_without_permission_is_explained() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let vm = TestVm::define();
+    let folder = std::env::temp_dir().join(format!("vc-denied-{}", std::process::id()));
+    let closed = folder.join("closed");
+    std::fs::create_dir_all(&closed).unwrap();
+    std::fs::set_permissions(&folder, PermissionsExt::from_mode(0o755)).unwrap();
+    let base = closed.join("base.qcow2");
+    let overlay = folder.join("overlay.qcow2");
+    let (base, overlay) = (base.to_str().unwrap(), overlay.to_str().unwrap());
+    create_image(&[base, "16M"]);
+    create_image(&["-b", base, "-F", "qcow2", overlay]);
+    std::fs::set_permissions(&closed, PermissionsExt::from_mode(0o000)).unwrap();
+    let connect_directly = Connect::open(Some(uri().as_str())).unwrap();
+    let xml = vm.0.xml_desc(sys::VIR_DOMAIN_XML_INACTIVE).unwrap();
+    let (connection, _) = connect();
+    let results = [base, overlay].map(|image| {
+        let disk = format!(
+            "<disk type='file' device='disk'><driver name='qemu' type='qcow2'/>\
+             <source file='{image}'/><target dev='sdx' bus='sata'/></disk></devices>"
+        );
+        let xml = xml.replace("</devices>", &disk);
+        connect_directly.define_domain_xml(&xml).unwrap();
+        block_on(connection.power(&vm.id(), PowerAction::Start)).unwrap_err()
+    });
+    std::fs::set_permissions(&closed, PermissionsExt::from_mode(0o700)).unwrap();
+    std::fs::remove_dir_all(&folder).unwrap();
+    for error in &results {
+        assert!(error.summary().contains(&format!("“{base}”")), "{error:?}");
+    }
+    let page = results[0].fix().and_then(|fix| fix.page.as_deref());
+    assert!(page.unwrap().starts_with("disk "), "{page:?}");
+}
+
 /// QEMU's software emulation cannot copy the processor of the host.
 #[test]
 #[ignore = "needs QEMU"]
