@@ -48,6 +48,7 @@ use self::changes::{Group, Undo};
 use self::form::Form;
 pub use self::other::usb_label;
 use super::devices::{self, Description};
+use crate::detached::Place;
 use crate::guest_wait::{self, GuestWait, PATIENCE};
 use crate::library::{VcVm, watch};
 use crate::logging::steps::{self, N_, Step};
@@ -1209,7 +1210,7 @@ impl VcHardwareEditor {
             Ok(()) => {
                 self.toast(&gettext("The guest was asked to shut down"));
                 if let Some(view) = self.main_view() {
-                    vm_actions::watch_guest(&view, vm, action, wait, PATIENCE);
+                    vm_actions::watch_guest(Place::new(&view), vm, action, wait, PATIENCE);
                 }
             }
             Err(error) => errors::show(self, &error),

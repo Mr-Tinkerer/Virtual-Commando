@@ -12,6 +12,7 @@ use gtk::{gdk, gio, glib};
 use virtual_commando_core::job::CancelToken;
 use virtual_commando_core::{Capabilities, ErrorKind, PowerAction, VmState};
 
+use crate::detached::Place;
 use crate::guest_wait::{GuestWait, PATIENCE};
 use crate::library::{ConnectionState, Node, Status, VcVm, Work, watch};
 use crate::logging::steps::{self, N_, Step};
@@ -361,19 +362,22 @@ pub fn power_with(
             provider.power(&vm.id(), action),
         )
     });
-    let (view, vm) = (view.clone(), vm.clone());
+    let (place, vm) = (Place::new(view), vm.clone());
     async move {
         let Some((busy, work)) = work else {
             return false;
         };
         let result = work.await;
         drop(busy);
+        let view = place.view(&vm);
         if let Err(error) = result {
             if vm.forced_off() != forced_off {
                 tracing::info!("the user has forced it off meanwhile");
                 return false;
             }
-            errors::show_for_vm(&view, &vm, &failed, &error);
+            if let Some(view) = view {
+                errors::show_for_vm(&view, &vm, &failed, &error);
+            }
             return false;
         }
         // The guest can take its time, or not listen at all.
@@ -384,16 +388,21 @@ pub fn power_with(
             _ => {
                 // Nobody has to wait for the guest any more.
                 vm.next_request();
-                if action == PowerAction::ForceReset && was_restarting {
+                if action == PowerAction::ForceReset
+                    && was_restarting
+                    && let Some(view) = view
+                {
                     let text = gettext("Reset “{vm}”. Its new settings keep waiting.");
                     view.show_toast(&text.replace("{vm}", &vm.display_name()));
                 }
                 return true;
             }
         };
-        view.show_toast(&asked.replace("{vm}", &vm.display_name()));
+        if let Some(view) = view {
+            view.show_toast(&asked.replace("{vm}", &vm.display_name()));
+        }
         if let Some(wait) = wait {
-            watch_guest(&view, &vm, action, wait, patience);
+            watch_guest(place, &vm, action, wait, patience);
         }
         true
     }
@@ -402,24 +411,24 @@ pub fn power_with(
 /// Asks the user when the guest does not do what it was asked for. The VM is
 /// not busy meanwhile.
 pub fn watch_guest(
-    view: &VcMainView,
+    place: Place,
     vm: &VcVm,
     action: PowerAction,
     wait: GuestWait,
     patience: Duration,
 ) {
-    let (view, vm) = (view.downgrade(), vm.clone());
+    let vm = vm.clone();
     let step = step(action, &vm).name();
     steps::spawn(async move {
         let result = wait
-            .finish(&view, step, &CancelToken::default(), patience)
+            .finish(&place, step, &CancelToken::default(), patience)
             .await;
         let Err(error) = result else {
             return;
         };
         if error.kind() == ErrorKind::Cancelled {
             tracing::debug!("not waiting for the guest any more");
-        } else if let Some(view) = view.upgrade() {
+        } else if let Some(view) = place.view(&vm) {
             let action = match action {
                 PowerAction::Reboot => PowerAction::ForceReset,
                 _ => PowerAction::ForceOff,

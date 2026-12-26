@@ -16,6 +16,7 @@ use gtk::glib;
 use virtual_commando_core::job::CancelToken;
 use virtual_commando_core::{ErrorKind, PowerAction, VcError, VmState};
 
+use crate::detached::Place;
 use crate::library::{ConnectionState, VcVm};
 use crate::logging::steps::{N_, Step};
 use crate::main_view::VcMainView;
@@ -69,7 +70,7 @@ impl GuestWait {
     /// not want that any more. `step` is the name of the step for the log.
     pub async fn finish(
         self,
-        view: &glib::WeakRef<VcMainView>,
+        place: &Place,
         step: &'static str,
         cancel: &CancelToken,
         patience: Duration,
@@ -94,6 +95,10 @@ impl GuestWait {
                 question = None;
                 asked_at = Instant::now();
             }
+            if question.as_ref().is_some_and(Question::is_gone) {
+                // Asks again elsewhere, at once.
+                question = None;
+            }
             if let Some(answer) = question.as_ref().and_then(|question| question.answer.get()) {
                 question = None;
                 let action = match answer {
@@ -113,7 +118,7 @@ impl GuestWait {
                 }
                 asked_at = Instant::now();
             } else if question.is_none() && asked_at.elapsed() >= patience {
-                let view = view.upgrade().filter(|view| !has_question(view));
+                let view = place.view(&self.vm).filter(|view| !has_question(view));
                 question = view.map(|view| Question::ask(&view, &self.vm, self.action, step));
             }
             glib::timeout_future(TICK).await;
@@ -156,6 +161,11 @@ struct Question {
 }
 
 impl Question {
+    /// Its window has closed without an answer.
+    fn is_gone(&self) -> bool {
+        self.answer.get().is_none() && self.dialog.root().is_none()
+    }
+
     fn ask(view: &VcMainView, vm: &VcVm, action: PowerAction, step: &'static str) -> Self {
         let (heading, body, button, title) = if action == PowerAction::Reboot {
             (

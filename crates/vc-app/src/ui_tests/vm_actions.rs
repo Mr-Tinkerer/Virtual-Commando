@@ -799,6 +799,83 @@ fn a_question_about_the_guest_ends_with_the_connection() {
     assert_eq!(vm.status(), Status::Running);
 }
 
+/// Moves the only tab to a window of its own.
+fn detach_tab(app: &App) -> VcMainView {
+    let page = app.view.imp().tab_view.selected_page().unwrap();
+    app.view.detach(&page);
+    settle();
+    let view = app.view.views().pop().unwrap();
+    assert!(view.is_detached());
+    view
+}
+
+fn move_back(app: &App, view: VcMainView) {
+    let page = view.imp().tab_view.selected_page().unwrap();
+    view.attach(&page);
+    drop((page, view));
+    wait_until(|| app.view.views().len() == 1);
+}
+
+#[gtk::test]
+fn the_question_about_a_guest_comes_after_its_window_is_gone() {
+    let (app, vm) = app_with_vm(VmState::Running, FakeProvider::full_capabilities());
+    app.host.ignore_shut_down(true);
+    let patience = Duration::from_millis(500);
+    let is_asked = || app.dialog().is_some();
+
+    // The tab moves back.
+    let view = detach_tab(&app);
+    let work = vm_actions::power_with(&view, &vm, PowerAction::ShutDown, patience);
+    glib::spawn_future_local(work);
+    settle();
+    move_back(&app, view);
+    wait_until(is_asked);
+    answer(&app, "stop");
+    wait_until(|| !is_asked());
+
+    // The window closes, and the tab with it.
+    let view = detach_tab(&app);
+    restart::restart_with(&view, &vm, patience);
+    settle();
+    view.window().unwrap().close();
+    drop(view);
+    wait_until(is_asked);
+    answer(&app, "stop");
+    let jobs = app.library.jobs().jobs().clone();
+    wait_until(|| jobs.n_items() == 0 && vm.busy().is_none());
+    assert_eq!(vm.status(), Status::Running);
+}
+
+#[gtk::test]
+fn the_question_about_a_guest_moves_when_its_window_goes() {
+    let (app, vm) = app_with_vm(VmState::Running, FakeProvider::full_capabilities());
+    app.host.ignore_shut_down(true);
+    let view = detach_tab(&app);
+    let patience = Duration::from_millis(100);
+    let work = vm_actions::power_with(&view, &vm, PowerAction::ShutDown, patience);
+    glib::spawn_future_local(work);
+    let window = view.window().and_downcast::<adw::ApplicationWindow>();
+    let window = window.expect("our window");
+    wait_until(|| window.visible_dialog().is_some());
+    assert!(app.dialog().is_none());
+    // Such as when its tab is dropped in the main window.
+    window.destroy();
+    drop((window, view));
+    wait_until(|| app.dialog().is_some());
+    answer(&app, "force");
+    wait_until(|| vm.status() == Status::Off);
+}
+
+#[gtk::test]
+fn an_error_comes_after_the_window_of_its_vm_is_gone() {
+    let (app, vm) = app_with_vm(VmState::Running, FakeProvider::full_capabilities());
+    let view = detach_tab(&app);
+    let work = vm_actions::power(&view, &vm, PowerAction::Start);
+    move_back(&app, view);
+    glib::spawn_future_local(work);
+    wait_until(|| app.dialog().is_some());
+}
+
 #[gtk::test]
 fn a_guest_that_does_not_listen_can_be_forced() {
     let (app, vm) = app_with_vm(VmState::Running, FakeProvider::full_capabilities());

@@ -160,7 +160,7 @@ The power menu groups graceful actions first (Shut Down, Reboot, Suspend to Disk
 - **Keep Waiting** (the default, and what Esc does) asks the guest again, because some miss the first request, and the popup comes back after another 30 seconds.
 - **Stop Waiting** leaves the VM on, and cancels an Apply & Reboot.
 
-The popup closes by itself when the guest makes it after all. It waits while another question is open. A VM is not busy while the app waits for a Shut Down or Reboot, and any other power action ends the waiting.
+The popup closes by itself when the guest makes it after all. It waits while another question is open. It comes in the window that the action was started in. If that has closed, it comes in the one with the VM's tab, or else in the main window, and so do errors. If the window closes while the popup is open, the popup moves there too. A VM is not busy while the app waits for a Shut Down or Reboot, and any other power action ends the waiting.
 
 ### 3.3 VM tab · Fullscreen
 

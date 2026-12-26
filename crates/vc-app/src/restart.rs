@@ -7,13 +7,13 @@
 
 use std::time::{Duration, Instant};
 
-use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
 use tracing::Instrument;
 use virtual_commando_core::job::{self, JobContext, JobSpec, JobStep};
 use virtual_commando_core::{ErrorKind, PowerAction, VcError};
 
+use crate::detached::Place;
 use crate::guest_wait::{GuestWait, PATIENCE, TICK, exists, power};
 use crate::library::{BusyGuard, Status, VcVm, Work};
 use crate::logging::steps;
@@ -45,15 +45,15 @@ pub fn restart_with(view: &VcMainView, vm: &VcVm, patience: Duration) {
     // It keeps the VM busy itself, because it can still be forced off.
     view.library().jobs().add(handle, None);
     let busy = vm.mark_busy_with(Work::Restarting, gettext("Restarting…"));
-    let (view, vm) = (view.downgrade(), vm.clone());
+    let (place, vm) = (Place::new(view), vm.clone());
     steps::spawn(async move {
-        let result = run(&view, &vm, &mut context, busy, patience).await;
+        let result = run(&place, &vm, &mut context, busy, patience).await;
         context.finish(result);
     });
 }
 
 async fn run(
-    view: &glib::WeakRef<VcMainView>,
+    place: &Place,
     vm: &VcVm,
     job: &mut JobContext,
     mut busy: BusyGuard,
@@ -79,7 +79,7 @@ async fn run(
             return Err(error);
         }
     }
-    wait.finish(view, "vm.restart", job.cancel_token(), patience)
+    wait.finish(place, "vm.restart", job.cancel_token(), patience)
         .instrument(span)
         .await?;
     if !exists(vm) {
