@@ -481,3 +481,10 @@ Five agents read one crate each, and five used the app in as many ways as they c
 - **Fix:** The address only counts as libvirt's if the device also has a vendor and a product. If a device has both the IDs and an address that the user wrote in the XML, Undo still brings it back with the IDs only, as before. The XML of the running VM does not tell who added the address.
 - **Checked:** A new test removes a USB device and undoes it, once with the address and once with the IDs. The one with the address failed before the fix. libvirt 12.0 (its test driver) accepts the device with the address. The window was not opened.
 - **Left for a person:** On a computer with KVM and a spare USB device, add the device to a VM by its address and start the VM. Remove the device with "after the shutdown", undo that in the list of waiting changes, and look at its XML. It must have its bus and device number, and applying another change must work.
+
+### #112 · A search without results takes the focus away, so Backspace and Escape do nothing
+
+- **Issue:** Typing while the sidebar's list has the focus starts a search. If nothing was found, Backspace, Escape and all other keys went to another part of the window, and the user had to click into the search field.
+- **Cause:** The list gives the keys to the search field but keeps the focus. "No Results" hides the list, and GTK then gives the focus to the next widget that can take it.
+- **Fix:** If the focus is in the list when nothing is found, the search field takes it before the list is hidden. The text is not selected, so the next key does not replace it. While there are results, the focus stays in the list, so that the arrow keys still work there. The search of the Logs page does not have this problem, because its field has the focus while the user types. There are no other search fields for pages.
+- **Checked:** A widget test that fails without the fix. In the running app on Xvfb with openbox, with real key presses: a wrong letter, Backspace, another letter and Escape all changed the search. On the Logs page, Backspace works after a search without results.

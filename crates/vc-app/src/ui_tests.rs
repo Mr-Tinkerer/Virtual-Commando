@@ -713,6 +713,50 @@ fn only_the_user_closes_and_opens_rows() {
 }
 
 #[gtk::test]
+fn a_search_without_results_can_be_corrected() {
+    set_up();
+    let app = App::new(FakeProvider::full_capabilities());
+    app.host.add_vm("lab1", VmState::Off);
+    app.host.add_vm("web", VmState::Off);
+    app.start();
+    let sidebar = app.view.imp().sidebar.get();
+    let (search, list) = (sidebar.imp().search.get(), sidebar.imp().list.get());
+    wait_until(|| has_text(&sidebar, "lab1"));
+    let focus = || gtk::prelude::RootExt::focus(&app.window).expect("a focus");
+    // The list gives the keys to the field, but keeps the focus.
+    let type_in_list = |text: &str| {
+        search.set_text(text);
+        search.set_position(-1);
+        search.emit_by_name::<()>("search-changed", &[]);
+        settle();
+    };
+
+    list.scroll_to(1, gtk::ListScrollFlags::FOCUS, None);
+    list.grab_focus();
+    settle();
+    assert!(focus().is_ancestor(&list), "{:?}", focus());
+    type_in_list("lab1");
+    assert!(focus().is_ancestor(&list), "{:?}", focus());
+    type_in_list("lab1x");
+    assert!(focus().is_ancestor(&search), "{:?}", focus());
+    // The next key must not replace the text.
+    assert_eq!(search.selection_bounds(), None);
+    assert_eq!(search.position(), 5);
+
+    search.emit_by_name::<()>("stop-search", &[]);
+    search.emit_by_name::<()>("search-changed", &[]);
+    settle();
+    assert!(has_text(&sidebar, "web"));
+    assert!(focus().is_ancestor(&search));
+
+    // A focus somewhere else stays there.
+    let button = sidebar.imp().hide_button.get();
+    button.grab_focus();
+    type_in_list("lab1x");
+    assert_eq!(focus(), button.upcast::<gtk::Widget>());
+}
+
+#[gtk::test]
 fn ctrl_tab_goes_to_the_recent_tabs() {
     use gtk::gdk::{Key, ModifierType};
     set_up();

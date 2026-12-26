@@ -222,12 +222,21 @@ impl VcSidebar {
         let (Some(tree), Some(selection)) = (imp.tree.get(), imp.selection.get()) else {
             return;
         };
+        let focus = self.root().and_then(|root| root.focus());
+        let is_in_list =
+            focus.is_some_and(|focus| focus == *imp.list || focus.is_ancestor(&*imp.list));
         // Rows that appear and go must not open tabs.
         imp.is_syncing.set(true);
         tree.search(Query::parse(text));
         self.restore_expanded();
         imp.is_syncing.set(false);
         let page = if selection.n_items() == 0 {
+            // The list goes away, and the focus would go to another part of the
+            // window. In the field, the user can go on typing.
+            if is_in_list && let Some(field) = imp.search.delegate().and_downcast::<gtk::Text>() {
+                // `grab_focus` would select the text, and the next key replace it.
+                field.grab_focus_without_selecting();
+            }
             "no-results"
         } else {
             "tree"
