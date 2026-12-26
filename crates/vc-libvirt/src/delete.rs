@@ -233,7 +233,10 @@ impl Users {
                 continue;
             }
             match with_volume(connect, &path, read_volume) {
-                Ok(Some(Some((path, backing)))) => users.add_overlay(&path, backing),
+                Ok(Some(Some((path, backing)))) => {
+                    users.known.insert(normal);
+                    users.add_overlay(&path, backing);
+                }
                 // Without a file, it has no backing file.
                 Ok(None) => {}
                 Ok(Some(None)) => users.unknown = Some(KeepReason::Unchecked(vm)),
@@ -243,7 +246,41 @@ impl Users {
                 }
             }
         }
+        users.follow_chains(connect);
         Ok(users)
+    }
+
+    /// Reads the backing files that were not read yet, because each of them
+    /// can have another one, anywhere on the host.
+    fn follow_chains(&mut self, connect: &Connect) {
+        loop {
+            let paths = self.overlays.keys();
+            let paths = paths.filter(|path| !self.known.contains(*path) && !is_remote(path));
+            let mut paths: Vec<_> = paths.cloned().collect();
+            if paths.is_empty() {
+                return;
+            }
+            // `delete` expects the same reasons as in the plan before.
+            paths.sort();
+            for path in paths {
+                // Also if that fails, and a chain can be a loop.
+                self.known.insert(path.clone());
+                match with_volume(connect, &path, read_volume) {
+                    Ok(Some(Some((path, backing)))) => {
+                        self.add_overlay(&path, backing);
+                        continue;
+                    }
+                    // It may be on a drive that is not connected.
+                    Ok(_) => tracing::warn!("Cannot find a backing file or read what it is"),
+                    Err(error) => {
+                        tracing::warn!("Cannot look at a backing file: {}", error.full_text());
+                    }
+                }
+                let folder = Path::new(&path).parent().unwrap_or(Path::new("/"));
+                let reason = KeepReason::UncheckedFiles(folder.display().to_string());
+                self.unknown.get_or_insert(reason);
+            }
+        }
     }
 
     /// Looks at the other files in the folder of `path`, which may not be in a
@@ -256,6 +293,7 @@ impl Users {
         with_volume(connect, path, |volume| {
             self.add_volumes(&volume.lookup_storage_pool()?)
         })?;
+        self.follow_chains(connect);
         Ok(())
     }
 
@@ -463,6 +501,17 @@ fn backing_paths(disk: &Element) -> Vec<String> {
         next = store.find("backingStore");
     }
     paths
+}
+
+/// Whether a backing file is a URL such as `nbd://host/disk`, and not a file of
+/// the host.
+fn is_remote(path: &str) -> bool {
+    path.split_once("://").is_some_and(|(scheme, _)| {
+        scheme != "file"
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '+')
+    })
 }
 
 /// The path of a volume and of its backing file. `None` if libvirt's

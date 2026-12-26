@@ -1299,6 +1299,86 @@ fn a_new_overlay_in_a_pool_protects_its_base() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// The images are in different folders, and none of them is in a pool.
+#[test]
+#[ignore = "needs QEMU"]
+fn a_chain_of_images_protects_its_base() {
+    let folder = std::env::temp_dir().join(format!("{NAME}-chain"));
+    // From a run that failed.
+    let _ = std::fs::remove_dir_all(&folder);
+    let image = |name: &str, backing: Option<&str>| {
+        let path = folder.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let path = path.to_str().unwrap().to_owned();
+        match backing {
+            Some(backing) => create_image(&["-F", "qcow2", "-b", backing, &path]),
+            None => create_image(&[&path, "16M"]),
+        }
+        path
+    };
+    let base = image("a/base.qcow2", None);
+    let middle = image("b/middle.qcow2", Some(&base));
+    let top = image("c/top.qcow2", Some(&middle));
+    let connect_directly = Connect::open(Some(uri().as_str())).unwrap();
+    let define = |name: &str, path: &str| {
+        let xml = format!(
+            "<domain type='qemu'><name>{NAME}-{name}</name><memory unit='MiB'>64</memory>\
+             <os><type machine='q35'>hvm</type></os><devices><disk type='file' device='disk'>\
+             <driver name='qemu' type='qcow2'/><source file='{path}'/>\
+             <target dev='vda' bus='virtio'/></disk></devices></domain>"
+        );
+        TestVm(connect_directly.define_domain_xml(&xml).unwrap())
+    };
+    let vm = define("chain", &base);
+    let (connection, _model) = connect();
+    let kept = || {
+        let plan = block_on(connection.delete_plan(&vm.id())).unwrap();
+        plan.files[0].keep.clone()
+    };
+    let can_rename = || {
+        let plan = block_on(connection.rename_plan(&vm.id(), "any")).unwrap();
+        !plan.is_empty()
+    };
+    assert_eq!(kept(), None);
+    assert!(can_rename());
+
+    let other = define("chain-top", &top);
+    let needed = Some(KeepReason::BackingFileOf("middle.qcow2".into()));
+    assert_eq!(kept(), needed);
+    assert!(!can_rename());
+
+    // Without the middle, nobody can tell what it needs.
+    let away = folder.join("away.qcow2");
+    std::fs::rename(&middle, &away).unwrap();
+    let unknown = folder.join("b").to_str().unwrap().to_owned();
+    assert_eq!(kept(), Some(KeepReason::UncheckedFiles(unknown)));
+    assert!(!can_rename());
+    std::fs::rename(&away, &middle).unwrap();
+    drop(other);
+
+    // No VM has this one, but it is next to the base.
+    let near = image("a/near.qcow2", Some(&middle));
+    assert_eq!(kept(), needed);
+    std::fs::remove_file(near).unwrap();
+
+    // A disk on the network is no doubt, and a loop has an end.
+    let remote = image("d/remote.qcow2", None);
+    let rebase = |path: &str, format: &str, backing: &str| {
+        let mut command = std::process::Command::new("qemu-img");
+        command.args(["rebase", "-u", "-f", "qcow2", "-F", format, "-b"]);
+        assert!(command.args([backing, path]).status().unwrap().success());
+    };
+    rebase(&remote, "raw", "nbd://localhost/disk");
+    let other = define("chain-top", &remote);
+    assert_eq!(kept(), None);
+    rebase(&remote, "qcow2", &middle);
+    rebase(&middle, "qcow2", &remote);
+    assert_eq!(kept(), None);
+
+    drop((vm, other));
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 /// A copy that was made with `virsh dumpxml` and `virsh define`.
 #[test]
 #[ignore = "needs QEMU"]
