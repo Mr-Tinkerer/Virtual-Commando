@@ -980,6 +980,9 @@ fn files_get_new_names_with_their_vm() {
         let snapshot = Domain::lookup_snapshot_by_name(&domain, name, 0).unwrap();
         snapshot.revert(0).unwrap();
         run_once(&mut model);
+        // libvirt names the new file of the disk after the current second, and
+        // does not go back to a snapshot if that file is there already.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
     }
     drop(vm);
     std::fs::remove_dir_all(&folder).unwrap();

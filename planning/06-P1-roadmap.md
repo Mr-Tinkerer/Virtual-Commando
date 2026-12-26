@@ -336,6 +336,7 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 - Tree widget (custom `GtkSnapshot` drawing): left-to-right cards linked by curves, accent path from root to "You are here", grey branches, dashed "You are here" node, pan, Ctrl+scroll zoom, Fit; keyboard navigation (arrows, Enter reverts after confirmation). List view toggle as the accessible alternative.
 - Side panel: screenshot, name, date, size, pills, description (read-only; editing is P2), Revert and Delete…. Clone to New VM and Export are P2 and hidden.
 - **Branching and switching:** revert to any snapshot, the next snapshot becomes a child of it; the unsaved-state guard ("Take a snapshot of the current state first?") on every revert and branch switch.
+- **Two reverts within a second:** for an external snapshot, libvirt creates a new file for every disk and names it after the current second (`<disk>.<seconds since 1970>`). A second revert in the same second fails with `VIR_ERR_CONFIG_UNSUPPORTED` ("external snapshot file for disk … already exists"), and leaves the VM as it was. The snapshots that the app creates are internal, which don't have this problem, but a VM can have external ones from other tools. So `SnapshotOps` has to leave more than a second between two reverts of the same VM, as a wait on the worker thread and not as an error for the user (issue #50).
 - "Snapshot deleted · Undo" toast: the delete is deferred 5 s (doc 03 §5).
 - XML view for snapshots (doc 02 §17).
 - Details identity column: current snapshot row with Manage.
