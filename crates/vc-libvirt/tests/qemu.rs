@@ -156,6 +156,29 @@ fn a_crash_and_a_saved_state_are_not_just_off() {
     start(&mut model);
 }
 
+/// Saving has an event, but discarding has none.
+#[test]
+#[ignore = "needs QEMU"]
+fn saved_states_of_another_program_are_noticed() {
+    let vm = TestVm::define();
+    let id = vm.id();
+    let (_connection, mut model) = connect();
+    for _ in 0..10 {
+        vm.0.create().unwrap();
+        model.wait_for_state(&id, VmState::Running);
+        vm.0.managed_save(0).unwrap();
+        model.wait_for("the end", |model, _| !model.vms[&id].state.is_active());
+        assert!(model.vms[&id].has_saved_state, "off without a saved state");
+
+        vm.0.managed_save_remove(0).unwrap();
+        let removed = Instant::now();
+        model.wait_for("no saved state", |model, _| !model.vms[&id].has_saved_state);
+        assert_eq!(model.vms[&id].state, VmState::Off);
+        let time = removed.elapsed();
+        assert!(time < Duration::from_secs(2), "{time:?}");
+    }
+}
+
 /// Encrypts a password for a SPICE display, with the program of OpenSSL.
 fn encrypted(password: &str, public_key: &[u8]) -> Vec<u8> {
     let key = std::env::temp_dir().join(format!("{NAME}.der"));

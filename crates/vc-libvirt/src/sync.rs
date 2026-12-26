@@ -5,13 +5,15 @@
 //! owns the list, so updates always go out in the right order.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use gettextrs::gettext;
 use virt::connect::Connect;
+use virt::domain::Domain;
 use virt::error::ErrorNumber;
+use virt::sys;
 use virtual_commando_core::{ErrorDetail, ErrorKind, ModelUpdate, ObjectKind, Time, VcError, VmId};
 
 use crate::call::Call;
@@ -24,6 +26,9 @@ use crate::{options, qemu_log};
 /// How long to collect events before reading what changed, so that a burst of
 /// them causes one update.
 const COALESCE: Duration = Duration::from_millis(50);
+
+/// How often to look if another program discarded a saved state.
+const SAVED_STATES_INTERVAL: Duration = Duration::from_secs(1);
 
 pub enum Message {
     /// Use this connection from now on, and send the full list.
@@ -110,35 +115,89 @@ impl Sync {
     }
 
     pub fn run(mut self, inbox: &Receiver<Message>) {
-        // It cannot disconnect, because `self` has a sender.
-        while let Ok(message) = inbox.recv() {
-            let mut batch = Batch::default();
-            let mut next = Some(message);
-            let deadline = Instant::now() + COALESCE;
-            while let Some(message) = next.take() {
-                match message {
-                    Message::Attach(connect) => {
-                        // The full list covers everything so far.
-                        batch = Batch::default();
-                        self.attach(connect);
-                        break;
-                    }
-                    Message::Event { generation, event } if generation == self.generation => {
-                        batch.add(event);
-                    }
-                    // From a connection that has been replaced.
-                    Message::Event { .. } => {}
-                    Message::Refresh(id) => batch.add_vm(id),
-                    Message::Stop => {
-                        self.detach();
-                        return;
-                    }
-                }
-                let left = deadline.saturating_duration_since(Instant::now());
-                next = inbox.recv_timeout(left).ok();
+        let mut next_check = Instant::now();
+        loop {
+            let message = if self.has_saved_states() {
+                inbox.recv_timeout(next_check.saturating_duration_since(Instant::now()))
+            } else {
+                inbox.recv().map_err(RecvTimeoutError::from)
+            };
+            // It cannot disconnect, because `self` has a sender.
+            if let Ok(message) = message
+                && !self.handle(message, inbox)
+            {
+                return;
             }
-            self.process(batch);
+            if Instant::now() >= next_check {
+                self.check_saved_states();
+                next_check = Instant::now() + SAVED_STATES_INTERVAL;
+            }
         }
+    }
+
+    /// Handles a message, and those that follow right after it. Returns
+    /// whether to go on.
+    fn handle(&mut self, message: Message, inbox: &Receiver<Message>) -> bool {
+        let mut batch = Batch::default();
+        let mut next = Some(message);
+        let deadline = Instant::now() + COALESCE;
+        while let Some(message) = next.take() {
+            match message {
+                Message::Attach(connect) => {
+                    // The full list covers everything so far.
+                    batch = Batch::default();
+                    self.attach(connect);
+                    break;
+                }
+                Message::Event { generation, event } if generation == self.generation => {
+                    batch.add(event);
+                }
+                // From a connection that has been replaced.
+                Message::Event { .. } => {}
+                Message::Refresh(id) => batch.add_vm(id),
+                Message::Stop => {
+                    self.detach();
+                    return false;
+                }
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            next = inbox.recv_timeout(left).ok();
+        }
+        self.process(batch);
+        true
+    }
+
+    /// Whether the app shows any, while it is connected.
+    fn has_saved_states(&self) -> bool {
+        self.subscription.is_some() && self.vms.values().any(|vm| vm.has_managed_save)
+    }
+
+    /// libvirt has no event for discarding a saved state. Creating one stops
+    /// the VM, which has an event. So this only asks while there are any, with
+    /// one call for all VMs, and reads those again that lost theirs.
+    fn check_saved_states(&mut self) {
+        let Some(connect) = self.shared.connect().filter(|_| self.has_saved_states()) else {
+            return;
+        };
+        let call = Call::poll("list saved states");
+        let list = self.shared.workers.run(call, {
+            let connect = connect.clone();
+            move || {
+                let ids = connect
+                    .list_all_domains(sys::VIR_CONNECT_LIST_DOMAINS_MANAGEDSAVE)
+                    .and_then(|domains| domains.iter().map(Domain::uuid_string).collect());
+                let ids: Vec<String> = ids.map_err(|error| from_virt(&error))?;
+                Ok(ids.into_iter().map(VmId::new).collect::<HashSet<_>>())
+            }
+        });
+        // The call has logged the error.
+        let Ok(saved) = list.wait_blocking() else {
+            return;
+        };
+        let shown = self.vms.values().filter(|vm| vm.has_managed_save);
+        let lost = shown.map(|vm| &vm.id).filter(|id| !saved.contains(id));
+        let lost = lost.cloned().collect();
+        self.refresh(&connect, lost);
     }
 
     fn send(&self, update: ModelUpdate) {
@@ -340,6 +399,10 @@ impl Sync {
             tracing::info!(
                 vm, id, from = ?old.state, to = ?new.state, reason = new.reason, "state changed"
             );
+        }
+        if old.has_managed_save != new.has_managed_save {
+            let saved = new.has_managed_save;
+            tracing::info!(vm, id, saved, "saved state changed");
         }
         if !was_active && is_active {
             self.starts.insert(new.id.clone(), Time::now());

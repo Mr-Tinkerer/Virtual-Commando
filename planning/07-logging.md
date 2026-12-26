@@ -83,7 +83,7 @@ Not a step: moving the pointer, typing in a search field, selecting a row, resiz
 
 - The start of the app: version, process ID (to find the system's crash report), distribution, kernel, desktop, Wayland or X11, GTK, libadwaita and libvirt versions, language.
 - Each connection: libvirt and QEMU version, `Capabilities`, number of VMs. Lost connections and each retry.
-- VM state changes with libvirt's reason (`shut off: destroyed`), VMs added and removed.
+- VM state changes with libvirt's reason (`shut off: destroyed`), saved states that appear or go away, VMs added and removed.
 - GTK, GLib and libvirt's own messages.
 - Panics, with place and backtrace.
 - The end of the app, and what ended it. If the session before it has no proper end, that too, with its file and the time of its last entry.
@@ -108,7 +108,7 @@ The file on disk does hold names of VMs, paths and addresses, because the log is
 | `debug` | Reads, durations, subprocess output |
 | `trace` | Every libvirt event, polling, coalescing |
 
-Polling (host load, IP addresses, storage pools) logs at `trace`. If it fails, it logs one `warn` when it starts to fail and one `info` when it works again, not one each time. What libvirt says by itself during a poll is also logged at `trace`, because it repeats with every poll, such as that the guest agent is not connected.
+Polling (host load, IP addresses, storage pools, saved states) logs at `trace`. If it fails, it logs one `warn` when it starts to fail and one `info` when it works again, not one each time. What libvirt says by itself during a poll is also logged at `trace`, because it repeats with every poll, such as that the guest agent is not connected.
 
 **Log messages are in English and not translated,** so that whoever fixes the bug can read and search them. This is an exception to "make every user-visible string translatable". The titles of steps on the Logs page are translated (section 5).
 

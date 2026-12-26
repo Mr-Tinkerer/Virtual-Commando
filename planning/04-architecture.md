@@ -14,7 +14,7 @@ This document covers how the code is organised before any of it is written: how 
 - **Hypervisor providers.** The core, console and generic UI talk to a `Provider` / `Connection` trait, never to libvirt directly. The connection URI's scheme picks the provider (`qemu://` → libvirt, a future `pve://` → Proxmox VE). Each provider reports its capabilities, and brings its own hardware settings editor, which always shows which provider it belongs to.
 - **The GTK main thread never calls libvirt.** Every libvirt call runs on a worker thread and comes back to the UI as a future that the UI `await`s with `glib::spawn_future_local`.
 - **One background thread runs libvirt's event loop** for all connections. Event callbacks only translate the event and push it into a channel. The UI side reads that channel and updates the model.
-- **Events, not polling, drive state.** Only performance stats are polled, because libvirt has no event for them.
+- **Events, not polling, drive state.** Only what libvirt has no event for is polled, such as performance stats and discarded saved states (4.1).
 - **One-way data flow.** UI action → provider call → libvirt (or another platform) → event → model update → every widget bound to that model updates. The UI never guesses the new state.
 - **`ConsoleView` is an abstract GTK widget** with two subclasses, `SpiceConsole` (spice-client-glib, local or remote, **the default for now**) and `MksConsole` (libmks (Beta), local only, opt-in). The console tab only knows `ConsoleView`.
 - **The XML model keeps a full document tree and puts typed accessors on top of it**, so settings the forms don't know about are never lost (doc 02's "never thrown away" rule).
@@ -276,7 +276,7 @@ This section is the first implementation of the section 3 contract. `LibvirtConn
 - **`Domain::state` from `virt` 0.5.0 also hides errors.** The state then comes back as -1, which `vc-libvirt` turns into an error again.
 - **`Connect::open_auth` from `virt` 0.5.0 isn't usable.** It crashes when libvirt asks a question without a challenge text, and it can't cancel. `vc-libvirt::open` calls `virConnectOpenAuth` itself, and that also lets it pass its own data to the callback, so no global channel is needed.
 - **Tell connection errors apart by the system error number**, not by the message, because messages can be translated.
-- **libvirt has no event for discarding a saved state,** so the provider reads the VM again after that action.
+- **libvirt has no event for discarding a saved state,** so the provider reads the VM again after that action. Another program can discard one too. So while the list has a VM with a saved state, the sync thread asks once a second which VMs have one (`virConnectListAllDomains` with the flag `MANAGEDSAVE`, one call for all VMs), and reads those again that lost theirs. Without any saved state, it asks nothing. Saving needs no poll, because it stops the VM and that has an event.
 - **The close callback isn't registered on `test:///`**, which avoids the leak described above.
 
 **Learned in M5 (2026-12-22):**

@@ -141,6 +141,28 @@ fn a_suspended_vm_keeps_its_picture_after_a_restart() {
 }
 
 #[gtk::test]
+fn a_saved_state_that_is_gone_takes_its_picture_along() {
+    let (app, vm, id) = open_vm(VmState::Running);
+    let console = draw(&app, &vm);
+    app.host.change_vm(&id, |vm| {
+        vm.state = VmState::Off;
+        vm.run = None;
+        vm.has_saved_state = true;
+    });
+    settle();
+    assert_eq!(console.screen().guest_size(), (64, 48));
+    assert!(app.vm_action("discard-saved-state").is_enabled());
+
+    // Another program discards it.
+    app.host.change_vm(&id, |vm| vm.has_saved_state = false);
+    settle();
+    assert_eq!(console.screen().guest_size(), (0, 0));
+    assert!(vm.last_picture().is_none());
+    assert!(!app.vm_action("discard-saved-state").is_enabled());
+    assert!(has_text(&console, "Start") && !has_text(&console, "Restore"));
+}
+
+#[gtk::test]
 fn the_last_picture_outlives_its_tab() {
     let (app, vm, id) = open_vm(VmState::Running);
     let run = |vm: &VcVm| vm.with(|vm| vm.run.clone());
