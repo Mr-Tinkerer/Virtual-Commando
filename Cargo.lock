@@ -1453,6 +1453,7 @@ dependencies = [
  "glib-unix",
  "gtk4",
  "libadwaita",
+ "libc",
  "proptest",
  "regex",
  "sourceview5",

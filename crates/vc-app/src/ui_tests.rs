@@ -5,6 +5,7 @@
 //! virtual one of `xvfb-run`, and the blueprint compiler.
 
 mod console;
+mod crash;
 mod detached;
 mod header;
 mod logs;
@@ -12,6 +13,7 @@ mod password;
 mod vm_actions;
 mod vm_details;
 
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
@@ -41,35 +43,56 @@ const URI: &str = "fake://host/?a=1&b=2";
 pub fn schema_dir() -> &'static Path {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
-        let source = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let resources = source.join("resources");
         let test_binary = std::env::current_exe().unwrap();
         let dir = test_binary.with_extension("ui");
-        std::fs::create_dir_all(&dir).unwrap();
-
-        run(Command::new("glib-compile-schemas")
-            .arg("--strict")
-            .arg("--targetdir")
-            .arg(&dir)
-            .arg(source.join("../../data")));
-        let blueprints = files_in(&resources, "blp");
-        run(Command::new("blueprint-compiler")
-            .arg("batch-compile")
-            .arg(&dir)
-            .arg(&resources)
-            .args(blueprints));
-        run(Command::new("glib-compile-resources")
-            .arg("--sourcedir")
-            .arg(&dir)
-            .arg("--sourcedir")
-            .arg(&resources)
-            .arg("--sourcedir")
-            .arg(source.join("../../data/icons/hicolor/scalable/apps"))
-            .arg("--target")
-            .arg(dir.join("test.gresource"))
-            .arg(resources.join("virtual-commando.gresource.xml")));
+        compile_ui(&dir);
         dir
     })
+}
+
+/// Other test runs may use the same folder at the same time. The compilers
+/// empty a file before they write it, and `blueprint-compiler` keeps a file
+/// that is newer than its source, even an empty one. A run that takes such a
+/// file into its resources crashes in GTK. So only one run compiles at a time,
+/// always from scratch, and the others only ever see finished files.
+fn compile_ui(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    // Free again when this ends or the process does.
+    let lock = File::create(dir.join("lock")).unwrap();
+    lock.lock().unwrap();
+
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let resources = source.join("resources");
+    let new = dir.join("new");
+    // Of a run that was stopped.
+    if new.exists() {
+        std::fs::remove_dir_all(&new).unwrap();
+    }
+    std::fs::create_dir(&new).unwrap();
+    run(Command::new("glib-compile-schemas")
+        .arg("--strict")
+        .arg("--targetdir")
+        .arg(&new)
+        .arg(source.join("../../data")));
+    let blueprints = files_in(&resources, "blp");
+    run(Command::new("blueprint-compiler")
+        .arg("batch-compile")
+        .arg(&new)
+        .arg(&resources)
+        .args(blueprints));
+    run(Command::new("glib-compile-resources")
+        .arg("--sourcedir")
+        .arg(&new)
+        .arg("--sourcedir")
+        .arg(&resources)
+        .arg("--sourcedir")
+        .arg(source.join("../../data/icons/hicolor/scalable/apps"))
+        .arg("--target")
+        .arg(new.join("test.gresource"))
+        .arg(resources.join("virtual-commando.gresource.xml")));
+    for file in ["gschemas.compiled", "test.gresource"] {
+        std::fs::rename(new.join(file), dir.join(file)).unwrap();
+    }
 }
 
 fn run(command: &mut Command) {
@@ -94,6 +117,7 @@ fn files_in(dir: &Path, extension: &str) -> Vec<PathBuf> {
 pub fn set_up() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
+        crash::explain();
         look::ignore_other_themes();
         adw::init().unwrap();
         look::use_own_icons();
@@ -240,6 +264,22 @@ pub fn texts(widget: &impl IsA<gtk::Widget>) -> Vec<String> {
 
 fn has_text(widget: &impl IsA<gtk::Widget>, text: &str) -> bool {
     texts(widget).iter().any(|found| found == text)
+}
+
+#[test]
+fn unfinished_files_of_another_run_are_not_used() {
+    let dir = std::env::temp_dir().join(format!("vc-ui-test-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("new")).unwrap();
+    // As a run leaves them that is still writing, or was stopped.
+    for file in ["main-view.ui", "new/main-view.ui"] {
+        File::create(dir.join(file)).unwrap();
+    }
+    compile_ui(&dir);
+    let resources = gio::Resource::load(dir.join("test.gresource")).unwrap();
+    let path = format!("{}/main-view.ui", config::RESOURCE_BASE_PATH);
+    let main_view = resources.lookup_data(&path, gio::ResourceLookupFlags::NONE);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(!main_view.unwrap().is_empty());
 }
 
 /// CI sets `GTK_THEME` to check this.
