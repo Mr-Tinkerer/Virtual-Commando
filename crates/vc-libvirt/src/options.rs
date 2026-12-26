@@ -4,6 +4,7 @@
 //! What the host offers for the settings of a VM.
 
 use std::net::IpAddr;
+use std::path::PathBuf;
 
 use virt::connect::Connect;
 use virt::error::Error;
@@ -17,6 +18,20 @@ use virtual_commando_xml::{
 use crate::domain::{definition, lookup};
 use crate::error::from_virt;
 use crate::raw;
+
+/// Where QEMU finds the PulseAudio of the user. Only for VMs that run as the
+/// user of this app, because nobody else has the same folder. libvirt does not
+/// tell QEMU about `XDG_RUNTIME_DIR`, so QEMU cannot find it by itself.
+pub fn pulse_socket(uri: &str) -> Option<String> {
+    let folder = std::env::var_os("XDG_RUNTIME_DIR")?;
+    socket_in(uri, folder.into())
+}
+
+fn socket_in(uri: &str, folder: PathBuf) -> Option<String> {
+    let is_ours = uri == "qemu:///session" && folder.is_absolute();
+    let socket = is_ours.then(|| folder.join("pulse/native"))?;
+    socket.into_os_string().into_string().ok()
+}
 
 /// What the forms can offer to choose from. Whatever the host does not tell
 /// is empty.
@@ -274,4 +289,26 @@ pub fn disk_sizes(connect: &Connect, id: &VmId) -> Result<Vec<DiskSize>, VcError
             })
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_vms_of_this_user_get_the_pulseaudio_socket() {
+        let socket = |uri, folder: &str| socket_in(uri, folder.into());
+        assert_eq!(
+            socket("qemu:///session", "/run/user/1000").as_deref(),
+            Some("/run/user/1000/pulse/native")
+        );
+        assert_eq!(socket("qemu:///session", ""), None);
+        for uri in [
+            "qemu:///system",
+            "qemu+ssh://host.example/session",
+            "test:///default",
+        ] {
+            assert_eq!(socket(uri, "/run/user/1000"), None, "{uri}");
+        }
+    }
 }

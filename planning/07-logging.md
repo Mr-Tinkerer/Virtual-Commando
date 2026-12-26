@@ -272,7 +272,7 @@ QEMU's messages have the area `qemu` in our log, so that they can be told apart 
 | A start failed because of QEMU | QEMU's message, which libvirt puts into its error. Session and system VMs. |
 | A disk error or a hardware memory error while the VM runs | The event that libvirt sends, at `error`, with the device and the reason |
 | A crash | `state changed … reason=crashed`, `virDomainGetMessages`, and for a session VM the end of QEMU's log |
-| Warnings that QEMU only writes to its own log | Session VMs: with the next failed start or crash. System VMs: only after unlocking. |
+| Warnings that QEMU only writes to its own log | Session VMs: with the next failed start or crash. System VMs: only after unlocking. If a session VM starts but QEMU could not open its sound output, a warning says so at once. |
 
 - **`qemu:///session`:** `$XDG_CACHE_HOME/libvirt/qemu/log/<name>.log` belongs to the user. When a VM fails to start or crashes, the last 50 lines of that start are copied into our log.
 - **`qemu:///system`:** `/var/log/libvirt/qemu/<name>.log` normally belongs to root. Our log gets a placeholder (7.1).

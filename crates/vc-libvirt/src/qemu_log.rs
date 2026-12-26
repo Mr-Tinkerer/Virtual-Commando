@@ -48,6 +48,34 @@ pub fn note(connect: &Connect, domain: &Domain, from: Option<Time>, to: Time) {
     }
 }
 
+/// A VM also starts when QEMU cannot open its sound output. Only QEMU's log
+/// says so.
+pub fn check_sound(connect: &Connect, domain: &Domain, from: Time) {
+    let is_session = connect.uri().is_ok_and(|uri| uri == "qemu:///session");
+    let Ok(vm) = domain.name() else { return };
+    let path = session_folder().join(format!("{vm}.log"));
+    let Some(text) = is_session.then(|| std::fs::read(path).ok()).flatten() else {
+        return;
+    };
+    let lines = part(&String::from_utf8_lossy(&text), Some(from), Time::now());
+    if has_no_sound(&lines.unwrap_or_default()) {
+        tracing::warn!(
+            target: "virtual_commando::qemu", vm,
+            "the VM runs, but QEMU could not open its sound output"
+        );
+    }
+}
+
+fn has_no_sound(lines: &[String]) -> bool {
+    let signs = [
+        "Could not create a backend for voice",
+        "SDL_OpenAudioDevice failed",
+    ];
+    lines
+        .iter()
+        .any(|line| signs.iter().any(|sign| line.contains(sign)))
+}
+
 fn session_folder() -> PathBuf {
     let from_home = || {
         let home = std::env::var_os("HOME").unwrap_or_default();
@@ -259,6 +287,16 @@ third
         );
         let lines = part(LOG, None, time("13:30:00")).unwrap();
         assert_eq!(lines.len(), 2, "without empty lines at the end");
+    }
+
+    #[test]
+    fn a_silent_sound_output_is_noticed() {
+        let check = |line: &str| has_no_sound(&["first".into(), line.into()]);
+        assert!(check("audio: Could not create a backend for voice `dac'"));
+        assert!(check("sdl: SDL_OpenAudioDevice failed"));
+        assert!(!check(
+            "-audiodev '{\"id\":\"audio1\",\"driver\":\"alsa\"}'"
+        ));
     }
 
     #[test]

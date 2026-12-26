@@ -314,6 +314,9 @@ impl Connection for LibvirtConnection {
                     qemu_log::note(connect, &domain, Some(from), Time::now());
                 }
             })?;
+            if action.starts() {
+                qemu_log::check_sound(connect, &domain, from);
+            }
             // libvirt has no event for saved states.
             if matches!(action, PowerAction::Save | PowerAction::DiscardSavedState) {
                 let _ = sync.send(Message::Refresh(id));

@@ -15,13 +15,13 @@ use virt::error::{Error, ErrorNumber};
 use virt::sys;
 use virtual_commando_core::{ErrorKind, FixIt, VcError};
 use virtual_commando_xml::{
-    CharDevice, CharKind, DeviceRef, Disk, DiskSource, DomainDef, Element, Graphics, HostDevice,
-    Input, Interface, NicSource, UsbDevice,
+    Audio, AudioKind, CharDevice, CharKind, DeviceRef, Disk, DiskSource, DomainDef, Element,
+    Graphics, HostDevice, Input, Interface, NicSource, UsbDevice,
 };
 
 use crate::domain::definition;
 use crate::error::{FIX_SETTINGS, detail};
-use crate::options::usb_devices;
+use crate::options::{pulse_socket, usb_devices};
 use crate::raw;
 use crate::setup::{KvmDevice, kvm_device};
 
@@ -41,6 +41,10 @@ pub fn explain(connect: &Connect, domain: &Domain, error: &Error) -> Option<VcEr
             }
             "serial" | "parallel" | "console" | "redirdev" if is_local => {
                 other_end(&CharDevice(device), &place)
+            }
+            "audio" => {
+                let socket = pulse_socket(&connect.uri().unwrap_or_default());
+                pulse_audio(&Audio(device), error.message(), socket, &place)
             }
             "hostdev" => usb(connect, &HostDevice(device), &place),
             _ => None,
@@ -197,6 +201,37 @@ fn usb(connect: &Connect, device: &HostDevice<&Element>, place: &DeviceRef) -> O
             place,
         )
     })
+}
+
+/// Without a server, QEMU looks for `XDG_RUNTIME_DIR`, which libvirt does not
+/// pass on. `socket` is what to enter, if that is known.
+fn pulse_audio(
+    audio: &Audio<&Element>,
+    message: &str,
+    socket: Option<String>,
+    place: &DeviceRef,
+) -> Option<VcError> {
+    let has_server = audio.element().get("@serverName").is_some();
+    let is_this = audio.kind() == Some(AudioKind::PulseAudio) && !has_server;
+    if !is_this || !message.contains("XDG_RUNTIME_DIR") {
+        return None;
+    }
+    let text = match socket {
+        Some(socket) => {
+            gettext("Enter “{path}” as the server, or choose PipeWire in “Plays through”.")
+                .replace("{path}", &socket)
+        }
+        None => gettext(
+            "Enter the server, such as “/run/user/1000/pulse/native” for the user with the ID 1000 on the host. Or choose another way in “Plays through”.",
+        ),
+    };
+    Some(settings(
+        gettext(
+            "The virtual machine plays its sound through PulseAudio, but QEMU does not know where to find it.",
+        ),
+        text,
+        place,
+    ))
 }
 
 fn kvm(definition: &DomainDef) -> Option<VcError> {
@@ -396,6 +431,29 @@ mod tests {
         assert!(check(&port).unwrap().summary().contains("port"));
         drop(taken);
         assert!(soon(|| check(&port).is_none()));
+    }
+
+    #[test]
+    fn pulseaudio_without_a_server_is_explained() {
+        let check = |audio: &str, message: &str, socket: Option<&str>| {
+            let audio = Element::parse(audio).unwrap();
+            let socket = socket.map(str::to_owned);
+            pulse_audio(&Audio(&audio), message, socket, &place("audio"))
+        };
+        let message = "qemu-system-x86_64: XDG_RUNTIME_DIR not set";
+        let audio = "<audio id='2' type='pulseaudio'/>";
+        for (socket, wanted) in [(Some("/a/pulse/native"), "/a/pulse/native"), (None, "1000")] {
+            let error = check(audio, message, socket).unwrap();
+            assert_eq!(page(&error), Some("audio 1"));
+            assert!(error.fix().unwrap().text.contains(wanted));
+        }
+        assert_eq!(check(audio, "something else", None), None);
+        for other in [
+            "<audio id='1' type='pulseaudio' serverName='a'/>",
+            "<audio id='1' type='sdl'/>",
+        ] {
+            assert_eq!(check(other, message, None), None);
+        }
     }
 
     #[test]

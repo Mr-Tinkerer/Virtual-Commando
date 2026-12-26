@@ -286,12 +286,16 @@ pub fn audio(kind: &Option<AudioKind>) -> String {
             "The host plays it, also without an open console. QEMU needs access to the PipeWire of a user.",
         ),
         AudioKind::PulseAudio => gettext(
-            "The host plays it, also without an open console. QEMU needs access to the PulseAudio of a user.",
+            "The host plays it, also without an open console. QEMU needs access to the PulseAudio of a user, and does not find its server by itself.",
         ),
-        AudioKind::Alsa => gettext("The host's sound card plays it directly"),
+        AudioKind::Alsa => gettext(
+            "The host's sound card plays it directly. Often silent when the host uses PipeWire or PulseAudio. Then choose that instead.",
+        ),
         AudioKind::Jack => gettext("For music software on the host"),
         AudioKind::Oss => gettext("The old sound system, mostly for BSD"),
-        AudioKind::Sdl => gettext("The host plays it through the SDL library"),
+        AudioKind::Sdl => gettext(
+            "The host plays it through the SDL library. Often silent when the host uses PipeWire or PulseAudio. Then choose that instead.",
+        ),
         AudioKind::File => gettext("Nobody hears it. QEMU records it to a WAV file on the host."),
         AudioKind::None => gettext("The guest can have a sound card, but nobody hears it"),
         AudioKind::Other(_) => String::new(),

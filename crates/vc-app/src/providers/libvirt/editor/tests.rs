@@ -847,7 +847,7 @@ fn sound_has_a_card_and_an_output() {
     setup.show(first);
     choose(&setup.row("Plays through"), "PulseAudio");
     setup
-        .row::<adw::EntryRow>("Server (empty for the default)")
+        .row::<adw::EntryRow>("Server, or the path of its socket")
         .set_text("host.example");
     let fixed: adw::SwitchRow = setup.row("Always the same format");
     fixed.set_active(true);
