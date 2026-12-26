@@ -57,9 +57,13 @@ impl Host {
     }
 
     fn vm(&mut self, name: &str, devices: &str) -> VmSummary {
+        self.vm_with_firmware(name, "", devices)
+    }
+
+    fn vm_with_firmware(&mut self, name: &str, firmware: &str, devices: &str) -> VmSummary {
         let xml = format!(
             "<domain type='test'><name>{name}</name><memory>1024</memory>\
-             <os><type>hvm</type></os><devices>{devices}</devices></domain>"
+             <os><type>hvm</type>{firmware}</os><devices>{devices}</devices></domain>"
         );
         let domain = self.virsh.define_domain_xml(&xml).unwrap();
         let id = VmId::new(domain.uuid_string().unwrap());
@@ -157,6 +161,49 @@ fn files_that_others_need_are_flagged() {
         other_plan.files[0].keep,
         Some(KeepReason::UsedBy("keep-mine".into()))
     );
+}
+
+#[test]
+fn firmware_and_tpm_files_that_others_need_are_flagged() {
+    let mut host = Host::new();
+    let firmware = |nvram: &str| {
+        format!("<loader readonly='yes' type='pflash'>/firmware/code.fd</loader>{nvram}")
+    };
+    let nvram = |name: &str| firmware(&format!("<nvram>/firmware/{name}.fd</nvram>"));
+    let tpm = |source: &str| {
+        format!(
+            "<tpm model='tpm-crb'><backend type='emulator' version='2.0'>{source}</backend></tpm>"
+        )
+    };
+    let source = |kind: &str, path: &str| tpm(&format!("<source type='{kind}' path='{path}'/>"));
+
+    let one = host.vm_with_firmware("nvram-one", &nvram("one"), &source("dir", "/tpm/one"));
+    let plan = host.plan(&one);
+    let kinds: Vec<_> = plan.files.iter().map(|file| &file.kind).collect();
+    assert_eq!(kinds, [&VmFileKind::Nvram, &VmFileKind::TpmState]);
+    let reasons = |host: &Host, vm: &VmSummary| -> Vec<_> {
+        let files = host.plan(vm).files.into_iter();
+        files.map(|file| file.keep).collect()
+    };
+    assert_eq!(reasons(&host, &one), [None, None]);
+
+    // The same file, and a file in the folder.
+    let two = host.vm_with_firmware("nvram-two", &nvram("one"), &source("file", "/tpm/one/two"));
+    let used_by = |name: &str| Some(KeepReason::UsedBy(name.into()));
+    assert_eq!(reasons(&host, &one), vec![used_by("nvram-two"); 2]);
+    assert_eq!(reasons(&host, &two), vec![used_by("nvram-one"); 2]);
+    let error = finish(&host.connection.delete(&one, plan.files)).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Conflict);
+    assert!(host.virsh.lookup_domain_by_name("nvram-one").is_ok());
+
+    // Other ways to name a file.
+    let three = host.vm_with_firmware("nvram-three", &nvram("three"), &tpm(""));
+    assert_eq!(reasons(&host, &three), [None, None]);
+    let folder = format!("/swtpm/{}/tpm2", three.id);
+    let new_style = firmware("<nvram type='file'><source file='/firmware/three.fd'/></nvram>");
+    host.vm_with_firmware("nvram-four", &new_style, &source("dir", &folder));
+    assert_eq!(reasons(&host, &three), vec![used_by("nvram-four"); 2]);
+    assert_eq!(host.plan(&three).files[1].path, "");
 }
 
 #[test]

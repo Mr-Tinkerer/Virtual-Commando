@@ -1151,6 +1151,67 @@ fn a_new_overlay_in_a_pool_protects_its_base() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// A copy that was made with `virsh dumpxml` and `virsh define`.
+#[test]
+#[ignore = "needs QEMU"]
+fn firmware_settings_stay_for_the_other_vm() {
+    let connect_directly = Connect::open(Some(uri().as_str())).unwrap();
+    let define = |xml: &str| TestVm(connect_directly.define_domain_xml(xml).unwrap());
+    let name = format!("{NAME}-uefi");
+    let vm = define(&format!(
+        "<domain type='qemu'><name>{name}</name><memory unit='MiB'>64</memory>\
+         <os firmware='efi'><type machine='q35'>hvm</type></os><features><acpi/></features></domain>"
+    ));
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    // This creates the file.
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    block_on(connection.power(&id, PowerAction::ForceOff)).unwrap();
+    model.wait_for_state(&id, VmState::Off);
+    let nvram_of = |vm: &TestVm| {
+        let xml = vm.0.xml_desc(sys::VIR_DOMAIN_XML_INACTIVE).unwrap();
+        DomainDef::parse(xml).unwrap().nvram().unwrap().to_owned()
+    };
+    let nvram = nvram_of(&vm);
+    let exists = || std::path::Path::new(&nvram).exists();
+    assert!(exists(), "{nvram}");
+    let xml = vm.0.xml_desc(sys::VIR_DOMAIN_XML_INACTIVE).unwrap();
+    let copy = xml
+        .replace(
+            &format!("<name>{name}</name>"),
+            &format!("<name>{NAME}-copy</name>"),
+        )
+        .replace(&format!("<uuid>{id}</uuid>"), "");
+    let copy = define(&copy);
+    assert_eq!(nvram_of(&copy), nvram);
+
+    let new = format!("{NAME}-new");
+    block_on(connection.rename(&id, &new, Some(NewName::new(&new)))).unwrap();
+    model.wait_for("the pending name", |model, _| {
+        model.vms[&id].pending_rename.is_some()
+    });
+    conformance::finish(&connection.finish_rename(&model.vms[&id])).unwrap();
+    model.wait_for("the new name", |model, _| model.vms[&id].name == new);
+    assert!(exists());
+    assert_eq!(nvram_of(&vm), nvram);
+
+    let plan = block_on(connection.delete_plan(&id)).unwrap();
+    let used = KeepReason::UsedBy(format!("{NAME}-copy"));
+    assert_eq!(plan.files[0].keep, Some(used), "{plan:?}");
+    // What the dialog does if nobody ticks the file.
+    conformance::finish(&connection.delete(&model.vms[&id].clone(), Vec::new())).unwrap();
+    model.wait_for("the removal", |model, _| !model.vms.contains_key(&id));
+    assert!(exists());
+
+    // Now nothing else needs it.
+    let plan = block_on(connection.delete_plan(&copy.id())).unwrap();
+    assert_eq!(plan.files[0].keep, None, "{plan:?}");
+    let summary = model.vms[&copy.id()].clone();
+    conformance::finish(&connection.delete(&summary, plan.files)).unwrap();
+    assert!(!exists());
+}
+
 /// libvirt cannot rename a VM with a saved state.
 #[test]
 #[ignore = "needs QEMU"]

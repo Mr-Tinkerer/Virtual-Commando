@@ -252,6 +252,8 @@ struct OwnFile {
 #[derive(Default)]
 struct Files {
     own: Vec<OwnFile>,
+    /// The firmware settings, if nothing else needs them.
+    nvram: Option<String>,
 }
 
 impl Files {
@@ -283,7 +285,8 @@ impl Files {
             paths
         };
         let mut waiting = disks_of(definition);
-        if waiting.is_empty() {
+        let nvram = definition.nvram().map(str::to_owned);
+        if waiting.is_empty() && nvram.is_none() {
             return Ok(Self::default());
         }
         for (snapshot, _) in snapshots(domain)? {
@@ -345,7 +348,8 @@ impl Files {
         for file in &mut own {
             file.is_shared |= unclear.contains(&file.path);
         }
-        Ok(Self { own })
+        let nvram = nvram.filter(|path| !users.is_needed_outside(path, &paths));
+        Ok(Self { own, nvram })
     }
 
     fn new_names(&self, connect: &Connect, definition: &DomainDef, name: &str) -> Vec<RenameFile> {
@@ -409,14 +413,13 @@ impl Files {
         // A new VM with the old name would get the same file for its firmware
         // settings.
         let old = definition.name().unwrap_or_default();
-        if connect.uri().is_ok_and(|uri| uri.contains(":///"))
-            && let Some(path) = definition.nvram()
+        if let Some(path) = &self.nvram
             && let Some((folder, file)) = path.rsplit_once('/')
             && let Some(new) = renamed_file(file, old, &names.name)
             && new != file
         {
             let nvram = Move {
-                from: path.into(),
+                from: path.clone(),
                 to: format!("{folder}/{new}"),
                 is_optional: true,
                 format: String::new(),

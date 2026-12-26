@@ -186,7 +186,7 @@ Three columns, collapsing to one column on narrow windows. The Hardware and Perf
 
    - If the internal name matched the old display name, it changes with it, and nobody is asked. The same goes for the files of the VM: its disks, the files of its snapshots, and its UEFI settings.
    - If the internal name or some files did not match, the app asks **Rename These Too?** and lists old → new names with a checkbox each. Select All is on top when there are several. The buttons are Rename It or Rename Them, depending on how many are selected, Keep Them, and Cancel. Without a selection, only the last two work. "Do not ask again" is only there for all or none. Preferences → Renaming changes that answer later.
-   - Files that something else uses, such as base images and shared disks, are never renamed. Files on another computer are out of reach.
+   - Files that something else uses, such as base images, shared disks and the UEFI settings of a copy, are never renamed. Files on another computer are out of reach.
    - Files in a folder that only the administrator can change need the administrator's password.
 
    **Name rules.** A display name can be any text on one line. The internal name is made from it and follows the portable file names of Unix: only `A–Z a–z 0–9 . _ -`, starting with a letter, at most 64 characters, and unique on that connection. Everything else, such as a space, becomes `_` (*My VM* is `My_VM` for `virsh`). If the name is taken, it gets a number. The dialog shows the internal name as you type.
@@ -344,7 +344,7 @@ In the VM tab press **Ctrl+M** → name it → experiment → **Snapshots** view
 Drag an `.ova` onto the window → Import wizard → check the hardware mapping → **Import** → job runs in the sidebar → VM appears in the library → first boot opens its console.
 
 ### 4.5 Delete a VM
-"⋮" → **Delete…** → `AdwAlertDialog` listing every file that will be removed, each with a checkbox (disks ticked unless shared with other VMs or used as a backing file, NVRAM and TPM state ticked) and total size → **Delete** (destructive). Running VMs must be forced off first, and the dialog says so.
+"⋮" → **Delete…** → `AdwAlertDialog` listing every file that will be removed, each with a checkbox (disks ticked unless shared with other VMs or used as a backing file, NVRAM and TPM state ticked unless another VM uses them) and total size → **Delete** (destructive). Running VMs must be forced off first, and the dialog says so.
 
 ### 4.6 VM context menu (right-click / "⋮")
 The "⋮" menu leaves out Open in New Tab and the power actions, because the header has them already.

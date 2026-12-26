@@ -38,7 +38,9 @@ pub fn plan(connect: &Connect, id: &VmId) -> Result<DeletePlan, VcError> {
         .disks()
         .filter(|disk| !disk.is_removable())
         .collect();
-    if !disks.is_empty() {
+    let nvram = definition.nvram();
+    let tpm = tpm_state(&definition, id.as_str());
+    if !disks.is_empty() || nvram.is_some() || tpm.is_some() {
         let mut users = Users::find(connect, id)?;
         // An overlay of the first disk may be next to the last one.
         for disk in &disks {
@@ -57,33 +59,34 @@ pub fn plan(connect: &Connect, id: &VmId) -> Result<DeletePlan, VcError> {
         for disk in disks {
             files.extend(plan_disk(connect, &disk, &users));
         }
-    }
-    if let Some(path) = definition.nvram() {
-        files.push(VmFile {
-            kind: VmFileKind::Nvram,
-            path: path.into(),
-            size: None,
-            keep: None,
-        });
-    }
-    let emulated = definition
-        .tpms()
-        .find(|tpm| matches!(tpm.backend(), TpmBackend::Emulator(_)));
-    if let Some(tpm) = emulated {
-        files.push(VmFile {
-            kind: VmFileKind::TpmState,
-            // Else it is in a folder of libvirt.
-            path: match tpm.storage() {
-                Some(TpmStorage::File(path) | TpmStorage::Folder(path)) => path,
-                None => String::new(),
-            },
-            size: None,
-            keep: None,
-        });
+        let more = [
+            (VmFileKind::Nvram, nvram),
+            (VmFileKind::TpmState, tpm.as_deref()),
+        ];
+        for (kind, path) in more {
+            files.extend(path.map(|path| VmFile {
+                kind,
+                // Without one, it is in a folder of libvirt.
+                path: if path == id.as_str() { "" } else { path }.into(),
+                size: None,
+                keep: users.reason_to_keep(path),
+            }));
+        }
     }
     Ok(DeletePlan {
         files,
         snapshots: domain.num_snapshots(0).unwrap_or(0),
+    })
+}
+
+/// Where the emulated TPM keeps its data. Without a path, libvirt has a folder
+/// with the UUID of the VM as its name, so this is the UUID then.
+fn tpm_state(definition: &DomainDef, uuid: &str) -> Option<String> {
+    let mut tpms = definition.tpms();
+    let tpm = tpms.find(|tpm| matches!(tpm.backend(), TpmBackend::Emulator(_)))?;
+    Some(match tpm.storage() {
+        Some(TpmStorage::File(path) | TpmStorage::Folder(path)) => path,
+        None => uuid.into(),
     })
 }
 
@@ -155,7 +158,7 @@ struct Overlay {
 #[derive(Default)]
 pub struct Users {
     is_local: bool,
-    /// Paths and the VMs with them.
+    /// Paths and the VMs with them, also those of the firmware and the TPM.
     vms: HashMap<String, String>,
     /// Paths and what stores its differences to them.
     overlays: HashMap<String, Vec<Overlay>>,
@@ -286,8 +289,9 @@ impl Users {
         result
     }
 
-    /// Returns the paths of its disks.
+    /// Returns the paths of its disks only, because the rest has no backing files.
     fn add_vm(&mut self, connect: &Connect, domain: &Domain) -> Result<Vec<String>, VcError> {
+        let uuid = domain.uuid_string().map_err(virt)?;
         let mut definitions = Vec::new();
         if domain.is_persistent().map_err(virt)? {
             definitions.push(definition(domain, sys::VIR_DOMAIN_XML_INACTIVE)?);
@@ -298,6 +302,14 @@ impl Users {
         let mut paths = Vec::new();
         for definition in definitions {
             let name = name_of(&definition);
+            let mut more = Vec::new();
+            if let Some(os) = definition.element().find("os") {
+                add_paths(os, &mut more);
+            }
+            more.extend(tpm_state(&definition, &uuid));
+            for path in more {
+                self.vms.insert(self.normal(&path), name.clone());
+            }
             for disk in definition.disks() {
                 let source = disk.source();
                 if let Some(path) = source.and_then(|source| source_path(connect, &source)) {
@@ -340,9 +352,20 @@ impl Users {
         path.into()
     }
 
+    /// The VM that has the file or folder, something in it, or a folder around
+    /// it. The path of a TPM can be a folder, or the UUID from `tpm_state`.
+    fn vm_with(&self, path: &str) -> Option<&String> {
+        let is_in = |path: &str, folder: &str| {
+            Path::new(path).starts_with(folder) || path.split('/').any(|part| part == folder)
+        };
+        let mut vms = self.vms.iter();
+        vms.find(|(other, _)| is_in(other, path) || is_in(path, other))
+            .map(|(_, vm)| vm)
+    }
+
     fn reason_to_keep(&self, path: &str) -> Option<KeepReason> {
         let path = self.normal(path);
-        if let Some(vm) = self.vms.get(&path) {
+        if let Some(vm) = self.vm_with(&path) {
             return Some(KeepReason::UsedBy(vm.clone()));
         }
         if let Some(overlay) = self.overlays.get(&path).and_then(|all| all.first()) {
@@ -357,7 +380,7 @@ impl Users {
         let is_own = |overlay: &Overlay| overlay.path.as_ref().is_some_and(|it| own.contains(it));
         let overlays = self.overlays.get(&path);
         self.unknown.is_some()
-            || self.vms.contains_key(&path)
+            || self.vm_with(&path).is_some()
             || overlays.is_some_and(|all| !all.iter().all(is_own))
     }
 }
@@ -365,6 +388,17 @@ impl Users {
 fn name_of(definition: &DomainDef) -> String {
     let name = definition.title().or(definition.name());
     name.unwrap_or_default().into()
+}
+
+/// Every path in `<os>`. The settings of the firmware can be in the text of
+/// `<nvram>` or in a `<source>`, and a file can also be the template for them.
+fn add_paths(element: &Element, paths: &mut Vec<String>) {
+    let values = element.attributes().map(|(_, value)| value);
+    let values = values.chain([element.text()]);
+    paths.extend(values.filter(|it| it.starts_with('/')).map(str::to_owned));
+    for child in element.elements() {
+        add_paths(child, paths);
+    }
 }
 
 /// The files in every `<backingStore>` of a disk.
