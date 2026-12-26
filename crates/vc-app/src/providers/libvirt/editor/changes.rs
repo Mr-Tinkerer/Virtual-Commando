@@ -13,6 +13,7 @@ use virtual_commando_xml::{
 
 use super::super::devices;
 use super::{Page, VcHardwareEditor};
+use crate::logging::private::is_plain;
 
 /// How to take a line back.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,8 +28,14 @@ pub struct Line {
     pub label: String,
     pub old: String,
     pub new: String,
+    /// The names in both that a report must not have, for the log.
+    pub names: Vec<PrivateName>,
     pub undo: Undo,
 }
+
+/// What it is of, such as "file", and the name. `logging/private.rs` knows the
+/// kinds.
+pub type PrivateName = (&'static str, String);
 
 impl Line {
     /// Whether the log only says that it changed. A description is a text for
@@ -100,6 +107,93 @@ pub fn is_on_page(change: &Change, page: &Page, definition: &DomainDef) -> bool 
     }
 }
 
+/// Where a device has names and paths that somebody chose, and what they are of.
+/// Of a "file", the editor shows the name without the folder.
+fn private_places(tag: &str) -> &'static [(&'static str, &'static str)] {
+    match tag {
+        "disk" => &[
+            ("source@file", "file"),
+            ("source@dev", "file"),
+            ("source@pool", "pool"),
+            ("source@volume", "file"),
+            ("serial", "serial"),
+        ],
+        "controller" => &[("serial", "serial")],
+        "interface" => &[("source@network", "net"), ("source@bridge", "bridge")],
+        "audio" => &[
+            ("@serverName", "host"),
+            ("@runtimeDir", "path"),
+            ("@path", "path"),
+        ],
+        "input" => &[("source@dev", "path"), ("source@evdev", "path")],
+        "serial" | "parallel" | "console" | "redirdev" => &[
+            ("source@path", "path"),
+            ("source@host", "host"),
+            ("log@file", "path"),
+        ],
+        "tpm" => &[
+            ("backend/device@path", "path"),
+            ("backend/profile@source", "profile"),
+        ],
+        "rng" => &[("backend", "path"), ("backend/source@host", "host")],
+        "filesystem" => &[("source@dir", "path"), ("target@dir", "share")],
+        "channel" => &[("target@name", "channel")],
+        _ => &[],
+    }
+}
+
+/// The private names of a device, with their places.
+fn private_names(device: &Element) -> Vec<(&'static str, PrivateName)> {
+    let places = private_places(device.name()).iter();
+    let mut names: Vec<_> = places
+        .filter_map(|&(place, kind)| {
+            let name = device.get(place).filter(|name| !name.is_empty())?;
+            // These come with libvirt or a guest's tools.
+            let is_known = match kind {
+                "channel" => name.starts_with("org.") || name.starts_with("com."),
+                "profile" => !name.starts_with("local:"),
+                "host" => name.parse::<std::net::IpAddr>().is_ok(),
+                _ => false,
+            };
+            (!is_known).then(|| (place, (kind, name.to_owned())))
+        })
+        .collect();
+    if device.name() == "graphics"
+        && let Some(address) = Graphics(device).address()
+        && address.parse::<std::net::IpAddr>().is_err()
+    {
+        names.push(("listen", ("host", address.into())));
+    }
+    names
+}
+
+/// Those that the text shows. It has files without their folder.
+fn shown(names: impl IntoIterator<Item = PrivateName>, texts: [&str; 2]) -> Vec<PrivateName> {
+    let mut result: Vec<PrivateName> = Vec::new();
+    for (kind, name) in names {
+        let short = match kind {
+            "file" => name.rsplit('/').next().unwrap_or_default(),
+            _ => &name,
+        };
+        let is_shown = texts.iter().any(|text| text.contains(short));
+        if is_shown && !result.contains(&(kind, name.clone())) {
+            result.push((kind, name));
+        }
+    }
+    result
+}
+
+/// Nobody knows what the value of a setting without a rule is.
+fn unknown(value: Option<&str>) -> Option<PrivateName> {
+    let value = value.filter(|value| !is_plain(value))?;
+    let kind = if value.starts_with('/') {
+        "path"
+    } else {
+        "text"
+    };
+    Some((kind, value.into()))
+}
+
 /// Values that belong together, so that they get one line.
 struct Rule {
     label: String,
@@ -159,6 +253,7 @@ pub fn groups(running: &DomainDef, wanted: &DomainDef, changes: &[Change]) -> Ve
                 label,
                 old: show(running),
                 new: show(wanted),
+                names: Vec::new(),
                 undo: Undo::Values(undo),
             };
             add(title, Some(page), vec![line]);
@@ -218,6 +313,7 @@ pub fn groups(running: &DomainDef, wanted: &DomainDef, changes: &[Change]) -> Ve
                     label: namespace.clone(),
                     old: String::new(),
                     new: String::new(),
+                    names: Vec::new(),
                     undo: Undo::Values(vec![(change.clone(), None)]),
                 };
                 add(gettext("Overview"), Some(Page::Overview), vec![line]);
@@ -238,10 +334,13 @@ pub fn groups(running: &DomainDef, wanted: &DomainDef, changes: &[Change]) -> Ve
                     |description| (description.title, description.summary),
                 );
                 let page = new.clone().map(Page::Device);
+                let names = private_names(device).into_iter().map(|(_, name)| name);
+                let names = shown(names, [&summary, ""]);
                 let whole = |label, old, new| Line {
                     label,
                     old,
                     new,
+                    names: names.clone(),
                     undo: Undo::Values(vec![(change.clone(), None)]),
                 };
                 let mut lines = match (old, new_device) {
@@ -269,10 +368,17 @@ pub fn groups(running: &DomainDef, wanted: &DomainDef, changes: &[Change]) -> Ve
         .iter()
         .any(|change| touches_boot_order(change, wanted))
     {
+        let (old, new) = (boot_order(running), boot_order(wanted));
+        let devices = [running, wanted].into_iter().flat_map(|domain| {
+            let order = domain.boot_order();
+            let devices = order.iter().filter_map(|device| domain.device(device));
+            devices.flat_map(private_names).collect::<Vec<_>>()
+        });
         let line = Line {
             label: gettext("Order"),
-            old: boot_order(running),
-            new: boot_order(wanted),
+            names: shown(devices.map(|(_, name)| name), [&old, &new]),
+            old,
+            new,
             undo: Undo::BootOrder,
         };
         // Adding a disk in front of the others changes their numbers, but
@@ -384,6 +490,13 @@ fn os_lines(
             },
             old: if same { nvram(running) } else { name(running) },
             new: if same { nvram(wanted) } else { name(wanted) },
+            names: if same {
+                let files = [nvram(running), nvram(wanted)].into_iter();
+                let files = files.filter(|file| !file.is_empty());
+                files.map(|file| ("path", file)).collect()
+            } else {
+                Vec::new()
+            },
             undo: Undo::Values(vec![(
                 change.clone(),
                 Some(FIRMWARE.iter().map(|&path| path.into()).collect()),
@@ -426,10 +539,28 @@ fn lines(
         left.retain(|value| !rule.paths.iter().any(|path| value.is_under(path)));
         if left.len() < before {
             let paths = rule.paths.iter().map(|&path| path.into()).collect();
+            let (old_text, new_text) = ((rule.show)(old), (rule.show)(new));
+            let is_title = change.item == Item::Setting("title".into());
+            let names: Vec<_> = if is_title {
+                let titles = [&old_text, &new_text].into_iter();
+                let titles = titles.filter(|title| !title.is_empty());
+                titles.map(|title| ("vm", title.clone())).collect()
+            } else {
+                let names = [old, new].into_iter().flat_map(private_names);
+                let names = names.filter(|(place, _)| {
+                    let is_in = |path: &&str| {
+                        let rest = place.strip_prefix(*path);
+                        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '@']))
+                    };
+                    rule.paths.iter().any(is_in)
+                });
+                shown(names.map(|(_, name)| name), [&old_text, &new_text])
+            };
             result.push(Line {
                 label: rule.label.clone(),
-                old: (rule.show)(old),
-                new: (rule.show)(new),
+                old: old_text,
+                new: new_text,
+                names,
                 undo: Undo::Values(vec![(change.clone(), Some(paths))]),
             });
         }
@@ -440,11 +571,17 @@ fn lines(
         Some(text) => text.to_owned(),
         None => String::new(),
     };
-    result.extend(left.into_iter().map(|value| Line {
-        label: format!("{prefix} {}", value.path).trim().to_owned(),
-        old: text(&value.old),
-        new: text(&value.new),
-        undo: Undo::Values(vec![(change.clone(), Some(vec![value.path.clone()]))]),
+    result.extend(left.into_iter().map(|value| {
+        Line {
+            label: format!("{prefix} {}", value.path).trim().to_owned(),
+            old: text(&value.old),
+            new: text(&value.new),
+            names: [&value.old, &value.new]
+                .into_iter()
+                .filter_map(|value| unknown(value.as_deref()))
+                .collect(),
+            undo: Undo::Values(vec![(change.clone(), Some(vec![value.path.clone()]))]),
+        }
     }));
     result
 }

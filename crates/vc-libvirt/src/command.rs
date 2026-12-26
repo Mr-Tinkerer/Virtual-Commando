@@ -50,18 +50,26 @@ pub fn output(command: &mut Command) -> io::Result<Output> {
 pub fn started(command: &Command) {
     let arguments = command.get_args().map(|argument| {
         let argument = argument.to_string_lossy();
-        match argument.char_indices().nth(LONGEST) {
+        let argument = match argument.char_indices().nth(LONGEST) {
             Some((end, _)) => format!("{}…", &argument[..end]),
-            // Where it ends matters for hiding private paths in a report.
-            None if argument.contains(' ') => format!("'{argument}'"),
             None => argument.into_owned(),
-        }
+        };
+        quoted(argument)
     });
     tracing::debug!(
         program = %command.get_program().to_string_lossy(),
         arguments = arguments.collect::<Vec<_>>().join(" "),
         "program started"
     );
+}
+
+/// As in a shell. Where it ends matters for hiding private paths in a report.
+fn quoted(argument: String) -> String {
+    let is_clear = |char: char| char.is_alphanumeric() || "/._-+@%~…".contains(char);
+    if !argument.is_empty() && argument.chars().all(is_clear) {
+        return argument;
+    }
+    format!("'{}'", argument.replace('\'', r"'\''"))
 }
 
 /// `code` is missing if it did not start or did not end by itself.
@@ -73,5 +81,24 @@ pub fn ended(command: &Command, start: Instant, code: Option<i32>, errors: &str)
         tracing::debug!(%program, ms, code, "program ended\n{errors}");
     } else {
         tracing::warn!(%program, ms, code, "program failed\n{errors}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arguments_have_a_clear_end() {
+        for (argument, expected) in [
+            ("-U", "-U"),
+            ("/data/a.qcow2", "/data/a.qcow2"),
+            ("/data/my disk.qcow2", "'/data/my disk.qcow2'"),
+            ("/data/it's.iso", r"'/data/it'\''s.iso'"),
+            ("/data/a,(1).iso", "'/data/a,(1).iso'"),
+            ("", "''"),
+        ] {
+            assert_eq!(quoted(argument.into()), expected);
+        }
     }
 }

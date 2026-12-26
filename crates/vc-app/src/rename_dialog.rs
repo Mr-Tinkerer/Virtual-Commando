@@ -171,7 +171,11 @@ pub fn rename(view: &VcMainView, vm: &VcVm, display_name: &str) {
             };
             let name = new_names(in_step, old, new, others, &chosen);
             let rename = async {
-                tracing::info!(display_name, ?name, "renaming");
+                // A report has to know the names, even if this fails.
+                let new = name.as_ref();
+                let internal_name = new.map(|new| new.name.as_str());
+                let file_name = new.map(|new| new.file_name.as_str());
+                tracing::info!(display_name, internal_name, file_name, ?name, "renaming");
                 let busy = vm.mark_busy(gettext("Renaming…"));
                 let result = provider.rename(&vm.id(), &display_name, name).await;
                 drop(busy);

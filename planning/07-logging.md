@@ -149,8 +149,8 @@ Plain text that a person can read, and that we can read back for the Logs page. 
 
 ```
 2026-12-24T20:05:30.114Z INFO  #3 step: Apply changes action=vm.apply vm=win11-dev count=2
-2026-12-24T20:05:30.114Z INFO  #3.1 editor: change device="Network card 1" setting=network old=lan-bridge new=default
-2026-12-24T20:05:30.114Z INFO  #3.2 editor: change device=Memory setting=size old="8 GiB" new="12 GiB"
+2026-12-24T20:05:30.114Z INFO  #3.1 editor: change vm=win11-dev device="Network card 1" setting=network old=lan-bridge new=default names="net:lan-bridge\nnet:default"
+2026-12-24T20:05:30.114Z INFO  #3.2 editor: change vm=win11-dev device=Memory setting=size old="8 GiB" new="12 GiB" names=""
 2026-12-24T20:05:30.301Z INFO  #3 libvirt: call finished name=define vm=win11-dev ms=187
 2026-12-24T20:05:41.020Z INFO  #4 step: Start action=vm.start vm=win11-dev
 2026-12-24T20:05:41.020Z DEBUG #4 libvirt: call name=start vm=win11-dev
@@ -242,6 +242,8 @@ If logs of QEMU are still locked, the dialog says how many and offers **Unlock A
 | Folders of the library | `folder-1` |
 | User name, home folder, host name | `user`, `~`, `host` |
 | Names of files that aren't part of the system | The VM, use and ending: `win11-1-disk-1.qcow2`, `iso-1.iso` |
+| Devices of the host whose name somebody chose, such as a logical volume or `/dev/disk/by-id/…` | `/dev/device-1`. `/dev/sda` stays. |
+| Other names in settings | What they are of: `share-1` for a shared folder's name in the guest, `serial-1`, `channel-1`, `profile-1`. `value-1` if the app does not know. |
 | IPv4 and IPv6 addresses | `private-ip-1`, `public-ip-1`, `private-ipv6-1`. Loopback and "any" addresses stay, because they explain errors. |
 | MAC addresses | `qemu-mac-1` for QEMU's own range (`52:54:00`), otherwise `mac-1` |
 | UUIDs | `uuid-1` |
@@ -250,6 +252,11 @@ If logs of QEMU are still locked, the dialog says how many and offers **Unlock A
 - **The type comes from what the app knows,** such as the libosinfo ID of the VM and the forward mode of the network, and never from the name. A VM called `win11-dev` that runs Fedora becomes `fedora44-1`.
 - **Changed types:** a thing keeps the stand-in of the type it had first in the report.
 - **Names come from fields and from the library,** and are then replaced everywhere, also inside messages of libvirt. That is why names have to be logged as fields (`vm = %name`) and not only in the text.
+- **A changed setting says which names are in its old and new value,** in the field `names`: one per line, with the kind in front, such as `file:/data/example.iso`. The values are texts for the user, with the file name alone, and only the editor knows what is a name in them (`private_places` in `editor/changes.rs`). A new form for a device adds its names there. The report learns from the field and leaves it out.
+- **If the app can't tell, it hides the value.** That covers settings without a form of their own, except numbers and on or off, and all changed values in logs of versions that did not write `names`.
+- **Names of one or two characters** are only replaced in the values of the change.
+- **File names with the ending of a disk image** (`.iso`, `.qcow2`, `.img` and the like) are always replaced, even if nothing else says what they are.
+- **QEMU's arguments** are read with the quotes of the shell and JSON, so that spaces and quotes in a path don't cut it. The mount tag of a shared folder and the serial number of a disk are known by their keys.
 - **Things of different types can share a name,** such as libvirt's first network and first storage pool, which are both `default`. Each keeps its type where it is found. Elsewhere in the text nobody can tell them apart, and the first one wins.
 - **Names that are ordinary words** (a network called `default`) are only replaced as whole words, and always as `nat-1` or the like.
 - **It can't be perfect,** so the dialog shows the whole text before it is saved and says so.
@@ -333,7 +340,7 @@ The path for system VMs, `/var/log/libvirt/qemu/<name>.log`, is checked on Ubunt
 - `logging/` and the report have no GTK, except for the GLib writer, so their tests need no display.
 - **New dependencies:** `regex` for the stand-ins, and `glib-unix` for `SIGTERM`. Both licenses are on the list of doc 05.
 - **"VM found", "VM hardware", "network found" and "pool found"** are records at `debug` after each connection. The report takes the types of the stand-ins and the summary of the VM from them.
-- **Fields called `vm`, `title`, `display_name` and `folder`** are always taken for names that have to be hidden, so don't use them for anything else.
+- **Fields called `vm`, `title`, `display_name` and `folder`** are always taken for names that have to be hidden, so don't use them for anything else. `names` belongs to the changes of the editor (section 6).
 
 ## 9. Order of work
 

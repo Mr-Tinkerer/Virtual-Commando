@@ -7,7 +7,7 @@
 //! What something is comes from the log itself, which says it once for each VM,
 //! network and storage pool, and never from its name.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::LazyLock;
 
@@ -81,6 +81,10 @@ const NAMES: &[(&str, &str)] = &[
     ("display_name", "vm"),
     ("folder", "folder"),
 ];
+/// Folders of `/dev` with names that the kernel gives.
+const KERNEL_DEVICES: &[&str] = &[
+    "bus", "dri", "fd", "fdset", "input", "net", "pts", "snd", "vfio",
+];
 /// Names that everybody has.
 const COMMON: &[&str] = &["root", "user", "localhost", "host", "home"];
 
@@ -103,8 +107,28 @@ static PATH: LazyLock<Regex> = LazyLock::new(|| {
         r#"(?:~|/[^\s"'“”‘’<>,;:()\[\]=/]+)(?:/[^\s"'“”‘’<>,;:()\[\]=/]*)+|/[^\s"'“”‘’<>,;:()\[\]=/]+"#,
     )
 });
-/// A quoted path can have spaces.
-static QUOTED_PATH: LazyLock<Regex> = LazyLock::new(|| pattern(r#"'[/~][^'\n]*'|"[/~][^"\n]*""#));
+/// A quoted path can have spaces, and quotes as a shell or JSON writes them.
+/// libvirt's messages do not escape them, but there a letter comes after most.
+static QUOTED_PATH: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r#"'[/~](?:'\\''|'\w|[^'\n])*'|"[/~](?:\\.|[^"\\\n])*""#));
+/// A path in an argument of QEMU goes on until the next option, with spaces.
+static OPTION_PATH: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r#"=/(?:,,|'\\''|[^,'"\\\n])*[^,'"\\\s]"#));
+/// Names that only QEMU's arguments say what they are.
+static NAMED: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r#""(?:mount_tag|tag|serial)":"(?:\\.|[^"\\\n])+""#));
+/// Disk images without their folder.
+static IMAGE: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(&format!(
+        r#"[^\s"'“”‘’<>,;:()\[\]=/\\]+\.{IMAGE_ENDINGS}\b"#
+    ))
+});
+static QUOTED_IMAGE: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(&format!(
+        r#"'[^'/\n]+\.{IMAGE_ENDINGS}'|"[^"/\n]+\.{IMAGE_ENDINGS}""#
+    ))
+});
+const IMAGE_ENDINGS: &str = "(?i:iso|img|qcow2?|raw|vmdk|vdi|vhdx?|vfd|flp)";
 static IPV4: LazyLock<Regex> = LazyLock::new(|| pattern(r"\b\d{1,3}(?:\.\d{1,3}){3}\b"));
 static IPV6: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?i)[0-9a-f:]*:[0-9a-f:]*:[0-9a-f:.]*"));
 
@@ -128,6 +152,11 @@ pub struct Private {
     /// The stand-ins of networks and pools, by message and name. libvirt calls
     /// the first one of both "default".
     found: HashMap<(String, String), String>,
+    /// The keys of `names` that are not of a VM, network, pool or folder. The
+    /// name of a file never says that it belongs to one of these.
+    others: HashSet<String>,
+    /// Names that could be anything elsewhere, such as "1".
+    short: HashMap<String, String>,
     /// Every key of `names`, the longest first.
     pattern: Option<Regex>,
 }
@@ -145,6 +174,8 @@ impl Private {
             counts: HashMap::new(),
             names: HashMap::new(),
             found: HashMap::new(),
+            others: HashSet::new(),
+            short: HashMap::new(),
             pattern: None,
         };
         // What they are comes first, because a VM can be in the log before.
@@ -169,12 +200,15 @@ impl Private {
                 }
             }
         }
-        let mut names: Vec<&String> = this.names.keys().collect();
-        names.sort_by_key(|name| (std::cmp::Reverse(name.len()), (*name).clone()));
-        let names: Vec<_> = names.into_iter().map(|name| regex::escape(name)).collect();
-        if !names.is_empty() {
-            this.pattern = Regex::new(&names.join("|")).ok();
+        for (name, stand_in) in this.names.clone() {
+            for escaped in escaped(&name) {
+                if this.others.contains(&name) {
+                    this.others.insert(escaped.clone());
+                }
+                this.names.entry(escaped).or_insert(stand_in.clone());
+            }
         }
+        this.pattern = any_of(this.names.keys());
         this
     }
 
@@ -182,6 +216,67 @@ impl Private {
         if !name.is_empty() && !self.names.contains_key(name) {
             let stand_in = self.next(kind);
             self.names.insert(name.into(), stand_in);
+        }
+    }
+
+    /// Learns a name that is not one of a VM, network, pool or folder.
+    fn learn_other(&mut self, name: &str, stand_in: String) {
+        if name.is_empty() || self.names.contains_key(name) {
+            return;
+        }
+        let is_common = COMMON.contains(&name) || is_plain(name);
+        if is_common || name.chars().count() < 3 {
+            self.short.entry(name.into()).or_insert(stand_in);
+        } else {
+            self.others.insert(name.into());
+            self.names.insert(name.into(), stand_in);
+        }
+    }
+
+    /// Learns the path, and with `with_name` also its last part alone.
+    fn learn_path(&mut self, path: &str, with_name: bool) {
+        let stand_in = self.path(path);
+        if stand_in == path {
+            return;
+        }
+        if let (true, Some((_, name)), Some((_, short))) =
+            (with_name, path.rsplit_once('/'), stand_in.rsplit_once('/'))
+        {
+            self.learn_other(name, short.into());
+        }
+        self.names.insert(path.into(), stand_in);
+    }
+
+    /// The editor says which names are in the values of a change, and what they
+    /// are of (`names` in `editor/changes.rs`).
+    fn learn_change(&mut self, record: &Record) {
+        for (kind, name) in names_of(record) {
+            match kind {
+                // It is only hidden where it is the whole value.
+                "text" => {}
+                "file" if name.starts_with('/') => self.learn_path(name, true),
+                "path" if name.starts_with('/') => self.learn_path(name, has_clear_name(name)),
+                "file" | "path" => {
+                    let stand_in = self.file(name, name);
+                    self.learn_other(name, stand_in);
+                }
+                "vm" => {
+                    let vm = record.field("vm").and_then(|vm| self.names.get(vm));
+                    match vm.cloned() {
+                        Some(vm) => {
+                            self.names.entry(name.into()).or_insert(vm);
+                        }
+                        None => self.learn(name, "vm"),
+                    }
+                }
+                "net" | "pool" => self.learn(name, kind),
+                kind => {
+                    if !self.names.contains_key(name) && !self.short.contains_key(name) {
+                        let stand_in = self.next(kind);
+                        self.learn_other(name, stand_in);
+                    }
+                }
+            }
         }
     }
 
@@ -247,15 +342,35 @@ impl Private {
             }
             self.learn_title(record);
         }
+        if record.message == "step of the job started" {
+            // Often the name of a file, and never the title of a VM.
+            let title = record.field("title").unwrap_or_default();
+            let stand_in = if title.contains('.') {
+                self.file(title, title)
+            } else {
+                self.next("part")
+            };
+            self.learn_other(title, stand_in);
+        }
         for (key, value) in &record.fields {
             let kind = NAMES.iter().find(|(name, _)| name == key);
             if let Some((_, kind)) = kind {
                 self.learn(value, kind);
             } else if value.starts_with('/') && key != "arguments" {
                 // It can have spaces, which nobody could see later.
-                let stand_in = self.path(value);
-                if stand_in != *value {
-                    self.names.insert(value.clone(), stand_in);
+                self.learn_path(value, has_clear_name(value));
+            }
+        }
+        if is_change(record) {
+            self.learn_change(record);
+        }
+        if record.message == "renaming" {
+            // All of them are names of the same VM.
+            let vm = record.field("display_name");
+            if let Some(vm) = vm.and_then(|vm| self.names.get(vm)).cloned() {
+                let names = [record.field("internal_name"), record.field("file_name")];
+                for name in names.into_iter().flatten().filter(|name| !name.is_empty()) {
+                    self.names.entry(name.into()).or_insert_with(|| vm.clone());
                 }
             }
         }
@@ -281,6 +396,9 @@ impl Private {
         let mut record = record.clone();
         let name = record.field("name").unwrap_or_default().to_owned();
         let found = self.found.get(&(record.message.clone(), name)).cloned();
+        if is_change(&record) {
+            self.hide_change(&mut record);
+        }
         record.message = self.hide_text(&record.message);
         for (key, value) in &mut record.fields {
             if let Some(found) = found.as_ref().filter(|_| key == "name") {
@@ -296,13 +414,74 @@ impl Private {
         record
     }
 
+    /// Hides what is only private in the values of this change.
+    fn hide_change(&mut self, record: &mut Record) {
+        let names = record.field("names").map(|_| {
+            let names = names_of(record);
+            let own = |(kind, name): (&str, &str)| (kind == "text", name.to_owned());
+            names.into_iter().map(own).collect::<Vec<_>>()
+        });
+        record.fields.retain(|(key, _)| key != "names");
+        let values = record.fields.iter_mut();
+        for (_, value) in values.filter(|(key, _)| key == "old" || key == "new") {
+            let is_private = match &names {
+                Some(names) => names
+                    .iter()
+                    .any(|(is_text, name)| *is_text && name == value),
+                // An older version of the app did not say what is a name.
+                None => !is_plain(value),
+            };
+            if is_private {
+                *value = self.stand_in("value", value, "value");
+                continue;
+            }
+            // Of a file, the value has the name without the folder.
+            let names = names.iter().flatten().flat_map(|(_, name)| {
+                let short = name.rsplit('/').next().unwrap_or_default();
+                [name.clone(), short.to_owned()]
+            });
+            let short: Vec<_> = names.filter(|name| self.short.contains_key(name)).collect();
+            if let Some(pattern) = any_of(short.iter()) {
+                let mut pieces = whole(value);
+                replace_words(&mut pieces, &pattern, &self.short, |_| true);
+                *value = pieces.into_iter().map(|piece| piece.text).collect();
+            }
+        }
+    }
+
     pub fn hide_text(&mut self, text: &str) -> String {
-        let mut pieces = vec![Piece {
-            text: text.into(),
-            is_done: false,
-        }];
+        let mut pieces = whole(text);
         // Whole paths with spaces, which the pattern for paths would cut.
         self.replace_names(&mut pieces, |name| name.starts_with('/'));
+        // Then what has a clear end, before something in it is replaced.
+        if text.starts_with('-') {
+            replace(&mut pieces, &OPTION_PATH, |_, _, found| {
+                let path = found[1..].replace(",,", ",").replace(r"'\''", "'");
+                Some(format!("={}", self.path(&path)))
+            });
+        }
+        replace(&mut pieces, &QUOTED_PATH, |_, _, found| {
+            let (quote, path) = (&found[..1], &found[1..found.len() - 1]);
+            let path = unescaped(path);
+            let hidden = self.path(&path);
+            // It can also be a command that starts with a program.
+            (hidden != path).then(|| format!("{quote}{hidden}{quote}"))
+        });
+        replace(&mut pieces, &NAMED, |_, _, found| {
+            let (key, value) = found.trim_matches('"').split_once("\":\"")?;
+            let value = unescaped(value);
+            let kind = if key == "serial" { "serial" } else { "share" };
+            let known = self.names.get(&value).or(self.short.get(&value)).cloned();
+            let hidden = known.unwrap_or_else(|| self.stand_in("named", &value, kind));
+            Some(format!("\"{key}\":\"{hidden}\""))
+        });
+        self.replace_names(&mut pieces, |name| {
+            self.others.contains(name) || name.contains(' ')
+        });
+        replace(&mut pieces, &QUOTED_IMAGE, |_, _, found| {
+            let (quote, name) = (&found[..1], &found[1..found.len() - 1]);
+            Some(format!("{quote}{}{quote}", self.file(name, name)))
+        });
         replace(&mut pieces, &PUBLIC, |_, _, found| Some(found.into()));
         replace(&mut pieces, &URI, |_, _, found| self.host(found));
         replace(&mut pieces, &UUID, |_, _, found| {
@@ -317,15 +496,12 @@ impl Private {
             };
             Some(self.stand_in("mac", &mac, kind))
         });
-        replace(&mut pieces, &QUOTED_PATH, |_, _, found| {
-            let (quote, path) = (&found[..1], &found[1..found.len() - 1]);
-            let hidden = self.path(path);
-            // It can also be a command that starts with a program.
-            (hidden != path).then(|| format!("{quote}{hidden}{quote}"))
-        });
         replace(&mut pieces, &PATH, |before, _, found| {
             let is_start = before.is_none_or(|char| !char.is_alphanumeric() && char != '/');
             is_start.then(|| self.path(found))
+        });
+        replace(&mut pieces, &IMAGE, |_, _, found| {
+            Some(self.file(found, found))
         });
         replace(&mut pieces, &IPV4, |_, _, found| self.address(found));
         replace(&mut pieces, &IPV6, |before, after, found| {
@@ -341,14 +517,9 @@ impl Private {
     }
 
     fn replace_names(&self, pieces: &mut Vec<Piece>, is_wanted: impl Fn(&str) -> bool) {
-        let Some(pattern) = &self.pattern else { return };
-        replace(pieces, pattern, |before, after, found| {
-            // "web" is not in "website".
-            let is_word = |char: Option<char>| char.is_some_and(char::is_alphanumeric);
-            let is_whole = !(is_word(before) && found.starts_with(char::is_alphanumeric)
-                || is_word(after) && found.ends_with(char::is_alphanumeric));
-            (is_whole && is_wanted(found)).then(|| self.names[found].clone())
-        });
+        if let Some(pattern) = &self.pattern {
+            replace_words(pieces, pattern, &self.names, is_wanted);
+        }
     }
 
     fn stand_in(&mut self, group: &'static str, value: &str, kind: &str) -> String {
@@ -413,6 +584,11 @@ impl Private {
     }
 
     fn path(&mut self, path: &str) -> String {
+        if let Some(device) = path.strip_prefix("/dev/")
+            && is_named_device(device)
+        {
+            return format!("/dev/{}", self.stand_in("device", path, "device"));
+        }
         if SYSTEM.iter().any(|folder| path.starts_with(folder)) || path == "/" {
             return path.into();
         }
@@ -457,7 +633,10 @@ impl Private {
             .names
             .iter()
             .filter(|(vm, stand_in)| {
-                !vm.starts_with('/') && name.contains(vm.as_str()) && !stand_in.starts_with("dir-")
+                !vm.starts_with('/')
+                    && !self.others.contains(*vm)
+                    && name.contains(vm.as_str())
+                    && !stand_in.starts_with("dir-")
             })
             .max_by_key(|(vm, _)| (vm.len(), (*vm).clone()));
         let ending = name.rsplit_once('.').map(|(_, ending)| ending);
@@ -484,6 +663,90 @@ impl Private {
         }
         stand_in
     }
+}
+
+/// Whether the user or a maker chose the name, such as of a logical volume or in
+/// `disk/by-id`. The kernel calls a disk `sda`.
+fn is_named_device(device: &str) -> bool {
+    let folder = device.split_once('/').map(|(folder, _)| folder);
+    folder.is_some_and(|folder| !KERNEL_DEVICES.contains(&folder) || device.contains("/by-"))
+}
+
+/// Messages can have the last part of a path alone, but it can also be a usual
+/// word, such as "images".
+fn has_clear_name(path: &str) -> bool {
+    let name = path.rsplit('/').next();
+    name.is_some_and(|name| name.contains(['.', ' ']))
+}
+
+/// A setting that was changed in the editor.
+fn is_change(record: &Record) -> bool {
+    record.message == "change" && record.field("setting").is_some()
+}
+
+fn names_of(record: &Record) -> Vec<(&str, &str)> {
+    let names = record.field("names").unwrap_or_default().lines();
+    names.filter_map(|name| name.split_once(':')).collect()
+}
+
+/// Whether it is a number, or on or off, and says nothing about anybody.
+pub fn is_plain(value: &str) -> bool {
+    let number = value.trim_start_matches("0x");
+    matches!(
+        value,
+        "" | "yes" | "no" | "on" | "off" | "On" | "Off" | "true" | "false"
+    ) || number.len() <= 8 && number.chars().all(|char| char.is_ascii_digit())
+        || number.len() < value.len() && number.chars().all(|char| char.is_ascii_hexdigit())
+}
+
+/// How a shell, JSON and QEMU's options write a name.
+fn escaped(name: &str) -> Vec<String> {
+    let json = name.replace('\\', r"\\").replace('"', "\\\"");
+    let option = name.replace(',', ",,");
+    let mut all = vec![json, option];
+    for index in 0..all.len() {
+        all.push(all[index].replace('\'', r"'\''"));
+    }
+    all.retain(|escaped| escaped != name);
+    all
+}
+
+fn unescaped(text: &str) -> String {
+    let text = text.replace(r"'\''", "'");
+    text.replace("\\\"", "\"").replace(r"\\", r"\")
+}
+
+/// Finds the longest one that fits.
+fn any_of<'a>(names: impl Iterator<Item = &'a String>) -> Option<Regex> {
+    let mut names: Vec<_> = names.collect();
+    if names.is_empty() {
+        return None;
+    }
+    names.sort_by_key(|name| (std::cmp::Reverse(name.len()), (*name).clone()));
+    let names: Vec<_> = names.into_iter().map(|name| regex::escape(name)).collect();
+    Regex::new(&names.join("|")).ok()
+}
+
+fn whole(text: &str) -> Vec<Piece> {
+    vec![Piece {
+        text: text.into(),
+        is_done: false,
+    }]
+}
+
+fn replace_words(
+    pieces: &mut Vec<Piece>,
+    pattern: &Regex,
+    names: &HashMap<String, String>,
+    is_wanted: impl Fn(&str) -> bool,
+) {
+    replace(pieces, pattern, |before, after, found| {
+        // "web" is not in "website".
+        let is_word = |char: Option<char>| char.is_some_and(char::is_alphanumeric);
+        let is_whole = !(is_word(before) && found.starts_with(char::is_alphanumeric)
+            || is_word(after) && found.ends_with(char::is_alphanumeric));
+        (is_whole && is_wanted(found)).then(|| names[found].clone())
+    });
 }
 
 /// Whether a path goes on in or ends at a folder, and not in one with a longer
@@ -738,5 +1001,122 @@ mod tests {
             assert!(!text.contains(secret), "{secret} in {text}");
         }
         assert!(text.contains("os=http://microsoft.com/win/11"));
+    }
+
+    /// What a report has of `log`, with everything in it.
+    fn report(log: &str) -> String {
+        let records = Record::parse_all(log.trim_start());
+        let mut private = Private::new(Owner::default(), records.iter(), &[]);
+        let hidden = records.iter().map(|record| private.hide(record));
+        hidden.map(|record| record.to_string()).collect()
+    }
+
+    #[test]
+    fn names_in_changed_settings_are_hidden() {
+        const LOG: &str = r#"
+2026-12-24T10:00:00.000Z DEBUG - libvirt: VM found vm=web os=http://microsoft.com/win/11
+2026-12-24T10:00:01.000Z INFO  #1.1 providers: change vm=web device=CD/DVD setting=Image old=example.iso new="My \"best\" Fünf.iso" names="file:/data/example.iso\nfile:/data/My \"best\" Fünf.iso"
+2026-12-24T10:00:01.000Z INFO  #1.2 providers: change vm=web device="Hard Disk" setting=Added old="" new="top secret · VirtIO · qcow2" names="file:/data/top secret"
+2026-12-24T10:00:01.000Z INFO  #1.3 providers: change vm=web device="Shared Folder" setting="Name in the guest" old=vm new="our tag" names="share:vm\nshare:our tag"
+2026-12-24T10:00:01.000Z INFO  #1.4 providers: change vm=web device=Overview setting=Title old="" new="Hidden Title" names="vm:Hidden Title"
+2026-12-24T10:00:01.000Z INFO  #1.5 providers: change vm=web device="Hard Disk" setting=source/auth@username old="" new=samantha names=text:samantha
+2026-12-24T10:00:01.000Z INFO  #1.6 providers: change vm=web device=Memory setting=Size old="8 GiB" new="16 GiB" names=""
+2026-12-24T10:00:01.000Z INFO  #1.7 providers: change vm=web device="Hard Disk" setting=Image old=xy new=home names="file:/data/xy\nfile:/data/home"
+2026-12-24T10:00:02.000Z WARN  #1 libvirt: call failed
+    cannot use 'top secret' for the vm: /data/example.iso, example.iso
+"#;
+        let report = report(LOG);
+        for secret in [
+            "example", "best", "Fünf", "secret", "our tag", "Hidden", "samantha", "names", "data",
+        ] {
+            assert!(!report.contains(secret), "{secret} in {report}");
+        }
+        for kept in [
+            "old=iso-1.iso new=iso-2.iso",
+            "new=\"file-1 · VirtIO · qcow2\"",
+            "old=share-1 new=share-2",
+            "old=file-2 new=file-3",
+            "new=win11-1",
+            "new=value-1",
+            "old=\"8 GiB\" new=\"16 GiB\"",
+            // Too short to be replaced everywhere.
+            "for the vm: /dir-1/iso-1.iso, iso-1.iso",
+        ] {
+            assert!(report.contains(kept), "{kept} not in {report}");
+        }
+    }
+
+    #[test]
+    fn logs_without_the_names_are_hidden_too() {
+        const LOG: &str = r#"
+2026-12-24T10:00:01.000Z INFO  #1.1 providers: change device=CD/DVD setting=Image old=example.iso new=Empty
+2026-12-24T10:00:01.000Z INFO  #1.2 providers: change device="Shared Folder" setting=Added old="" new="/data/our things · virtiofs"
+2026-12-24T10:00:01.000Z INFO  #1.3 providers: change device=Processor setting=vCPUs old=2 new=4
+2026-12-24T10:00:02.000Z WARN  #1 libvirt: call failed
+    cannot use 'my own.QCOW2' or other.img
+"#;
+        let report = report(LOG);
+        for secret in ["example", "our", "things", "own", "other"] {
+            assert!(!report.contains(secret), "{secret} in {report}");
+        }
+        assert!(report.contains("old=2 new=4"));
+        assert!(report.contains("cannot use 'disk-1.qcow2' or disk-2.img"));
+    }
+
+    /// The lines are from libvirt 12.0 and QEMU 10.2.
+    #[test]
+    fn arguments_of_qemu_are_hidden() {
+        const LOG: &str = r#"
+2026-12-24T10:00:00.000Z DEBUG - libvirt: VM found vm="leak vm it's"
+2026-12-24T10:00:03.500Z INFO  - qemu: log unlocked vm="leak vm it's"
+    -name 'guest=leak vm it'\''s,debug-threads=on' \
+    -object '{"qom-type":"secret","file":"/home/sam/qemu/lib/domain-1-leak vm it'\''s/master-key.aes"}' \
+    -kernel '/data/My Fünf Files/(1), x' \
+    -blockdev '{"driver":"file","filename":"/data/My Fünf Files/a \"b\" it'\''s, ünï.iso","node-name":"libvirt-3-storage","read-only":true}' \
+    -blockdev '{"driver":"file","filename":"/data/My Fünf Files/floppy it'\''s.img","node-name":"libvirt-1-storage"}' \
+    -blockdev '{"driver":"host_device","filename":"/dev/vg/leak-disk","node-name":"libvirt-5-storage"}' \
+    -fsdev 'local,security_model=mapped,id=fsdev-fs0,path=/data/My Fünf Files/share d'\''or' \
+    -device '{"driver":"virtio-9p-pci","id":"fs0","fsdev":"fsdev-fs0","mount_tag":"my tag","bus":"pci.0"}' \
+    -device '{"driver":"virtio-blk-pci","drive":"libvirt-2-storage","serial":"my serial"}' \
+    -chardev file,id=charserial0,path=/dev/fdset/0,append=on \
+    Cannot access storage file '/data/My Fünf Files/nope it's.iso': No such file
+"#;
+        let report = report(LOG);
+        for secret in [
+            "leak", "My", "Fünf", "Files", "(1)", "it's", "it'", "\\\"", "ünï", "floppy ", "d'",
+            "or'", "my ", "nope", "sam",
+        ] {
+            assert!(!report.contains(secret), "{secret} in {report}");
+        }
+        for kept in [
+            "'guest=vm-1,debug-threads=on'",
+            ".iso\",\"node-name\":\"libvirt-3-storage\",\"read-only\":true}'",
+            "\"filename\":\"/dev/device-1\"",
+            "\"mount_tag\":\"share-1\",\"bus\":\"pci.0\"",
+            "\"serial\":\"serial-1\"",
+            "path=/dev/fdset/0,append=on",
+            "': No such file",
+        ] {
+            assert!(report.contains(kept), "{kept} not in {report}");
+        }
+    }
+
+    #[test]
+    fn files_that_get_new_names_are_hidden() {
+        const LOG: &str = r#"
+2026-12-24T10:00:00.000Z DEBUG - libvirt: VM found vm=web
+2026-12-24T10:00:01.000Z INFO  #1 step: Rename action=vm.rename vm=web target="Our Shop"
+2026-12-24T10:00:01.000Z INFO  #1 rename_dialog: renaming display_name="Our Shop" internal_name=Our_Shop file_name=Our_Shop name="Some(NewName { name: \"Our_Shop\", file_name: \"Our_Shop\", files: [\"/data/My VMs/web d'or.qcow2\"], keep: [] })"
+2026-12-24T10:00:01.000Z INFO  #1.1 job: step of the job started n=1 title="web d'or.qcow2"
+2026-12-24T10:00:01.000Z DEBUG #1 libvirt: program started program=sh arguments="'/data/My VMs/web d'\\''or.qcow2' '/data/My VMs/Our_Shop d'\\''or.qcow2' '' qcow2"
+2026-12-24T10:00:02.000Z WARN  #1 libvirt: program failed program=sh
+    mv: cannot move '/data/My VMs/web d'\''or.qcow2' to '/data/My VMs/Our_Shop d'\''or.qcow2'
+    Could not open "/data/My VMs/web d'or.qcow2"
+"#;
+        let report = report(LOG);
+        for secret in ["My", "VMs", "web", "Our", "Shop", "d'", "or."] {
+            assert!(!report.contains(secret), "{secret} in {report}");
+        }
+        assert!(report.contains("vm-1-disk-1.qcow2"), "{report}");
     }
 }

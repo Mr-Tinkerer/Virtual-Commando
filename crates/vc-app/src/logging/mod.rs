@@ -10,7 +10,7 @@
 mod file;
 mod layer;
 mod output;
-mod private;
+pub mod private;
 mod record;
 pub mod report;
 pub mod steps;

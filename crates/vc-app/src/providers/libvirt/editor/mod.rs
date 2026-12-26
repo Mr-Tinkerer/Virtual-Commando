@@ -1085,7 +1085,7 @@ impl VcHardwareEditor {
         };
         imp.is_applying.set(true);
         self.update_buttons();
-        let parts = log_changes(&edit);
+        let parts = log_changes(&edit, &self.vm().with(|vm| vm.name.clone()));
         let id = self.vm().id();
         let result = match self.libvirt(|libvirt| libvirt.apply_changes(&id, edit)) {
             Ok(call) => call.await,
@@ -1222,8 +1222,8 @@ impl VcHardwareEditor {
 }
 
 /// Logs each changed setting as a side step, because one click applies all.
-/// Returns them with what they are about.
-fn log_changes(edit: &DomainEdit) -> Vec<(Vec<Change>, Span)> {
+/// Returns them with what they are about. A report hides `names`.
+fn log_changes(edit: &DomainEdit, vm: &str) -> Vec<(Vec<Change>, Span)> {
     let groups = changes::groups(edit.original(), &edit.definition, &edit.changes());
     let mut parts = Vec::new();
     for group in groups {
@@ -1234,8 +1234,12 @@ fn log_changes(edit: &DomainEdit) -> Vec<(Vec<Change>, Span)> {
             } else {
                 (Some(line.old), Some(line.new))
             };
+            let names = line.names.iter();
+            let names: Vec<_> = names.map(|(kind, name)| format!("{kind}:{name}")).collect();
+            let names = names.join("\n");
             tracing::info!(
-                parent: &part, device = group.title, setting = line.label, old, new, "change"
+                parent: &part, vm, device = group.title, setting = line.label, old, new, names,
+                "change"
             );
             let about = match line.undo {
                 Undo::Values(changes) => changes.into_iter().map(|(change, _)| change).collect(),

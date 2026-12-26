@@ -5,7 +5,8 @@
 
 use std::sync::Arc;
 
-use virtual_commando_core::{ProviderRegistry, Uri};
+use tracing_subscriber::prelude::*;
+use virtual_commando_core::{ProviderRegistry, Time, Uri};
 use virtual_commando_xml::{
     Controller, Disk, DiskBus, Element, Firmware, Interface, WatchdogAction,
 };
@@ -13,6 +14,7 @@ use virtual_commando_xml::{
 use super::add::Kind;
 use super::*;
 use crate::library::{ConnectionState, Library, items};
+use crate::logging;
 use crate::ui_tests::{set_up, settle, texts, wait_until};
 use crate::widgets::VcXmlView;
 
@@ -1126,4 +1128,89 @@ fn an_emulated_tpm_has_more_settings() {
     let tpm = setup.device("tpm");
     assert!(tpm.find("backend/active_pcr_banks").is_none());
     assert!(tpm.find("backend/profile").is_none());
+}
+
+/// Whatever is changed, a report only says what kind of thing it was.
+#[gtk::test]
+fn a_report_has_no_names_from_changed_settings() {
+    let setup = Setup::new(None);
+    let uuid = "<uuid>6695eb01-f6a4-8304-79aa-97f2502e193f</uuid>";
+    let title = format!("{uuid}<title>zebra title</title>");
+    let more = r#"
+        <disk type='file' device='floppy'><source file="/data/zebra files/it's zebra.img"/><target dev='fda' bus='fdc'/></disk>
+        <disk type='file' device='disk'><source file='/zebra'/><target dev='vdc' bus='virtio'/><boot order='1'/></disk>
+        <disk type='volume' device='disk'><source pool='zebras' volume='zebra-vol'/><target dev='vdd' bus='virtio'/><boot order='2'/></disk>
+        <filesystem type='mount'><source dir='/data/zebra files'/><target dir='zebra-tag2'/></filesystem>
+        <serial type='unix'><source path='/data/zebra files/sock et'/></serial>
+        <channel type='unix'><target type='virtio' name='zebra.channel'/></channel>
+        <input type='evdev'><source dev='/dev/input/by-id/zebra-kbd'/></input>
+      </devices>"#;
+    let changes = [
+        (uuid, title.as_str()),
+        (
+            "/images/debian.iso",
+            "/images/zebra &quot;ünï&quot;, it&apos;s.iso",
+        ),
+        ("/images/web.qcow2", "/dev/zebra/volume"),
+        ("<serial>abc</serial>", "<serial>zebra 12</serial>"),
+        ("/srv/share", "/srv/zebra share"),
+        ("<target dir='share'/>", "<target dir='zebra-tag'/>"),
+        ("network='default'", "network='zebra-net'"),
+        ("bridge='br7'", "bridge='zebra0'"),
+        ("listen='127.0.0.1'", "listen='zebra.lan'"),
+        ("address='127.0.0.1'", "address='zebra.lan'"),
+        ("host='10.0.0.1'", "host='zebra.rng'"),
+        ("name='example.org'", "name='zebra.example.org'"),
+        (
+            "<on_poweroff>destroy</on_poweroff>",
+            "<on_poweroff>destroy</on_poweroff><resource><partition>/zebra/part</partition></resource>",
+        ),
+        ("</devices>", more),
+    ];
+    let mut xml = VM.to_owned();
+    for (old, new) in changes {
+        assert!(xml.contains(old), "{old}");
+        xml = xml.replace(old, new);
+    }
+    let changed = DomainDef::parse(&xml).unwrap();
+    setup.editor.change(|edit| edit.definition = changed);
+
+    let start = logging::log()
+        .since(0)
+        .last()
+        .map_or(0, |(last, _)| last + 1);
+    let subscriber = tracing_subscriber::registry().with(logging::collector());
+    tracing::subscriber::with_default(subscriber, || {
+        let edit = setup.editor.read(Clone::clone).unwrap();
+        log_changes(&edit, "web");
+    });
+    let records = logging::log().since(start).into_iter();
+    let records: Vec<_> = records.map(|(_, record)| record).collect();
+    let report = |hides| logging::report::text(&records, &[], hides, Time(0));
+    let (open, hidden) = (report(false), report(true));
+    // All of them were there.
+    for name in [
+        "zebra title",
+        "ünï",
+        "it's zebra.img",
+        "zebra 12",
+        "zebra share",
+        "zebra-net",
+        "zebra0",
+        "zebra.lan",
+        "zebra.rng",
+        "/zebra/part",
+        "zebras/zebra-vol",
+        "zebra-kbd",
+        "zebra.channel",
+        "/dev/zebra/volume",
+    ] {
+        assert!(open.contains(name), "{name} not in {open}");
+    }
+    for name in [
+        "zebra", "ünï", "it's", "debian", "web", "abc", "share\"", "br7", "names=",
+    ] {
+        assert!(!hidden.contains(name), "{name} in {hidden}");
+    }
+    assert!(hidden.contains("iso-1.iso"), "{hidden}");
 }
