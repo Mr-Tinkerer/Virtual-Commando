@@ -413,16 +413,29 @@ fn put_back(old: &Element, current: &mut Element, value: &ValueChange) {
     }
 }
 
-/// What to define so that a running VM gets this device again.
-fn without_runtime_parts(device: &Element) -> Element {
-    let mut result = device.clone();
-    let values: Vec<_> = flatten(device)
+/// The values of a device, each as if it was only in the running VM.
+fn as_removed(device: &Element) -> impl Iterator<Item = ValueChange> {
+    flatten(device)
         .into_iter()
         .map(|(path, value)| ValueChange {
             path,
             old: Some(value),
             new: None,
         })
+}
+
+/// The values of a device that do not come from libvirt while the VM runs.
+/// They are the same in the running VM and in its definition.
+fn lasting_values(device: &Element) -> Vec<ValueChange> {
+    as_removed(device)
+        .filter(|value| !is_runtime_value(device, value))
+        .collect()
+}
+
+/// What to define so that a running VM gets this device again.
+fn without_runtime_parts(device: &Element) -> Element {
+    let mut result = device.clone();
+    let values: Vec<_> = as_removed(device)
         .filter(|value| is_runtime_value(device, value) && !is_under(&value.path, "address"))
         .collect();
     for value in &values {
@@ -600,9 +613,12 @@ fn match_tag(old: &DomainDef, new: &DomainDef, tag: &str) -> Vec<Pair> {
     let mut matches: Vec<Option<usize>> = vec![None; old.len()];
     let mut taken = vec![false; new.len()];
     // From the surest sign to the weakest.
-    let signs: [fn(&Element) -> Option<String>; 3] = [device_key, second_key, |device| {
-        Some(format!("{:?}", flatten(device)))
-    }];
+    let signs: [fn(&Element) -> Option<String>; 4] = [
+        device_key,
+        second_key,
+        |device| Some(format!("{:?}", flatten(device))),
+        |device| Some(format!("{:?}", lasting_values(device))),
+    ];
     for sign in signs {
         for (old, place) in old.iter().zip(&mut matches) {
             let (None, Some(key)) = (&place, sign(old)) else {
@@ -679,6 +695,10 @@ fn device_key(device: &Element) -> Option<String> {
             Some(format!("{} {} {part}", get("@type")?, get("@index")?))
         }
         "serial" | "parallel" | "console" => get("target@port"),
+        // It has no bus, and a VM often has a keyboard and a mouse of this type.
+        "input" if device.attribute("type") == Some("evdev") => {
+            Some(format!("evdev {}", get("source@dev")?))
+        }
         "input" => Some(format!("{} {}", get("@type")?, get("@bus")?)),
         "hostdev" => {
             let source = device.find("source")?;
@@ -870,6 +890,88 @@ mod tests {
         assert_eq!(pending_changes(&off, &none), []);
         assert_eq!(pending_changes(&on, &none).len(), 1);
         assert_eq!(pending_changes(&off, &on).len(), 1);
+    }
+
+    /// The definition of `devices`, and what a VM that runs with them has.
+    fn started(devices: &[&str]) -> [DomainDef; 2] {
+        let running = devices.iter().enumerate().map(|(index, device)| {
+            let end = device.rfind("</").unwrap();
+            let (start, end) = device.split_at(end);
+            format!("{start}<alias name='x{index}'/>{end}")
+        });
+        [running.collect(), devices.concat()].map(|devices: String| {
+            DomainDef::parse(format!("<domain><devices>{devices}</devices></domain>")).unwrap()
+        })
+    }
+
+    #[test]
+    fn devices_without_a_key_find_their_partner() {
+        let evdev = |name: &str| {
+            format!("<input type='evdev'><source dev='/dev/input/by-id/{name}'/></input>")
+        };
+        let forward = |ip: &str| {
+            format!(
+                "<channel type='null'><target type='guestfwd' address='{ip}' port='4600'/></channel>"
+            )
+        };
+        let iscsi = |lun: u8| {
+            format!(
+                "<hostdev mode='subsystem' type='scsi'><source protocol='iscsi' name='iqn/{lun}'>\
+                 <host name='example.org' port='3260'/></source></hostdev>"
+            )
+        };
+        let epc = "<memory model='sgx-epc'><target><size unit='KiB'>16384</size></target></memory>";
+        let pairs = [
+            [evdev("keyboard"), evdev("mouse")],
+            [forward("10.0.2.1"), forward("10.0.2.5")],
+            [iscsi(1), iscsi(2)],
+            [epc.into(), epc.into()],
+            ["sb16", "pcspk"].map(|model| format!("<sound model='{model}'></sound>")),
+        ];
+        for [first, second] in &pairs {
+            let [live, inactive] = started(&[first, second]);
+            assert_eq!(describe(&pending_changes(&live, &inactive)), [""; 0]);
+            // Only the one that is gone waits.
+            let [_, inactive] = started(&[second]);
+            let changes = pending_changes(&live, &inactive);
+            assert_eq!(changes.len(), 1, "{:#?}", describe(&changes));
+            assert!(changes[0].is_removed_device());
+        }
+
+        // The running VM also knows where the memory is.
+        let dimm = |slot: u8, base: &str| {
+            format!(
+                "<memory model='dimm'><target><size unit='KiB'>131072</size></target>\
+                 <address type='dimm' slot='{slot}'{base}/></memory>"
+            )
+        };
+        let (first, second) = (dimm(0, " base='0x1'"), dimm(1, " base='0x2'"));
+        let [live, _] = started(&[&first, &second]);
+        let [_, inactive] = started(&[&dimm(0, ""), &dimm(1, "")]);
+        assert_eq!(describe(&pending_changes(&live, &inactive)), [""; 0]);
+
+        // A socket of libvirt's own.
+        let [live, _] = started(&["<channel type='unix'><source mode='bind' path='/run/x'/>\
+                                   <target type='virtio' state='disconnected'/></channel>"]);
+        let [_, inactive] = started(&["<channel type='unix'><target type='virtio'/></channel>"]);
+        assert_eq!(describe(&pending_changes(&live, &inactive)), [""; 0]);
+    }
+
+    #[test]
+    fn a_change_to_a_host_input_device_is_not_a_new_one() {
+        let evdev = |name: &str, more: &str| {
+            format!("<input type='evdev'><source dev='/dev/input/{name}'{more}/></input>")
+        };
+        let [live, _] = started(&[&evdev("event1", ""), &evdev("event2", "")]);
+        let [_, inactive] = started(&[&evdev("event1", ""), &evdev("event2", " grab='all'")]);
+        assert_eq!(
+            describe(&pending_changes(&live, &inactive)),
+            ["input 1: source@grab - → all"]
+        );
+        let [_, inactive] = started(&[&evdev("event1", ""), &evdev("event3", "")]);
+        let changes = pending_changes(&live, &inactive);
+        assert_eq!(changes.len(), 2, "{:#?}", describe(&changes));
+        assert!(changes[0].is_removed_device() && changes[1].is_added_device());
     }
 
     #[test]

@@ -438,6 +438,7 @@ If only the title, the description or `<metadata>` changed, step 2 uses `virDoma
 
 - **Read the definition with `VIR_DOMAIN_XML_SECURE` before storing it again.** Without that flag, display passwords are missing, and storing the definition would delete them.
 - **libvirt picks PCI addresses separately** for the stored definition and the running VM, so addresses never count as pending changes. PCI controllers don't either, because libvirt adds them as needed.
+- **Not every device has something that identifies it.** An input device of the type `evdev`, a memory module or a `guestfwd` channel has no fixed address or name. `match_devices` compares those without the values that only a running VM has, such as the alias.
 - **A running VM's `<cpu>` lists every feature.** To see whether the setting changed, compare with the `VIR_DOMAIN_XML_MIGRATABLE` form, which still has the original.
 - **Changing the firmware has to remove `<loader>` and `<nvram>`.** libvirt stores the image it picked, and would keep using it.
 - **Not every host has firmware with Secure Boot keys.** Arch has none, so `enrolled-keys` can't be on there. The domain capabilities list this in `<firmwareFeatures>` since libvirt 12.1 (`DomainCapabilities::has_firmware`). `<loader>`'s `secure` says nothing about keys. When libvirt finds no image, it only reports a general `VIR_ERR_OPERATION_FAILED`. For plain `firmware='efi'` it can pick an image with Secure Boot but without keys, and writes that into `<firmware>`.
