@@ -24,6 +24,7 @@ use crate::Scaling;
 use crate::frames::{Frames, PixelFormat, Surface};
 use crate::graphics_card::GraphicsCard;
 use crate::keys;
+use crate::layout::whole_pixels;
 use crate::pointer_lock::{LockKind, PointerLock};
 use crate::scanout::{self, Buffer, Layout};
 use crate::view::{ConsoleFeatures, ConsoleState, ConsoleView, ConsoleViewImpl};
@@ -393,9 +394,9 @@ mod imp {
                 return;
             }
             let scale = view.pixel_scale();
-            let pixels = |size: i32| (f64::from(size) * scale).round() as i32;
-            let width = pixels(view.width()).max(SMALLEST_GUEST.0);
-            let height = pixels(view.height()).max(SMALLEST_GUEST.1);
+            // One pixel too many, and the picture would be made smaller.
+            let width = whole_pixels(view.width(), scale).max(SMALLEST_GUEST.0);
+            let height = whole_pixels(view.height(), scale).max(SMALLEST_GUEST.1);
             // A guest that rounds it must not be asked again and again.
             if self.asked_size.replace((width, height)) == (width, height) {
                 return;
