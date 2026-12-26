@@ -301,9 +301,15 @@ This section is the first implementation of the section 3 contract. `LibvirtConn
 |---|---|---|
 | **GTK main thread** | 1 | UI only. Never calls libvirt or runs a subprocess and waits on it. |
 | **libvirt event thread** | 1 for the whole app | Registers our own event loop (`vc-libvirt::event_loop`, on `poll`) with `virEventRegisterImpl()` before the first connection opens, then runs it. This drives keepalive pings and delivers every event callback for every connection. |
-| **Connection workers** | Small pool per connection (start with 4) | Short calls: start, shut down, get XML, define, attach device, list objects. |
+| **Connection workers** | 4 per connection | Calls without progress: start, save, shut down, get XML, define, attach device, list objects. Long ones can't use up all threads, see below. |
 | **Job threads** | One per long operation | Clone, export, import, `virt-v2v`, migration, backup, block-job waits, volume upload/download. Each reports progress through its own channel and can be cancelled. |
 | **Stats sampler** | 1 per connection | Wakes every N seconds (Preferences › Monitoring), calls `virConnectGetAllDomainStats` for running VMs, sends one batch. Sleeps when nothing on screen shows stats. |
+
+**Long calls leave workers for the others.** `virDomainManagedSave` and `virDomainCreate` only return when they are done, which can take minutes. So each call has a `Class` (`workers.rs`), and each class has a limit for itself and the slower ones together: 1 for saving, 2 with starting and restoring, 3 with all normal calls. The fourth worker is only for Force Off and for reading the VMs for the list. A call over its limit waits in the queue. Force Off cancels a start or save of the same VM that still waits there.
+
+**More workers would not help.** libvirt handles at most 5 calls of one connection at once (`max_client_requests` in its configuration). With 5 slow starts, a sixth call had to wait for one of them (checked with libvirt 12.0).
+
+**One change of a VM at a time.** A change reads the definition and then stores all of it. So changes and jobs hold their VM (`WorkerPool::change` and `hold`), and other VMs can be changed meanwhile, also while a rename waits for a password. A change that has to wait uses no worker. Jobs run one after the other, because renaming and deleting look for files that several VMs use.
 
 **Event callbacks must be tiny.** A libvirt callback runs on the event thread, and if it blocks, keepalive stops and libvirt drops the connection. So callbacks never call libvirt. They turn the raw event into a Rust `Event` enum and `try_send` it. Any re-fetching happens on a worker.
 

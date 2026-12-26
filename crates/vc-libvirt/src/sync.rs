@@ -20,7 +20,7 @@ use crate::call::Call;
 use crate::domain::{DomainState, lookup};
 use crate::error::from_virt;
 use crate::events::{CloseReason, DomainEvent, Event, Sink, Subscription};
-use crate::workers::WorkerPool;
+use crate::workers::{Class, WorkerPool};
 use crate::{options, private_names, qemu_log};
 
 /// How long to collect events before reading what changed, so that a burst of
@@ -180,7 +180,7 @@ impl Sync {
             return;
         };
         let call = Call::poll("list saved states");
-        let list = self.shared.workers.run(call, {
+        let list = self.shared.workers.run(Class::Urgent, call, {
             let connect = connect.clone();
             move || {
                 let ids = connect
@@ -326,7 +326,7 @@ impl Sync {
             .map(|id| {
                 let connect = connect.clone();
                 let call = Call::poll("read VM").vm(self.shared.name_of(&id), id.as_str());
-                let read = self.shared.workers.run(call, {
+                let read = self.shared.workers.run(Class::Urgent, call, {
                     let id = id.clone();
                     move || match lookup(&connect, &id) {
                         Ok(domain) => DomainState::read(&domain),

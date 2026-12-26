@@ -9,6 +9,7 @@
 //! `VC_TEST_URI` picks the connection. The default is `qemu:///session`.
 
 use std::io::{Read, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -23,8 +24,8 @@ use virtual_commando_core::test_support::{
     recv_within,
 };
 use virtual_commando_core::{
-    AuthBroker, Connection, ConsoleKind, ConsoleSource, ErrorKind, KeepReason, ModelUpdate,
-    NewName, PowerAction, Provider, Uri, VmFileKind, VmId, VmState,
+    AppMetadata, AuthBroker, Connection, ConsoleKind, ConsoleSource, ErrorKind, KeepReason,
+    ModelUpdate, NewName, PowerAction, Provider, Uri, VmFileKind, VmId, VmState,
 };
 use virtual_commando_libvirt::{
     ApplyReport, DomainEdit, DomainState, LibvirtConnection, LibvirtProvider, Outcome,
@@ -515,6 +516,67 @@ fn forcing_off_ends_saving_the_state() {
             model.vms[&id].has_saved_state == is_saved
         });
     }
+}
+
+/// More VMs than the app has threads for a connection, with an emulator that
+/// takes long to start.
+#[test]
+#[ignore = "needs QEMU"]
+fn slow_starts_do_not_hold_up_other_vms() {
+    let folder = std::env::temp_dir().join(format!("{NAME}-slow"));
+    // From a run that failed.
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let emulator = folder.join("qemu");
+    // Only for the VM itself, not when libvirt asks what QEMU can do.
+    let script = "#!/bin/sh\ncase \"$*\" in *guest=*) sleep 8;; esac\n\
+                  exec /usr/bin/qemu-system-x86_64 \"$@\"\n";
+    std::fs::write(&emulator, script).unwrap();
+    std::fs::set_permissions(&emulator, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let vm = TestVm::define();
+    let id = vm.id();
+    let slow: Vec<_> = (0..5)
+        .map(|number| {
+            let xml = format!(
+                "<domain type='qemu'><name>{NAME}-slow-{number}</name>\
+                 <memory unit='MiB'>64</memory><os><type machine='q35'>hvm</type></os>\
+                 <devices><emulator>{}</emulator></devices></domain>",
+                emulator.display()
+            );
+            let connect = Connect::open(Some(uri().as_str())).unwrap();
+            TestVm(connect.define_domain_xml(&xml).unwrap())
+        })
+        .collect();
+    let (connection, mut model) = connect();
+    let power = |id: &VmId, action| connection.power(id, action);
+    block_on(power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+
+    let started = Instant::now();
+    let mut starts: Vec<_> = slow
+        .iter()
+        .map(|vm| power(&vm.id(), PowerAction::Start))
+        .collect();
+    std::thread::sleep(Duration::from_millis(500));
+    block_on(power(&id, PowerAction::ForceOff)).unwrap();
+    model.wait_for_state(&id, VmState::Off);
+    let time = started.elapsed();
+    assert!(time < Duration::from_secs(5), "{time:?}");
+    // The last one still waits for its turn, and then does not start.
+    block_on(power(&slow[4].id(), PowerAction::ForceOff)).unwrap();
+    let last = block_on(starts.pop().unwrap()).unwrap_err();
+    assert_eq!(last.kind(), ErrorKind::Cancelled);
+    let notes = AppMetadata::Notes(Some("text".into()));
+    block_on(connection.set_app_metadata(&id, notes)).unwrap();
+    let time = started.elapsed();
+    assert!(time < Duration::from_secs(7), "{time:?}");
+
+    for start in starts {
+        block_on(start).unwrap();
+    }
+    assert!(!slow[4].0.is_active().unwrap());
+    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 /// The items of the pending changes, as the app sees them.

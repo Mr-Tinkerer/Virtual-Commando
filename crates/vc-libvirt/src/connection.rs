@@ -29,11 +29,8 @@ use crate::options::{self, DiskSize, HostOptions, PoolOption};
 use crate::provider::PROVIDER_ID;
 use crate::rename;
 use crate::sync::{Message, Shared, Sync};
-use crate::workers::WorkerPool;
+use crate::workers::{Class, WorkerPool};
 use crate::{console, delete, host, image_format, manage, open, private_names, qemu_log, ssd};
-
-/// Calls to one host that can run at the same time.
-const WORKERS: usize = 4;
 
 /// An open libvirt connection. Dropping it closes it in the background.
 pub struct LibvirtConnection {
@@ -43,8 +40,9 @@ pub struct LibvirtConnection {
     shared: Arc<Shared>,
     sync: Sender<Message>,
     updates: Receiver<ModelUpdate>,
-    /// Held while changing a VM, because that reads its definition first.
-    applying: Arc<Mutex<()>>,
+    /// Held by a job. They look for files that several VMs use, and must not do
+    /// that while another one is moving or deleting them.
+    job: Arc<Mutex<()>>,
 }
 
 impl LibvirtConnection {
@@ -57,7 +55,7 @@ impl LibvirtConnection {
         let shared = Arc::new(Shared {
             connect: Mutex::new(None),
             names: Mutex::default(),
-            workers: WorkerPool::new(WORKERS).map_err(thread_error)?,
+            workers: WorkerPool::new().map_err(thread_error)?,
         });
         let (sync, inbox) = mpsc::channel();
         let (sender, updates) = async_channel::unbounded();
@@ -76,7 +74,7 @@ impl LibvirtConnection {
             shared,
             sync,
             updates,
-            applying: Arc::default(),
+            job: Arc::default(),
         })
     }
 
@@ -112,8 +110,9 @@ impl LibvirtConnection {
         call.vm(self.shared.name_of(vm), vm.as_str())
     }
 
-    /// Runs `work` on a worker, when no other call changes a VM. Reads the VM
-    /// again afterwards, because not every change has an event.
+    /// Runs `work` on a worker, when nothing else changes this VM, because that
+    /// reads its definition first. Reads the VM again afterwards, because not
+    /// every change has an event.
     fn change<T: Send + 'static>(
         &self,
         name: &'static str,
@@ -121,17 +120,20 @@ impl LibvirtConnection {
         work: impl FnOnce(&Connect, &VmId) -> Result<T, VcError> + Send + 'static,
     ) -> BoxFuture<'static, Result<T, VcError>> {
         let (id, sync) = (vm.clone(), self.sync.clone());
-        let applying = Arc::clone(&self.applying);
-        self.call(self.about(Call::change(name), vm), move |connect| {
-            // A panic in another call leaves nothing half done here.
-            let _guard = applying.lock().unwrap_or_else(PoisonError::into_inner);
-            let result = work(connect, &id);
-            let _ = sync.send(Message::Refresh(id));
-            result
-        })
+        let call = self.about(Call::change(name), vm);
+        let shared = Arc::downgrade(&self.shared);
+        let result = self.shared.workers.change(vm, call, move || {
+            with_connect(&shared, |connect| {
+                let result = work(connect, &id);
+                let _ = sync.send(Message::Refresh(id));
+                result
+            })
+        });
+        Box::pin(result.wait())
     }
 
-    /// The same as `change`, for work that can take long.
+    /// The same as `change`, for work that can take long. One job runs at a
+    /// time.
     fn job(
         &self,
         spec: JobSpec,
@@ -139,11 +141,15 @@ impl LibvirtConnection {
         work: impl FnOnce(&Connect, &VmId, &mut JobContext) -> Result<(), VcError> + Send + 'static,
     ) -> JobHandle {
         let (id, sync) = (vm.clone(), self.sync.clone());
-        let applying = Arc::clone(&self.applying);
+        let turn = Arc::clone(&self.job);
         let shared = Arc::downgrade(&self.shared);
         job::spawn(spec, move |job| {
             with_connect(&shared, |connect| {
-                let _guard = applying.lock().unwrap_or_else(PoisonError::into_inner);
+                // A panic in another job leaves nothing half done here.
+                let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
+                let pool = shared.upgrade().ok_or_else(VcError::connection_lost)?;
+                let _held = pool.workers.hold(&id);
+                drop(pool);
                 let result = work(connect, &id, job);
                 let _ = sync.send(Message::Refresh(id));
                 result
@@ -236,7 +242,9 @@ pub fn call_on<T: Send + 'static>(
 ) -> BoxFuture<'static, Result<T, VcError>> {
     // The worker must not keep the pool alive, or its threads would never end.
     let weak = Arc::downgrade(shared);
-    let result = shared.workers.run(call, move || with_connect(&weak, work));
+    let result = shared
+        .workers
+        .run(Class::Normal, call, move || with_connect(&weak, work));
     Box::pin(result.wait())
 }
 
@@ -323,11 +331,28 @@ impl Connection for LibvirtConnection {
             PowerAction::Save => "save state",
             PowerAction::DiscardSavedState => "discard saved state",
         };
+        let class = match action {
+            PowerAction::Save => Class::Save,
+            PowerAction::ForceOff => Class::Urgent,
+            action if action.starts() => Class::Start,
+            _ => Class::Normal,
+        };
         let call = self.about(Call::change(name), vm);
-        self.call(call, move |connect| {
+        let is_forced = action == PowerAction::ForceOff;
+        let was_starting = is_forced && self.shared.workers.cancel_power(vm);
+        let shared = Arc::downgrade(&self.shared);
+        let work = move |connect: &Connect| {
             let domain = lookup(connect, &id).map_err(|error| from_virt(&error))?;
             let from = Time::now();
-            power(connect, &domain, action).inspect_err(|error| {
+            let result = power(connect, &domain, action);
+            // It was still off, and now it stays off.
+            if was_starting
+                && let Err(error) = &result
+                && error.kind() == ErrorKind::InvalidState
+            {
+                return Ok(());
+            }
+            result.inspect_err(|error| {
                 // Otherwise it was refused before QEMU did anything.
                 let has_run = error.kind() != ErrorKind::InvalidState;
                 if action.starts() && has_run {
@@ -342,7 +367,10 @@ impl Connection for LibvirtConnection {
                 let _ = sync.send(Message::Refresh(id));
             }
             Ok(())
-        })
+        };
+        let workers = &self.shared.workers;
+        let result = workers.power(vm, class, call, move || with_connect(&shared, work));
+        Box::pin(result.wait())
     }
 
     fn set_autostart(
