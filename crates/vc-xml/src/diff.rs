@@ -123,6 +123,7 @@ pub fn diff(old: &DomainDef, new: &DomainDef) -> Vec<Change> {
 /// `live` and `inactive` are what libvirt returns for them. What libvirt only
 /// fills in while the VM runs does not count.
 pub fn pending_changes(live: &DomainDef, inactive: &DomainDef) -> Vec<Change> {
+    let running = live;
     let mut changes = diff(live, inactive);
     changes.retain_mut(|change| {
         match &change.item {
@@ -147,8 +148,13 @@ pub fn pending_changes(live: &DomainDef, inactive: &DomainDef) -> Vec<Change> {
                 }) {
                     return false;
                 }
-                if let (Some(live), Some(_)) = (&live, &inactive) {
-                    change.values.retain(|value| !is_runtime_value(live, value));
+                if let (Some(device), Some(inactive)) = (&live, &inactive) {
+                    change
+                        .values
+                        .retain(|value| !is_runtime_value(device, value));
+                    if inactive.find("idmap").is_none() && has_automatic_idmap(running, device) {
+                        change.values.retain(|value| !value.is_under("idmap"));
+                    }
                 }
             }
         }
@@ -217,6 +223,38 @@ fn is_runtime_value(live: &Element, value: &ValueChange) -> bool {
         _ => &[],
     };
     paths.iter().any(|runtime| is_under(path, runtime))
+}
+
+/// Whether libvirt may have added the `<idmap>` of a virtiofs folder itself.
+///
+/// It does so when a VM without one starts and libvirt does not run as root.
+/// The first ID in the VM is then the user, and the others are the subordinate
+/// IDs of the user, if there are any. A user can write the same by hand, and
+/// nothing in the XML tells who did it.
+fn has_automatic_idmap(domain: &DomainDef, device: &Element) -> bool {
+    let root = domain.element();
+    // Only libvirt as root gives a VM a user of its own.
+    let runs_as_root = root
+        .all("seclabel")
+        .any(|label| label.attribute("model") == Some("dac"));
+    let Some(idmap) = device.find("idmap") else {
+        return false;
+    };
+    let is_automatic = |name| {
+        let mut entries = idmap.all(name);
+        let user = entries.next().is_some_and(|entry| {
+            entry.attribute("start") == Some("0") && entry.attribute("count") == Some("1")
+        });
+        let others = entries
+            .next()
+            .is_none_or(|entry| entry.attribute("start") == Some("1"));
+        user && others && entries.next().is_none()
+    };
+    device.name() == "filesystem"
+        && root.attribute("id").is_some()
+        && !runs_as_root
+        && is_automatic("uid")
+        && is_automatic("gid")
 }
 
 /// Two people changed the same thing. Has what the other one changed.
@@ -351,7 +389,11 @@ pub fn undo(old: &DomainDef, current: &mut DomainDef, change: &Change, paths: Op
             new: None,
         } => {
             if let Some(device) = old.device(device) {
-                current.add_device(without_runtime_parts(device));
+                let mut wanted = without_runtime_parts(device);
+                if has_automatic_idmap(old, device) {
+                    wanted.remove("idmap");
+                }
+                current.add_device(wanted);
             }
         }
         Item::Device {
@@ -972,6 +1014,91 @@ mod tests {
         let changes = pending_changes(&live, &inactive);
         assert_eq!(changes.len(), 2, "{:#?}", describe(&changes));
         assert!(changes[0].is_removed_device() && changes[1].is_added_device());
+    }
+
+    /// A VM with a virtiofs folder. It runs if it has `root`.
+    fn with_folder(root: &str, idmap: &str) -> DomainDef {
+        let id = if root.is_empty() { "" } else { " id='1'" };
+        DomainDef::parse(format!(
+            "<domain{id}><devices><filesystem type='mount'><driver type='virtiofs'/>\
+             <source dir='/srv'/>{idmap}<target dir='share'/></filesystem></devices>{root}</domain>"
+        ))
+        .unwrap()
+    }
+
+    /// From libvirt 12.0, as a normal user and as root.
+    const AS_USER: &str = "<!-- no label -->";
+    const AS_ROOT: &str = "<seclabel type='dynamic' model='dac' relabel='yes'/>";
+    const IDMAP: &str = "<idmap><uid start='0' target='1000' count='1'/>\
+                         <uid start='1' target='100000' count='65536'/>\
+                         <gid start='0' target='1000' count='1'/>\
+                         <gid start='1' target='100000' count='65536'/></idmap>";
+
+    #[test]
+    fn the_idmap_that_libvirt_adds_is_not_pending() {
+        let saved = with_folder("", "");
+        let alone = "<idmap><uid start='0' target='1000' count='1'/>\
+                     <gid start='0' target='1000' count='1'/></idmap>";
+        for idmap in [IDMAP, alone] {
+            let live = with_folder(AS_USER, idmap);
+            assert_eq!(describe(&pending_changes(&live, &saved)), [""; 0]);
+
+            // Undoing the removal of the folder does not store it either.
+            let mut edited = saved.clone();
+            edited.remove_device(&DeviceRef::new("filesystem", 0));
+            undo_all(&live, &mut edited, |edited| pending_changes(&live, edited));
+            assert_eq!(describe(&diff(&saved, &edited)), [""; 0]);
+        }
+        // Other changes to the folder still count.
+        let live = with_folder(AS_USER, IDMAP);
+        let mut edited = saved.clone();
+        let folder = edited.device_mut(&DeviceRef::new("filesystem", 0)).unwrap();
+        folder.set("source@dir", Some("/new"));
+        assert_eq!(
+            describe(&pending_changes(&live, &edited)),
+            ["filesystem 0: source@dir /srv → /new"]
+        );
+    }
+
+    #[test]
+    fn an_idmap_of_the_user_is_pending() {
+        let saved = with_folder("", "");
+        // libvirt adds none as root, and never one like the second.
+        let own = "<idmap><uid start='0' target='100000' count='65536'/>\
+                   <gid start='0' target='100000' count='65536'/></idmap>";
+        for live in [with_folder(AS_ROOT, IDMAP), with_folder(AS_USER, own)] {
+            let changes = pending_changes(&live, &saved);
+            assert!(!changes.is_empty());
+            assert!(changes[0].only_touches(&["idmap"]));
+        }
+
+        let live = with_folder(AS_USER, IDMAP);
+        assert_eq!(
+            pending_changes(&live, &with_folder("", IDMAP)),
+            [],
+            "the user has set the same"
+        );
+        let mut edited = with_folder("", &IDMAP.replace("target='1000'", "target='1001'"));
+        assert_eq!(
+            describe(&pending_changes(&live, &edited)),
+            [
+                "filesystem 0: idmap/uid@target 1000 → 1001",
+                "filesystem 0: idmap/gid@target 1000 → 1001",
+            ]
+        );
+        undo_all(&live, &mut edited, |edited| pending_changes(&live, edited));
+        assert_eq!(diff(&with_folder("", IDMAP), &edited), []);
+
+        // The second range is gone.
+        let edited = with_folder("", own);
+        assert!(!pending_changes(&live, &edited).is_empty());
+
+        // The saved settings are not a running VM. Undoing gives all back.
+        let old = with_folder("", IDMAP);
+        let mut edited = old.clone();
+        edited.remove_device(&DeviceRef::new("filesystem", 0));
+        undo_all(&old, &mut edited, |edited| diff(&old, edited));
+        assert_eq!(diff(&old, &edited), []);
     }
 
     #[test]
