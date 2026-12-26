@@ -27,6 +27,20 @@ pub fn from_gtk(keycode: u32) -> u32 {
     keycode.saturating_sub(8)
 }
 
+/// Whether a key can type text: `Some(false)` for those that all PC keyboards
+/// have, `Some(true)` for those that only some have, and `None` for the rest.
+/// The number pad is not here, because Num Lock decides what it types.
+pub fn text_key(key: u32) -> Option<bool> {
+    match key {
+        // The rows of digits and letters with Tab and Return, and Space.
+        2..=13 | 15..=28 | 30..=41 | 43..=53 | 57 => Some(false),
+        // Next to the left Shift, next to the right one (Brazil, Japan), and
+        // the Yen key.
+        86 | 89 | 124 => Some(true),
+        _ => None,
+    }
+}
+
 /// `None` for keys that no PC keyboard has.
 pub fn scancode(key: u32) -> Option<u32> {
     let code = SCANCODES.get(key as usize).copied()?;

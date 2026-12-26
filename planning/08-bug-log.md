@@ -203,3 +203,11 @@ New entries go to the end of their section. A bug squash marathon has a section 
 ### Round 2: the bugs found by the hunt
 
 Five agents read one crate each, and five used the app in as many ways as they could. They only filed issues.
+
+### #114 · Pasting text as keystrokes loses all parentheses, and can type a wrong character for "<"
+
+- **Issue:** "Paste Clipboard as Keystrokes" lost every `(` and `)` with most keyboard layouts, such as US and German, and said nothing about it. With a US layout, `<` was typed with the key next to the left Shift, which gives another character in some guests.
+- **Cause:** The app took the key that has a character on the lowest level. Linux keymaps also give characters to rare keys. The keys 179 and 180 have the parentheses without Shift, so they won against Shift+9 and Shift+0. QEMU does not know these two keys, so the guest got nothing.
+- **Fix:** Only keys of a normal PC keyboard that type text are used now (`text_key` in `keys.rs`). Keys that all keyboards have come before those that only some have, and keys without AltGr come before those with it. A character that is only on other keys counts as missing, so the app says that it was left out. This also goes for characters that are only on the number pad, because Num Lock decides what it types.
+- **Checked:** Two new tests with key mappings of xkb-data 2.46. Both fail with the old choice. A temporary test under Xvfb compared the old and the new choice for all ASCII characters and some others, with the layouts us, de, gb, fr, br, jp, ch, es, ru and "us,de". Only the parentheses, `<` (us, jp) and `/` (ru) changed, all to the keys that a person would press. The new version was not run against a VM.
+- **Left for a person:** Copy `f(x)<b>;`, focus a text field in a VM with the same keyboard layout as the computer, and choose Send Keys > Paste Clipboard as Keystrokes. The same text must arrive, and no message about missing characters may appear.

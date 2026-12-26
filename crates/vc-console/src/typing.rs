@@ -8,6 +8,10 @@ use gtk::glib;
 
 use crate::keys::{self, KEY_LEFTSHIFT, KEY_RIGHTALT};
 
+/// The first level of a key with AltGr, and the last one that can be typed.
+const ALTGR_LEVEL: i32 = 2;
+const LAST_LEVEL: i32 = 3;
+
 /// For each character, the keys to press together, and how many characters the
 /// keyboard does not have.
 pub fn strokes(display: &gdk::Display, text: &str) -> (Vec<Vec<u32>>, usize) {
@@ -19,12 +23,31 @@ pub fn strokes(display: &gdk::Display, text: &str) -> (Vec<Vec<u32>>, usize) {
             character => key_of(character),
         };
         let mappings = display.map_keyval(key)?;
-        mappings
-            .iter()
-            .map(|mapping| (mapping.group(), mapping.level(), mapping.keycode()))
-            .min()
-            .map(|(_, level, keycode)| (keycode, level))
+        best_key(
+            mappings
+                .iter()
+                .map(|mapping| (mapping.group(), mapping.level(), mapping.keycode())),
+        )
     })
+}
+
+/// The key that a person would press, out of all that have a character. Each
+/// has its group (the layout), its level and the key code of GTK. Returns the
+/// key code and the level.
+///
+/// Keymaps also give characters to keys that no keyboard has, often without
+/// Shift, and to the key next to the left Shift, which means something else in
+/// guests with a US layout.
+fn best_key(mappings: impl Iterator<Item = (i32, i32, u32)>) -> Option<(u32, i32)> {
+    mappings
+        .filter(|(_, level, _)| (0..=LAST_LEVEL).contains(level))
+        .filter_map(|(group, level, keycode)| {
+            let place = keys::text_key(keys::from_gtk(keycode))?;
+            // AltGr comes last, because guests differ most in what it gives.
+            Some((group, level >= ALTGR_LEVEL, place, level, keycode))
+        })
+        .min()
+        .map(|(.., level, keycode)| (keycode, level))
 }
 
 fn key_of(character: char) -> Key {
@@ -83,6 +106,34 @@ mod tests {
                 vec![KEY_RIGHTALT, 16]
             ]
         );
+        assert_eq!(missing, 1);
+    }
+
+    /// The mappings are those of xkb-data 2.46.
+    #[test]
+    fn characters_come_from_the_keys_that_people_press() {
+        let best = |mappings: &[(i32, i32, u32)]| best_key(mappings.iter().copied());
+        // "(" with a US layout: Shift+9, not the key 187 that no keyboard has.
+        assert_eq!(best(&[(0, 0, 187), (0, 1, 18)]), Some((18, 1)));
+        // "<" with a US layout: Shift+comma, not the key next to the left Shift.
+        assert_eq!(best(&[(0, 0, 94), (0, 1, 59)]), Some((59, 1)));
+        // "<" with a German layout, which has it only there.
+        assert_eq!(best(&[(0, 0, 94)]), Some((94, 0)));
+        // "|" with a British layout: there with Shift, not with AltGr.
+        assert_eq!(best(&[(0, 2, 49), (0, 1, 94)]), Some((94, 1)));
+        // Only on keys that QEMU does not know, or that need more than AltGr.
+        assert_eq!(best(&[(0, 0, 187)]), None);
+        assert_eq!(best(&[(0, 4, 24)]), None);
+        assert_eq!(best(&[(0, 4, 24), (0, 2, 26)]), Some((26, 2)));
+    }
+
+    #[test]
+    fn characters_without_a_usable_key_are_missing() {
+        let (strokes, missing) = strokes_with("(a", |character| match character {
+            '(' => best_key([(0, 0, 187)].into_iter()),
+            _ => best_key([(0, 0, 38)].into_iter()),
+        });
+        assert_eq!(strokes, [vec![30]]);
         assert_eq!(missing, 1);
     }
 }
