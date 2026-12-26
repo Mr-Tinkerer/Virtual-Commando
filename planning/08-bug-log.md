@@ -436,3 +436,10 @@ Five agents read one crate each, and five used the app in as many ways as they c
 - **Cause:** `part` in `qemu_log.rs` began a new run only at a line with "starting up". For such a start, libvirt only writes "shutting down, reason=failed". That line counted as the new end of the earlier run, so the whole run seemed to belong to the failed start.
 - **Fix:** A "shutting down" line after a run that already has its end is now a run of its own. The same is true for "reason=failed" when QEMU's last start was more than a minute before this one, because a run has no end in the log if the host lost power. System VMs use the same function after unlocking.
 - **Checked:** A new test has an earlier run with and without its end, an empty log, and two failed starts in a row. It fails without the fix. Its lines have the form that a real libvirt 12.0 wrote for a missing network, a missing disk image, and a start after libvirt and QEMU were killed. The Logs page was not looked at again.
+
+### #101 · “Grow by” stays after the disk gets another image or is removed, so the wrong image can grow
+
+- **Issue:** Somebody who set "Grow by" and then chose another image for the disk got a larger new image with Apply, although the form did not show that any more. An image cannot shrink again. After removing the disk, Apply showed an error although everything was applied.
+- **Cause:** `DomainEdit` kept the new size only with the name of the disk, such as `vdb`. Nothing took it back when the disk behind that name changed.
+- **Fix:** The new size is kept with the image too. After each change of the settings, the editor forgets the sizes of disks that are gone or have another image (`forget_old_disk_sizes`). That covers the form, the XML view and undo. Another bus still keeps the size, because the image is the same. Going back to the old image does not bring the size back.
+- **Checked:** A widget test on libvirt's test driver for another image, another bus and the removal. It failed before the fix. The running app was not opened. #178 is a similar mistake after Apply, while the new image waits for the shutdown of the VM. It is still open.

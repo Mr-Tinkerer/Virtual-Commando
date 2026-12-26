@@ -445,6 +445,26 @@ fn applied_changes_reach_the_vm() {
 }
 
 #[gtk::test]
+fn a_disk_that_cannot_grow_stops_the_restart() {
+    let setup = Setup::new(None);
+    let view = VcMainView::new(Rc::new(Library::new(ProviderRegistry::new())));
+    setup.editor.imp().opened_from.set(Some(view.upcast_ref()));
+    // No storage pool has its image.
+    setup.editor.change(|edit| {
+        edit.definition.set_title(Some("Web & more"));
+        edit.grow_disk("vda", 1 << 50);
+    });
+    let context = glib::MainContext::default();
+    context.block_on(setup.editor.apply_and_restart());
+    settle();
+    assert_eq!(setup.editor.vm().busy(), None);
+    answer(&open_dialog().expect("an error"), "close");
+    assert_eq!(setup.definition().title(), Some("Web & more"));
+    // The rest was applied.
+    assert!(!setup.editor.has_changes());
+}
+
+#[gtk::test]
 fn nothing_waits_for_the_shutdown_of_a_temporary_vm() {
     let setup = Setup::new(None);
     let view = VcMainView::new(Rc::new(Library::new(ProviderRegistry::new())));

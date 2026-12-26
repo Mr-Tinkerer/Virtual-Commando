@@ -1112,7 +1112,8 @@ impl VcHardwareEditor {
 
     // Applying
 
-    /// Returns whether it worked.
+    /// Returns whether all of it worked. If not, the user sees the error here,
+    /// so the window should stay.
     async fn apply(&self) -> bool {
         let imp = self.imp();
         let Some(edit) = self.read(Clone::clone) else {
@@ -1133,7 +1134,7 @@ impl VcHardwareEditor {
                 self.read_disk_sizes().await;
                 // There can be new images now.
                 self.imp().volumes.take();
-                self.read_edit().await
+                self.read_edit().await.map(|()| !report.has_failures())
             }
             Err(error) => Err(error),
         };
@@ -1142,7 +1143,7 @@ impl VcHardwareEditor {
         if let Err(error) = &result {
             errors::show(self, error);
         }
-        result.is_ok()
+        result.unwrap_or(false)
     }
 
     async fn read_disk_sizes(&self) {

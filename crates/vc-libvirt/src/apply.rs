@@ -250,6 +250,13 @@ impl ApplyReport {
             .iter()
             .any(|(_, outcome)| matches!(outcome, Outcome::NextStart(_)))
     }
+
+    /// Whether some of it did not happen, and will not at the next start.
+    pub fn has_failures(&self) -> bool {
+        let changes = self.changes.iter().map(|(_, outcome)| outcome);
+        let mut outcomes = changes.chain(self.disks.iter().map(|(_, outcome)| outcome));
+        outcomes.any(|outcome| matches!(outcome, Outcome::Failed(_)))
+    }
 }
 
 /// Reads what an edit starts from. That includes passwords, which would
