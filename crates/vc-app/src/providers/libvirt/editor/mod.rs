@@ -40,14 +40,16 @@ use virtual_commando_libvirt::{
     PoolOption, can_hot_plug,
 };
 use virtual_commando_xml::{
-    Change, Controller, DeviceRef, DiskSource, DomainDef, Item, VolumeDef, Watchdog, WatchdogModel,
-    match_devices, undo, undo_all,
+    Change, Controller, DeviceRef, DiskFormat, DiskSource, DomainDef, Item, VolumeDef, Watchdog,
+    WatchdogModel, match_devices, undo, undo_all,
 };
 
 use self::changes::{Group, Undo};
 use self::form::Form;
 pub use self::other::usb_label;
 use super::devices::{self, Description};
+use crate::detached::Place;
+use crate::guest_wait::{self, GuestWait, PATIENCE};
 use crate::library::{VcVm, watch};
 use crate::logging::steps::{self, N_, Step};
 use crate::main_view::VcMainView;
@@ -500,13 +502,38 @@ impl VcHardwareEditor {
         let is_same = saved(old.as_ref()) == saved(imp.state.borrow().as_ref());
         if is_same || self.has_changes() || imp.is_applying.get() {
             // Applying combines both, or says what does not fit together.
-            self.edited();
+            if !self.follow_rename() {
+                self.edited();
+            }
             return;
         }
         self.spawn(|editor| async move {
             // The call logs it if it fails.
             let _ = editor.read_edit().await;
         });
+    }
+
+    /// Shows the new names of the VM and its files next to the changes that are
+    /// not applied yet. Says whether there are any.
+    fn follow_rename(&self) -> bool {
+        let imp = self.imp();
+        // That text still has the old names. They follow once it can be read.
+        if imp.xml_is_broken.get() {
+            return false;
+        }
+        let state = imp.state.borrow().clone();
+        let saved = state.and_then(|state| state.inactive);
+        let is_new = match (saved, &mut *imp.edit.borrow_mut()) {
+            (Some(saved), Some(edit)) => edit.follow_rename(&saved),
+            _ => false,
+        };
+        if is_new {
+            tracing::debug!("The open settings took over the new names of the VM");
+            self.edited();
+            // The XML view does not follow by itself.
+            self.show_mode();
+        }
+        is_new
     }
 
     /// What is in a storage pool.
@@ -545,6 +572,12 @@ impl VcHardwareEditor {
         }
     }
 
+    /// What the content of an image looks like, if this app can read it.
+    pub async fn image_format(&self, source: &DiskSource) -> Option<DiskFormat> {
+        let call = self.libvirt(|libvirt| libvirt.image_format(source));
+        call.ok()?.await.ok()?
+    }
+
     /// `target` is the name of a disk in the saved settings.
     pub fn disk_size(&self, target: &str) -> Option<DiskSize> {
         let sizes = self.imp().disk_sizes.borrow();
@@ -560,6 +593,8 @@ impl VcHardwareEditor {
     pub fn change(&self, change: impl FnOnce(&mut DomainEdit)) {
         if let Some(edit) = &mut *self.imp().edit.borrow_mut() {
             change(edit);
+            // The next disk can get the name of this one.
+            edit.forget_old_disk_sizes();
         }
         self.edited();
     }
@@ -571,6 +606,27 @@ impl VcHardwareEditor {
     pub fn is_running(&self) -> bool {
         let state = self.imp().state.borrow();
         state.as_ref().is_some_and(|state| state.live.is_some())
+    }
+
+    /// A temporary VM is gone when it shuts down, so nothing can wait for that.
+    fn is_temporary(&self) -> bool {
+        let state = self.imp().state.borrow();
+        state.as_ref().is_some_and(|state| !state.persistent)
+    }
+
+    /// Whether the running VM got vCPUs since it started, or gets some with
+    /// Apply.
+    pub fn adds_vcpus(&self) -> bool {
+        let state = self.imp().state.borrow();
+        let Some(live) = state.as_ref().and_then(|state| state.live.as_ref()) else {
+            return false;
+        };
+        let gets_more = self.read(|edit| {
+            let wanted = &edit.definition;
+            // With another maximum, they wait until it shuts down.
+            wanted.max_vcpus() == live.max_vcpus() && wanted.vcpus() > live.vcpus()
+        });
+        live.has_added_vcpus() || gets_more == Some(true)
     }
 
     /// Shows what the settings are now, after they changed in any way.
@@ -615,7 +671,7 @@ impl VcHardwareEditor {
         imp.revert_button
             .set_sensitive((changed || has_errors) && idle);
         // Only the main window can show how it goes.
-        let can_restart = self.is_running() && self.main_view().is_some();
+        let can_restart = self.is_running() && !self.is_temporary() && self.main_view().is_some();
         imp.restart_button.set_visible(can_restart);
         let waits = !imp.waits.borrow().is_empty();
         imp.restart_button.set_sensitive(
@@ -882,12 +938,17 @@ impl VcHardwareEditor {
         form.add(&button);
     }
 
-    /// The places of a device in the saved settings and in the running VM.
+    /// The place of a device in the saved settings, and whether the user can
+    /// choose to take it out of the running VM now.
     fn other_places(&self, device: &DeviceRef) -> (Option<DeviceRef>, bool) {
         let saved = self.read(|edit| follow(device, &edit.definition, edit.original()));
         let Some(Some(saved)) = saved else {
             return (None, false);
         };
+        // A temporary VM has no later, so there is nothing to choose.
+        if self.is_temporary() {
+            return (Some(saved), false);
+        }
         let state = self.imp().state.borrow();
         let live = state.as_ref().and_then(|state| state.live.as_ref());
         let can_go_now = live
@@ -911,7 +972,7 @@ impl VcHardwareEditor {
             gettext(
                 "The virtual machine is running. It can lose the device now, or keep it until it shuts down.",
             )
-        } else if self.is_running() {
+        } else if self.is_running() && !self.is_temporary() {
             gettext("The virtual machine is running, and keeps the device until it shuts down.")
         } else {
             gettext("It is removed when you apply the changes.")
@@ -1031,12 +1092,14 @@ impl VcHardwareEditor {
         };
         self.change_and_follow(|edit| match what {
             Undo::Values(parts) => {
-                for (change, paths) in parts {
-                    let paths: Option<Vec<&str>> = paths
-                        .as_ref()
-                        .map(|paths| paths.iter().map(String::as_str).collect());
-                    undo(&running, &mut edit.definition, change, paths.as_deref());
-                }
+                edit.definition.change_vcpus(&running, |definition| {
+                    for (change, paths) in parts {
+                        let paths: Option<Vec<&str>> = paths
+                            .as_ref()
+                            .map(|paths| paths.iter().map(String::as_str).collect());
+                        undo(&running, definition, change, paths.as_deref());
+                    }
+                });
             }
             Undo::BootOrder => {
                 let order = running.boot_order();
@@ -1077,7 +1140,8 @@ impl VcHardwareEditor {
 
     // Applying
 
-    /// Returns whether it worked.
+    /// Returns whether all of it worked. If not, the user sees the error here,
+    /// so the window should stay.
     async fn apply(&self) -> bool {
         let imp = self.imp();
         let Some(edit) = self.read(Clone::clone) else {
@@ -1085,7 +1149,7 @@ impl VcHardwareEditor {
         };
         imp.is_applying.set(true);
         self.update_buttons();
-        let parts = log_changes(&edit);
+        let parts = log_changes(&edit, &self.vm().with(|vm| vm.name.clone()));
         let id = self.vm().id();
         let result = match self.libvirt(|libvirt| libvirt.apply_changes(&id, edit)) {
             Ok(call) => call.await,
@@ -1098,7 +1162,7 @@ impl VcHardwareEditor {
                 self.read_disk_sizes().await;
                 // There can be new images now.
                 self.imp().volumes.take();
-                self.read_edit().await
+                self.read_edit().await.map(|()| !report.has_failures())
             }
             Err(error) => Err(error),
         };
@@ -1107,7 +1171,7 @@ impl VcHardwareEditor {
         if let Err(error) = &result {
             errors::show(self, error);
         }
-        result.is_ok()
+        result.unwrap_or(false)
     }
 
     async fn read_disk_sizes(&self) {
@@ -1167,14 +1231,14 @@ impl VcHardwareEditor {
         if self.has_changes() && !self.apply().await {
             return;
         }
-        let provider = self.vm().connection().and_then(|host| host.provider());
-        let result = match provider {
-            Some(provider) => provider.power(&self.vm().id(), PowerAction::ShutDown).await,
-            None => Err(VcError::connection_lost()),
-        };
-        match result {
+        let (vm, action) = (self.vm(), PowerAction::ShutDown);
+        let wait = GuestWait::new(vm, action);
+        match guest_wait::power(vm, action).await {
             Ok(()) => {
                 self.toast(&gettext("The guest was asked to shut down"));
+                if let Some(view) = self.main_view() {
+                    vm_actions::watch_guest(Place::new(&view), vm, action, wait, PATIENCE);
+                }
             }
             Err(error) => errors::show(self, &error),
         }
@@ -1222,8 +1286,8 @@ impl VcHardwareEditor {
 }
 
 /// Logs each changed setting as a side step, because one click applies all.
-/// Returns them with what they are about.
-fn log_changes(edit: &DomainEdit) -> Vec<(Vec<Change>, Span)> {
+/// Returns them with what they are about. A report hides `names`.
+fn log_changes(edit: &DomainEdit, vm: &str) -> Vec<(Vec<Change>, Span)> {
     let groups = changes::groups(edit.original(), &edit.definition, &edit.changes());
     let mut parts = Vec::new();
     for group in groups {
@@ -1234,8 +1298,12 @@ fn log_changes(edit: &DomainEdit) -> Vec<(Vec<Change>, Span)> {
             } else {
                 (Some(line.old), Some(line.new))
             };
+            let names = line.names.iter().filter(|_| old.is_some());
+            let names: Vec<_> = names.map(|(kind, name)| format!("{kind}:{name}")).collect();
+            let names = names.join("\n");
             tracing::info!(
-                parent: &part, device = group.title, setting = line.label, old, new, "change"
+                parent: &part, vm, device = group.title, setting = line.label, old, new, names,
+                "change"
             );
             let about = match line.undo {
                 Undo::Values(changes) => changes.into_iter().map(|(change, _)| change).collect(),

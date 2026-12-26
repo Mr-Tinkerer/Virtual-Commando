@@ -29,6 +29,7 @@ virtual-commando-libvirt.workspace = true
 virtual-commando-xml.workspace = true
 
 [dev-dependencies]
+libc.workspace = true
 proptest.workspace = true
 virtual-commando-core = { workspace = true, features = ["test-support"] }
 

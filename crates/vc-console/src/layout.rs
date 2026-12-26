@@ -18,6 +18,13 @@ pub enum Scaling {
 /// a few pixels is only blurred.
 const SHARP_UP_TO: f64 = 1.02;
 
+/// How many whole pixels of the monitor fit into a length in units of GTK.
+/// `scale` is the number of pixels in one unit.
+pub fn whole_pixels(length: i32, scale: f64) -> i32 {
+    // The product can be just below the whole number that it stands for.
+    (f64::from(length) * scale + 0.001).floor() as i32
+}
+
 /// In the units of GTK, which can be larger than a pixel.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Placement {
@@ -39,7 +46,13 @@ impl Placement {
         }
         let (width, height) = (f64::from(guest.0), f64::from(guest.1));
         let fit = (f64::from(space.0) / width).min(f64::from(space.1) / height);
-        let is_sharp = scaling == Scaling::OneToOne || (1.0..SHARP_UP_TO).contains(&(fit * scale));
+        // Not by `fit`, which can be just below 1 for a screen that fits.
+        let has_room =
+            |space: i32, guest: u32| i64::from(guest) <= i64::from(whole_pixels(space, scale));
+        let is_sharp = scaling == Scaling::OneToOne
+            || (has_room(space.0, guest.0)
+                && has_room(space.1, guest.1)
+                && fit * scale < SHARP_UP_TO);
         let factor = if is_sharp { 1.0 / scale } else { fit };
         let (width, height) = (width * factor, height * factor);
         // On a whole pixel, because half of one would blur everything.
@@ -109,6 +122,25 @@ mod tests {
         let whole = place((100, 100), (640, 480), 1.0, Scaling::OneToOne);
         assert_eq!((whole.x, whole.y, whole.width), (0.0, 0.0, 640.0));
         assert!(!place((100, 100), (640, 480), 1.0, Scaling::Fit).is_sharp);
+    }
+
+    #[test]
+    fn a_guest_of_the_size_of_the_console_is_sharp() {
+        // Wayland has scales in steps of 1/120.
+        for scale in (120..=360).map(|step| f64::from(step) / 120.0) {
+            for size in 320..1320 {
+                let space = (size + 300, size);
+                let guest = (whole_pixels(space.0, scale), whole_pixels(space.1, scale));
+                let guest = (guest.0 as u32, guest.1 as u32);
+                let place = place(space, guest, scale, Scaling::Fit);
+                assert!(place.is_sharp, "{space:?} at {scale}");
+                assert_eq!(place.factor, 1.0 / scale);
+            }
+        }
+        assert_eq!(whole_pixels(602, 1.25), 752);
+        assert_eq!(whole_pixels(600, 1.25), 750);
+        // One pixel more than there is does not fit.
+        assert!(!place((1000, 602), (1250, 753), 1.25, Scaling::Fit).is_sharp);
     }
 
     #[test]

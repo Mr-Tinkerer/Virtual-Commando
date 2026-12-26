@@ -474,6 +474,11 @@ impl TpmKind {
     }
 }
 
+/// The type of a TPM as its page calls it.
+pub fn tpm_kind(backend: &TpmBackend) -> String {
+    TpmKind::of(backend).name()
+}
+
 fn tpm(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
     let key = |paths| Key::Device(place.clone(), paths);
     let options = editor.options();

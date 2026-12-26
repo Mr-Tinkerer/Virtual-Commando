@@ -64,7 +64,12 @@ const LIBOSINFO: &str = "http://libosinfo.org/xmlns/libvirt/domain/1.0";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Firmware {
     Bios,
-    Uefi { secure_boot: bool },
+    Uefi {
+        secure_boot: bool,
+    },
+    /// It can do Secure Boot, but has no keys. Until the guest or the user
+    /// adds them, it starts anything.
+    UefiWithoutKeys,
 }
 
 /// The processor that the guest sees.
@@ -267,7 +272,8 @@ impl DomainDef {
         self.add_device(disk.0)
     }
 
-    /// Moves a disk to another bus, where it gets a new name.
+    /// Moves a disk to another bus, where it gets a new name and loses the
+    /// options that the bus does not have.
     pub fn set_disk_bus(&mut self, disk: &DeviceRef, bus: DiskBus) {
         let target = self.free_target(&bus);
         let Some(element) = self.device_mut(disk) else {
@@ -285,6 +291,7 @@ impl DomainDef {
         disk.element_mut().remove("address");
         disk.element_mut().remove_attribute("model");
         disk.set_bus(Some(bus.clone()));
+        disk.fit_to_bus();
         if bus == DiskBus::Nvme {
             disk.set_serial(None);
         }
@@ -582,7 +589,7 @@ impl DomainDef {
     }
 
     /// Lets libvirt pick another port for the devices on ports that are gone.
-    fn free_usb_ports(&mut self, controller: &DeviceRef) {
+    pub(crate) fn free_usb_ports(&mut self, controller: &DeviceRef) {
         let Some(main) = self.device(controller).map(Controller) else {
             return;
         };
@@ -656,13 +663,16 @@ impl DomainDef {
                 .find(|feature| feature.attribute("name") == Some(name))?
                 .attribute("enabled")
         };
-        let uefi = Firmware::Uefi {
-            secure_boot: match feature("secure-boot") {
-                // Without its keys, the firmware starts anything.
-                Some("yes") => feature("enrolled-keys") != Some("no"),
-                Some(_) => false,
-                None => os.get("loader@secure") == Some("yes"),
-            },
+        let can_be_secure = match feature("secure-boot") {
+            Some(enabled) => enabled == "yes",
+            None => os.get("loader@secure") == Some("yes"),
+        };
+        let uefi = if can_be_secure && feature("enrolled-keys") == Some("no") {
+            Firmware::UefiWithoutKeys
+        } else {
+            Firmware::Uefi {
+                secure_boot: can_be_secure,
+            }
         };
         match os.get("@firmware") {
             Some("efi") => Some(uefi),
@@ -689,17 +699,18 @@ impl DomainDef {
         }
         match firmware {
             Firmware::Bios => os.remove_attribute("firmware"),
-            Firmware::Uefi { secure_boot } => {
+            Firmware::Uefi { .. } | Firmware::UefiWithoutKeys => {
                 os.set_attribute("firmware", "efi");
-                let enabled = if secure_boot { "yes" } else { "no" };
-                let feature = |name| {
+                let has_keys = firmware == Firmware::Uefi { secure_boot: true };
+                let can_be_secure = has_keys || firmware == Firmware::UefiWithoutKeys;
+                let feature = |name, enabled| {
                     Element::new("feature")
-                        .with("@enabled", enabled)
+                        .with("@enabled", if enabled { "yes" } else { "no" })
                         .with("@name", name)
                 };
                 let choice = Element::new("firmware")
-                    .with_child(feature("enrolled-keys"))
-                    .with_child(feature("secure-boot"));
+                    .with_child(feature("enrolled-keys", has_keys))
+                    .with_child(feature("secure-boot", can_be_secure));
                 os.insert_in_order(choice, OS_ORDER);
                 if let Some(path) = new_nvram {
                     os.insert_in_order(Element::new("nvram").with("", &path), OS_ORDER);
@@ -791,6 +802,17 @@ impl DomainDef {
             .unwrap_or_else(|| self.max_vcpus())
     }
 
+    /// Whether a running VM got vCPUs after it started. libvirt lists each vCPU
+    /// then, and only those can be taken away again.
+    pub fn has_added_vcpus(&self) -> bool {
+        let list = self.element().find("vcpus");
+        list.is_some_and(|list| {
+            list.elements().any(|vcpu| {
+                vcpu.get("@enabled") == Some("yes") && vcpu.get("@hotpluggable") == Some("yes")
+            })
+        })
+    }
+
     /// `max` is at least `current`, and both are at least 1.
     pub fn set_vcpus(&mut self, current: u32, max: u32) {
         let current = current.max(1);
@@ -807,6 +829,57 @@ impl DomainDef {
         self.element_mut().remove("vcpus");
         if new_max {
             self.fit_topology(max);
+            self.fit_numa_cells(max);
+        }
+    }
+
+    /// Runs `change`, which may set other vCPU counts. NUMA cells that only
+    /// differ from `original` because the maximum went down get back what fits
+    /// into the new one. Otherwise a number on the way to the final one would
+    /// decide which cell has which vCPUs.
+    pub fn change_vcpus(&mut self, original: &Self, change: impl FnOnce(&mut Self)) {
+        let follows = self.has_numa_cells_of(original);
+        change(self);
+        if follows && let Some(numa) = self.element_mut().find_mut("cpu/numa") {
+            for (cell, old) in numa.all_mut("cell").zip(original.numa_cells()) {
+                cell.set("@cpus", old.attribute("cpus"));
+            }
+            self.fit_numa_cells(self.max_vcpus());
+        }
+    }
+
+    /// Whether the NUMA cells have the same vCPUs as in `original`, apart from
+    /// those above the maximum.
+    pub fn has_numa_cells_of(&self, original: &Self) -> bool {
+        let max = self.max_vcpus();
+        let fitting = original.numa_cells().map(|cell| {
+            let cpus = cell.attribute("cpus");
+            (cell.attribute("id"), cpus.and_then(|cpus| below(cpus, max)))
+        });
+        self.numa_cells()
+            .map(|cell| {
+                (
+                    cell.attribute("id"),
+                    cell.attribute("cpus").map(str::to_owned),
+                )
+            })
+            .eq(fitting)
+    }
+
+    pub fn numa_cells(&self) -> impl Iterator<Item = &Element> {
+        let numa = self.element().find("cpu/numa");
+        numa.into_iter().flat_map(|numa| numa.all("cell"))
+    }
+
+    /// libvirt refuses cells with vCPUs that the VM does not have. New vCPUs go
+    /// into the first cell, which libvirt does itself.
+    fn fit_numa_cells(&mut self, vcpus: u32) {
+        let Some(numa) = self.element_mut().find_mut("cpu/numa") else {
+            return;
+        };
+        for cell in numa.all_mut("cell") {
+            let cpus = cell.attribute("cpus").and_then(|cpus| below(cpus, vcpus));
+            cell.set("@cpus", cpus.as_deref());
         }
     }
 
@@ -904,6 +977,12 @@ impl DomainDef {
             cpu.remove_attribute(name);
         }
         cpu.remove_all(|child| matches!(child.name(), "model" | "vendor" | "feature"));
+        // libvirt refuses the host's cache for any other processor.
+        if !matches!(model, CpuModel::HostPassthrough | CpuModel::Maximum)
+            && cpu.get("cache@mode") == Some("passthrough")
+        {
+            cpu.remove("cache");
+        }
         match model {
             CpuModel::Default => {
                 if cpu.is_empty() {
@@ -933,9 +1012,27 @@ impl DomainDef {
             .or_else(|| self.max_memory())
     }
 
-    /// Both are in bytes, and `max` is at least `current`.
+    /// What all memory modules have together, in bytes. libvirt counts them as
+    /// part of the maximum.
+    fn module_memory(&self) -> u64 {
+        self.devices()
+            .filter(|device| device.name() == "memory")
+            .filter_map(|module| read_size(module.find("target/size")?, "KiB"))
+            .fold(0, u64::saturating_add)
+    }
+
+    /// Both are in bytes, and `max` is at least `current`. With memory
+    /// modules, it is also large enough to leave some memory besides them.
     pub fn set_memory(&mut self, current: u64, max: u64) {
-        let max = max.max(current);
+        const LEAST_BESIDES_MODULES: u64 = 64 << 20;
+        let modules = self.module_memory();
+        let mut max = max.max(current);
+        if modules > 0 {
+            let least = modules.saturating_add(LEAST_BESIDES_MODULES);
+            // It may have had less before.
+            let old = self.max_memory().filter(|&old| old > modules);
+            max = max.max(old.map_or(least, |old| old.min(least)));
+        }
         write_size(self.top_level("memory"), max, "KiB");
         write_size(self.top_level("currentMemory"), current, "KiB");
         let root = self.element_mut();
@@ -945,12 +1042,12 @@ impl DomainDef {
         {
             write_size(limit, max, "KiB");
         }
-        // libvirt adds up the NUMA cells and ignores <memory>. How to divide
-        // it is only clear when there is one.
+        // libvirt adds up the NUMA cells and the modules, and ignores
+        // <memory>. How to divide it is only clear when there is one cell.
         if let Some(numa) = root.find_mut("cpu/numa") {
             let mut cells: Vec<_> = numa.all_mut("cell").collect();
             if let [cell] = cells.as_mut_slice() {
-                cell.set_attribute("memory", &max.div_ceil(1024).to_string());
+                cell.set_attribute("memory", &(max - modules).div_ceil(1024).to_string());
                 cell.set_attribute("unit", "KiB");
             }
         }
@@ -1256,6 +1353,27 @@ fn parse_section(names: &[&str], text: &str) -> Result<Element, SectionError> {
 /// Whether a VM can start from this kind of device.
 pub fn can_boot(device: &Element) -> bool {
     matches!(device.name(), "disk" | "interface" | "hostdev")
+}
+
+/// The numbers of a list such as `0-3,^2,8` that are below `end`, or `None` if
+/// there are none. A list that cannot be read stays as it is.
+fn below(list: &str, end: u32) -> Option<String> {
+    let mut result = Vec::new();
+    for item in list.split(',').map(str::trim) {
+        let (first, last) = item.split_once('-').unwrap_or((item, item));
+        let number = |text: &str| text.trim().trim_start_matches('^').parse::<u32>();
+        let (Ok(from), Ok(to)) = (number(first), number(last)) else {
+            return Some(list.to_owned());
+        };
+        if to < end {
+            result.push(item.to_owned());
+        } else if from < end.saturating_sub(1) {
+            result.push(format!("{from}-{}", end - 1));
+        } else if from < end {
+            result.push(from.to_string());
+        }
+    }
+    (!result.is_empty()).then(|| result.join(","))
 }
 
 /// Of a `topology` element.
@@ -1793,6 +1911,123 @@ mod tests {
     }
 
     #[test]
+    fn a_disk_only_keeps_the_options_of_its_bus() {
+        let everything = "  <devices>\n    <disk type='file' device='disk'>\n      \
+             <driver name='qemu' type='qcow2' cache='none' discard='unmap' queues='2' \
+             queue_size='128' iothread='1' event_idx='on' ioeventfd='on' packed='on' \
+             page_per_vq='on' iommu='on' ats='on'><iothreads><iothread id='1'/></iothreads>\
+             <statistics><statistic interval='1'/></statistics></driver>\n      \
+             <target dev='xvda' bus='xen' removable='on' rotation_rate='1' dpofua='on'/>\n      \
+             <geometry cyls='1' heads='2' secs='3' trans='lba'/>\n      \
+             <serial>S</serial>\n      <wwn>5000c50015ea71ad</wwn>\n      \
+             <vendor>V</vendor>\n      <product>P</product>\n    </disk>\n  </devices>\n";
+        let place = DeviceRef::new("disk", 0);
+        // As libvirt 12.0 accepts them.
+        for (bus, count, expected) in [
+            (DiskBus::Virtio, 10, "statistics geometry"),
+            (
+                DiskBus::Scsi,
+                0,
+                "statistics geometry removable rotation dpofua wwn vendor product",
+            ),
+            (DiskBus::Sata, 0, "statistics geometry rotation product"),
+            (
+                DiskBus::Ide,
+                0,
+                "statistics geometry trans rotation wwn product",
+            ),
+            (DiskBus::Usb, 0, "statistics removable"),
+            (DiskBus::Nvme, 0, "geometry"),
+        ] {
+            let mut domain = domain(everything);
+            domain.set_disk_bus(&place, bus.clone());
+            let disk = domain.device(&place).unwrap();
+            let virtio = [
+                "@queues",
+                "@queue_size",
+                "@iothread",
+                "/iothreads/iothread@id",
+                "@event_idx",
+                "@ioeventfd",
+                "@packed",
+                "@page_per_vq",
+                "@iommu",
+                "@ats",
+            ];
+            let has = |path: &&str| disk.get(&format!("driver{path}")).is_some();
+            assert_eq!(virtio.iter().filter(|path| has(path)).count(), count);
+            let others = [
+                ("statistics", "driver/statistics/statistic@interval"),
+                ("geometry", "geometry@cyls"),
+                ("trans", "geometry@trans"),
+                ("removable", "target@removable"),
+                ("rotation", "target@rotation_rate"),
+                ("dpofua", "target@dpofua"),
+                ("wwn", "wwn"),
+                ("vendor", "vendor"),
+                ("product", "product"),
+            ];
+            let left = others.iter().filter(|(_, path)| disk.get(path).is_some());
+            let left: Vec<_> = left.map(|(name, _)| *name).collect();
+            assert_eq!(left.join(" "), expected, "{bus:?}");
+            // Every bus has these.
+            assert_eq!(disk.get("driver@cache"), Some("none"));
+            assert_eq!(disk.get("driver@discard"), Some("unmap"));
+        }
+    }
+
+    #[test]
+    fn a_disk_gets_its_options_back_with_its_bus() {
+        let new = |device: &str, driver: &str, target: &str, more: &str| {
+            domain(&format!(
+                "  <devices>\n    <disk type='file' device='{device}'>\n      <driver name='qemu'{driver}/>\n      \
+                 <target dev='sda' {target}/>\n      {more}\n    </disk>\n  </devices>\n"
+            ))
+        };
+        let place = DeviceRef::new("disk", 0);
+        let go = |domain: &mut DomainDef, saved: &Element, buses: &[DiskBus]| {
+            for bus in buses {
+                Disk(domain.device_mut(&place).unwrap()).restore_options(saved, bus);
+                domain.set_disk_bus(&place, bus.clone());
+            }
+            domain.device(&place).unwrap().clone()
+        };
+
+        let mut virtio = new("disk", " iothread='1' queues='2'", "bus='virtio'", "");
+        let saved = virtio.device(&place).unwrap().clone();
+        let disk = go(&mut virtio, &saved, &[DiskBus::Sata, DiskBus::Usb]);
+        assert_eq!(disk.get("driver@iothread"), None);
+        let disk = go(&mut virtio, &saved, &[DiskBus::Virtio]);
+        assert_eq!(disk.get("driver@iothread"), Some("1"));
+        assert_eq!(disk.get("driver@queues"), Some("2"));
+
+        // Only what the new bus has, also of an element that went away.
+        let geometry = "<geometry cyls='1' heads='2' secs='3' trans='lba'/>";
+        let mut ide = new("disk", "", "bus='ide' rotation_rate='1'", geometry);
+        let saved = ide.device(&place).unwrap().clone();
+        let disk = go(&mut ide, &saved, &[DiskBus::Usb, DiskBus::Sata]);
+        assert_eq!(disk.get("geometry@cyls"), Some("1"));
+        assert_eq!(disk.get("geometry@trans"), None);
+        assert_eq!(disk.get("target@rotation_rate"), Some("1"));
+        let disk = go(&mut ide, &saved, &[DiskBus::Ide]);
+        assert_eq!(disk.get("geometry@trans"), Some("lba"));
+
+        // What was removed on a bus that has it stays away.
+        let mut scsi = new("disk", "", "bus='scsi' removable='on'", "<wwn>1</wwn>");
+        let saved = scsi.device(&place).unwrap().clone();
+        scsi.device_mut(&place).unwrap().set("wwn", None);
+        let disk = go(&mut scsi, &saved, &[DiskBus::Ide, DiskBus::Scsi]);
+        assert_eq!(disk.get("wwn"), None);
+        assert_eq!(disk.get("target@removable"), Some("on"));
+
+        // A SCSI drive always has removable media, so libvirt refuses to say so.
+        let mut drive = new("cdrom", "", "bus='usb' removable='on'", "");
+        let saved = drive.device(&place).unwrap().clone();
+        let disk = go(&mut drive, &saved, &[DiskBus::Scsi]);
+        assert_eq!(disk.get("target@removable"), None);
+    }
+
+    #[test]
     fn names_go_on_after_z() {
         let names = [0, 25, 26, 51, 52, 701, 702].map(letters);
         assert_eq!(names, ["a", "z", "aa", "az", "ba", "zz", "aaa"]);
@@ -1821,6 +2056,9 @@ mod tests {
         // The old file has keys that turn Secure Boot on.
         assert_eq!(domain.nvram(), Some("/a_VARS-2.fd"));
         assert_eq!(domain.nvram_template(), None);
+        domain.set_firmware(Firmware::UefiWithoutKeys);
+        assert_eq!(domain.firmware(), Some(Firmware::UefiWithoutKeys));
+        assert_eq!(domain.nvram(), Some("/a_VARS-3.fd"));
         domain.set_firmware(Firmware::Bios);
         assert_eq!(
             domain.element().find("os").unwrap().to_string(),
@@ -1838,6 +2076,11 @@ mod tests {
             firmware("<loader type='pflash' secure='yes'>/x</loader>"),
             uefi(true)
         );
+        // What libvirt stores for plain UEFI on Arch.
+        let no_keys = "<firmware><feature enabled='no' name='enrolled-keys'/>\
+                       <feature enabled='yes' name='secure-boot'/></firmware>\
+                       <loader type='pflash' secure='yes'>/x</loader>";
+        assert_eq!(firmware(no_keys), Some(Firmware::UefiWithoutKeys));
         assert_eq!(firmware("<loader>/hvmloader</loader>"), None);
         assert_eq!(firmware("<kernel>/vmlinuz</kernel>"), None);
     }
@@ -1887,6 +2130,22 @@ mod tests {
     }
 
     #[test]
+    fn added_vcpus_are_found() {
+        let has_added = |second: &str| {
+            domain(&format!(
+                "<vcpu current='2'>3</vcpu><vcpus>\
+                 <vcpu id='0' enabled='yes' hotpluggable='no' order='1'/>\
+                 <vcpu id='1' {second}/>\
+                 <vcpu id='2' enabled='no' hotpluggable='yes'/></vcpus>"
+            ))
+            .has_added_vcpus()
+        };
+        assert!(has_added("enabled='yes' hotpluggable='yes' order='2'"));
+        assert!(!has_added("enabled='yes' hotpluggable='no' order='2'"));
+        assert!(!domain("<vcpu current='2'>4</vcpu>").has_added_vcpus());
+    }
+
+    #[test]
     fn the_topology_sets_the_maximum() {
         let topology = |sockets, cores, threads| {
             Some(Topology {
@@ -1922,6 +2181,78 @@ mod tests {
     }
 
     #[test]
+    fn numa_cells_only_have_vcpus_that_exist() {
+        let cells = |domain: &DomainDef| -> Vec<Option<String>> {
+            let cells = domain.numa_cells();
+            cells
+                .map(|cell| cell.attribute("cpus").map(str::to_owned))
+                .collect()
+        };
+        let some = |cpus: &str| Some(cpus.to_owned());
+        let mut one = domain(
+            "<vcpu>4</vcpu><cpu><topology sockets='1' cores='4' threads='1'/>\
+             <numa><cell id='0' cpus='0-3' memory='1048576' unit='KiB'/></numa></cpu>",
+        );
+        let mut smaller_topology = one.clone();
+        one.set_vcpus(2, 4);
+        assert_eq!(cells(&one), [some("0-3")]);
+        one.set_vcpus(2, 2);
+        assert_eq!(cells(&one), [some("0-1")]);
+        smaller_topology.set_topology(Some(Topology {
+            sockets: 1,
+            cores: 1,
+            threads: 1,
+        }));
+        assert_eq!(cells(&smaller_topology), [some("0")]);
+
+        let original = domain(
+            "<vcpu>8</vcpu><cpu><numa><cell id='0' cpus='0-2,6' memory='1'/>\
+             <cell id='1' cpus='3-5,7' memory='1'/><cell id='2' memory='1'/></numa></cpu>",
+        );
+        let mut several = original.clone();
+        // Numbers on the way to the last one leave nothing behind.
+        for (max, expected) in [
+            (7, [some("0-2,6"), some("3-5"), None]),
+            (5, [some("0-2"), some("3-4"), None]),
+            (2, [some("0-1"), None, None]),
+            (4, [some("0-2"), some("3"), None]),
+            (9, [some("0-2,6"), some("3-5,7"), None]),
+        ] {
+            several.change_vcpus(&original, |domain| domain.set_vcpus(max, max));
+            assert_eq!(cells(&several), expected, "{max}");
+            assert!(several.has_numa_cells_of(&original));
+        }
+        several.change_vcpus(&original, |domain| domain.set_vcpus(8, 8));
+        assert_eq!(crate::diff(&several, &original), []);
+
+        // Cells that someone changed do not go back.
+        let mut changed = original.clone();
+        let numa = changed.element_mut().find_mut("cpu/numa").unwrap();
+        for (cell, cpus) in numa.all_mut("cell").zip(["0-3", "4-7"]) {
+            cell.set("@cpus", Some(cpus));
+        }
+        changed.change_vcpus(&original, |domain| domain.set_vcpus(6, 6));
+        assert_eq!(cells(&changed), [some("0-3"), some("4-5"), None]);
+        assert!(!changed.has_numa_cells_of(&original));
+    }
+
+    #[test]
+    fn numbers_below_a_limit() {
+        for (list, expected) in [
+            ("0-7", Some("0-3")),
+            ("0-7,^2", Some("0-3,^2")),
+            ("0-7,^6", Some("0-3")),
+            ("3-4", Some("3")),
+            ("1, 3,5", Some("1,3")),
+            ("4-7", None),
+            ("4294967295", None),
+            ("x", Some("x")),
+        ] {
+            assert_eq!(below(list, 4).as_deref(), expected, "{list}");
+        }
+    }
+
+    #[test]
     fn cpu_models_keep_the_topology() {
         let mut domain = domain("<cpu><topology sockets='1' cores='1' threads='1'/></cpu>");
         let before = domain.xml();
@@ -1940,6 +2271,29 @@ mod tests {
     }
 
     #[test]
+    fn only_the_hosts_cpu_keeps_the_hosts_cache() {
+        let vm = |cache: &str| {
+            domain(&format!(
+                "<cpu mode='host-passthrough'><cache mode='{cache}'/></cpu>"
+            ))
+        };
+        let custom = CpuModel::Custom("EPYC".into());
+        for (model, keeps) in [
+            (CpuModel::Maximum, true),
+            (CpuModel::HostModel, false),
+            (custom, false),
+            (CpuModel::Default, false),
+        ] {
+            let mut host = vm("passthrough");
+            host.set_cpu(&model);
+            assert_eq!(host.element().find("cpu/cache").is_some(), keeps);
+            let mut disabled = vm("disable");
+            disabled.set_cpu(&model);
+            assert!(disabled.element().find("cpu/cache").is_some());
+        }
+    }
+
+    #[test]
     fn memory_is_in_bytes() {
         let mut domain = domain("<memory unit='GiB'>4</memory>");
         assert_eq!(domain.memory(), Some(4 << 30));
@@ -1949,6 +2303,43 @@ mod tests {
         assert!(domain.xml().contains("<memory unit='GiB'>8</memory>"));
         domain.set_memory(9 << 30, 1 << 30);
         assert_eq!(domain.max_memory(), Some(9 << 30));
+    }
+
+    #[test]
+    fn memory_modules_are_part_of_the_memory() {
+        const MIB: u64 = 1 << 20;
+        let mut domain = domain(
+            "<maxMemory slots='16' unit='KiB'>4194304</maxMemory>\
+             <memory unit='KiB'>1310720</memory>\
+             <cpu><numa><cell id='0' cpus='0' memory='1' unit='GiB'/></numa></cpu>\
+             <devices>\
+             <memory model='dimm'><target><size unit='MiB'>128</size></target></memory>\
+             <memory model='virtio-mem'><target><size>131072</size></target></memory>\
+             </devices>",
+        );
+        let cell = |domain: &DomainDef| {
+            let cell = domain.element().find("cpu/numa/cell").unwrap();
+            assert_eq!(cell.attribute("unit"), Some("KiB"));
+            cell.attribute("memory").unwrap().parse::<u64>().unwrap() / 1024
+        };
+        for _ in 0..2 {
+            domain.set_memory(1536 * MIB, 1536 * MIB);
+            assert_eq!(domain.memory(), Some(1536 * MIB));
+            assert_eq!(domain.max_memory(), Some(1536 * MIB));
+            assert_eq!(cell(&domain), 1280);
+        }
+
+        // The modules alone are not enough.
+        domain.set_memory(64 * MIB, 64 * MIB);
+        assert_eq!(domain.memory(), Some(64 * MIB));
+        assert_eq!(domain.max_memory(), Some(320 * MIB));
+        assert_eq!(cell(&domain), 64);
+
+        // A VM that has less keeps it.
+        domain.set_only_max_memory(272 * MIB);
+        domain.set_memory(128 * MIB, 272 * MIB);
+        assert_eq!(domain.max_memory(), Some(272 * MIB));
+        assert_eq!(cell(&domain), 16);
     }
 
     #[test]

@@ -5,11 +5,16 @@
 //! virtual one of `xvfb-run`, and the blueprint compiler.
 
 mod console;
+mod crash;
 mod detached;
+mod header;
 mod logs;
+mod password;
 mod vm_actions;
 mod vm_details;
 
+use std::cell::Cell;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
@@ -22,13 +27,16 @@ use gtk::{gio, glib};
 use virtual_commando_core::job::{self, JobSpec, JobStep};
 use virtual_commando_core::test_support::{FakeConnection, FakeProvider};
 use virtual_commando_core::{
-    Capabilities, ErrorDetail, ErrorKind, FixIt, ProviderRegistry, Uri, VcError, VmId, VmState,
+    AddressSource, Capabilities, ErrorDetail, ErrorKind, FixIt, GuestAddresses, ProviderRegistry,
+    Uri, VcError, VmId, VmState,
 };
 
-use crate::library::{ConnectionState, Library, Node, VcConnection, items};
+use crate::library::{ConnectionState, Library, Node, VcConnection, VcTreeItem, VcVm, items};
+use crate::library_page::VcLibraryPage;
 use crate::main_view::VcMainView;
 use crate::preferences::VcPreferences;
 use crate::providers::setup::{Check, CheckStatus, Fix};
+use crate::widgets::VcVmCard;
 use crate::{config, errors, look, settings, shortcuts, window};
 
 /// With something that needs escaping in markup.
@@ -39,35 +47,56 @@ const URI: &str = "fake://host/?a=1&b=2";
 pub fn schema_dir() -> &'static Path {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
-        let source = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let resources = source.join("resources");
         let test_binary = std::env::current_exe().unwrap();
         let dir = test_binary.with_extension("ui");
-        std::fs::create_dir_all(&dir).unwrap();
-
-        run(Command::new("glib-compile-schemas")
-            .arg("--strict")
-            .arg("--targetdir")
-            .arg(&dir)
-            .arg(source.join("../../data")));
-        let blueprints = files_in(&resources, "blp");
-        run(Command::new("blueprint-compiler")
-            .arg("batch-compile")
-            .arg(&dir)
-            .arg(&resources)
-            .args(blueprints));
-        run(Command::new("glib-compile-resources")
-            .arg("--sourcedir")
-            .arg(&dir)
-            .arg("--sourcedir")
-            .arg(&resources)
-            .arg("--sourcedir")
-            .arg(source.join("../../data/icons/hicolor/scalable/apps"))
-            .arg("--target")
-            .arg(dir.join("test.gresource"))
-            .arg(resources.join("virtual-commando.gresource.xml")));
+        compile_ui(&dir);
         dir
     })
+}
+
+/// Other test runs may use the same folder at the same time. The compilers
+/// empty a file before they write it, and `blueprint-compiler` keeps a file
+/// that is newer than its source, even an empty one. A run that takes such a
+/// file into its resources crashes in GTK. So only one run compiles at a time,
+/// always from scratch, and the others only ever see finished files.
+fn compile_ui(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    // Free again when this ends or the process does.
+    let lock = File::create(dir.join("lock")).unwrap();
+    lock.lock().unwrap();
+
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let resources = source.join("resources");
+    let new = dir.join("new");
+    // Of a run that was stopped.
+    if new.exists() {
+        std::fs::remove_dir_all(&new).unwrap();
+    }
+    std::fs::create_dir(&new).unwrap();
+    run(Command::new("glib-compile-schemas")
+        .arg("--strict")
+        .arg("--targetdir")
+        .arg(&new)
+        .arg(source.join("../../data")));
+    let blueprints = files_in(&resources, "blp");
+    run(Command::new("blueprint-compiler")
+        .arg("batch-compile")
+        .arg(&new)
+        .arg(&resources)
+        .args(blueprints));
+    run(Command::new("glib-compile-resources")
+        .arg("--sourcedir")
+        .arg(&new)
+        .arg("--sourcedir")
+        .arg(&resources)
+        .arg("--sourcedir")
+        .arg(source.join("../../data/icons/hicolor/scalable/apps"))
+        .arg("--target")
+        .arg(new.join("test.gresource"))
+        .arg(resources.join("virtual-commando.gresource.xml")));
+    for file in ["gschemas.compiled", "test.gresource"] {
+        std::fs::rename(new.join(file), dir.join(file)).unwrap();
+    }
 }
 
 fn run(command: &mut Command) {
@@ -92,6 +121,7 @@ fn files_in(dir: &Path, extension: &str) -> Vec<PathBuf> {
 pub fn set_up() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
+        crash::explain();
         look::ignore_other_themes();
         adw::init().unwrap();
         look::use_own_icons();
@@ -240,6 +270,22 @@ fn has_text(widget: &impl IsA<gtk::Widget>, text: &str) -> bool {
     texts(widget).iter().any(|found| found == text)
 }
 
+#[test]
+fn unfinished_files_of_another_run_are_not_used() {
+    let dir = std::env::temp_dir().join(format!("vc-ui-test-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("new")).unwrap();
+    // As a run leaves them that is still writing, or was stopped.
+    for file in ["main-view.ui", "new/main-view.ui"] {
+        File::create(dir.join(file)).unwrap();
+    }
+    compile_ui(&dir);
+    let resources = gio::Resource::load(dir.join("test.gresource")).unwrap();
+    let path = format!("{}/main-view.ui", config::RESOURCE_BASE_PATH);
+    let main_view = resources.lookup_data(&path, gio::ResourceLookupFlags::NONE);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(!main_view.unwrap().is_empty());
+}
+
 /// CI sets `GTK_THEME` to check this.
 #[gtk::test]
 fn other_themes_do_not_change_the_look() {
@@ -385,6 +431,162 @@ fn changes_on_the_host_reach_home() {
 }
 
 #[gtk::test]
+fn the_table_stays_sorted_when_vms_change() {
+    set_up();
+    settings::app().set_string("vm-view", "list").unwrap();
+    let app = App::new(FakeProvider::full_capabilities());
+    app.start();
+    let [a, b, c] = ["a", "b", "c"].map(|name| app.host.add_vm(name, VmState::Off));
+    settle();
+    let home = app.view.imp().tab_view.nth_page(0).child();
+    let page = home.first_child().and_downcast::<VcLibraryPage>();
+    let page = page.expect("Home");
+    let table = page.imp().table.get();
+    let model = table.model().expect("set up");
+    let names = || -> Vec<String> {
+        let vms = (0..model.n_items()).map(|index| model.item(index));
+        vms.map(|vm| vm.and_downcast::<VcVm>().unwrap().display_name())
+            .collect()
+    };
+    let sort_by = |title: &str| {
+        let columns = table.columns();
+        let mut columns = columns.iter::<gtk::ColumnViewColumn>().flatten();
+        let column = columns.find(|column| column.title().as_deref() == Some(title));
+        assert!(column.is_some());
+        table.sort_by_column(column.as_ref(), gtk::SortType::Ascending);
+    };
+    let moves = Rc::new(Cell::new(0));
+    model.connect_items_changed(glib::clone!(
+        #[strong]
+        moves,
+        move |_, _, _, _| moves.set(moves.get() + 1)
+    ));
+
+    sort_by("State");
+    app.host.change_vm(&c, |vm| vm.state = VmState::Running);
+    settle();
+    assert_eq!(names(), ["c", "a", "b"]);
+    // Those with the same state stay sorted by name.
+    app.host.change_vm(&b, |vm| vm.state = VmState::Running);
+    settle();
+    assert_eq!(names(), ["b", "c", "a"]);
+    app.host.change_vm(&b, |vm| vm.state = VmState::Off);
+    settle();
+    assert_eq!(names(), ["c", "a", "b"]);
+
+    // Other changes don't touch the rows.
+    moves.set(0);
+    app.host.change_vm(&a, |vm| vm.memory = Some(1 << 40));
+    settle();
+    assert_eq!(moves.get(), 0);
+
+    sort_by("Memory");
+    assert_eq!(names().last().map(String::as_str), Some("a"));
+    app.host.change_vm(&a, |vm| vm.memory = Some(1));
+    app.host.change_vm(&b, |vm| vm.memory = Some(2));
+    app.host.change_vm(&c, |vm| vm.memory = Some(3));
+    settle();
+    assert_eq!(names(), ["a", "b", "c"]);
+
+    // The addresses are only read after the table was sorted.
+    app.host.change_vm(&a, |vm| vm.state = VmState::Running);
+    settle();
+    sort_by("IP Address");
+    let vm = |id| app.connection.vm(id).expect("the VM");
+    for (id, address) in [(&a, "192.0.2.3"), (&c, "192.0.2.2")] {
+        let addresses = GuestAddresses {
+            addresses: vec![address.parse().unwrap()],
+            source: AddressSource::DhcpLease,
+        };
+        app.host.set_addresses(id, addresses);
+        vm(id).read_addresses();
+        wait_until(|| vm(id).addresses().is_some());
+    }
+    settle();
+    assert_eq!(names(), ["b", "c", "a"]);
+
+    // A VM that is gone from the table no longer matters to it.
+    app.host.remove_vm(&b);
+    settle();
+    assert_eq!(names(), ["c", "a"]);
+}
+
+#[gtk::test]
+fn long_names_do_not_make_the_cards_wider() {
+    set_up();
+    let app = App::new(FakeProvider::full_capabilities());
+    app.host.add_vm("web", VmState::Off);
+    let long = app.host.add_vm(&"W".repeat(80), VmState::Off);
+    app.start();
+    app.host.change_vm(&long, |vm| {
+        vm.vcpus = Some(128);
+        vm.memory = Some(1023 << 30);
+        vm.os = Some("An operating system with a very long name".repeat(2));
+    });
+    settle();
+
+    let home = app.view.imp().tab_view.nth_page(0).child();
+    let cards = cards(&home);
+    assert_eq!(cards.len(), 2);
+    let widths: Vec<_> = cards
+        .iter()
+        .map(|card| card.measure(gtk::Orientation::Horizontal, -1))
+        .map(|(minimum, natural, ..)| (minimum, natural))
+        .collect();
+    assert_eq!(widths[0], widths[1]);
+    // Two columns in a window of 1280 x 800, and one in the narrowest window.
+    assert!(widths[0].1 <= 290, "{widths:?}");
+}
+
+fn cards(widget: &gtk::Widget) -> Vec<VcVmCard> {
+    if let Some(card) = widget.downcast_ref::<VcVmCard>() {
+        return vec![card.clone()];
+    }
+    let mut found = Vec::new();
+    let mut child = widget.first_child();
+    while let Some(widget) = child {
+        found.extend(cards(&widget));
+        child = widget.next_sibling();
+    }
+    found
+}
+
+#[gtk::test]
+fn folders_are_the_same_everywhere() {
+    set_up();
+    let app = App::new(FakeProvider::full_capabilities());
+    let folders = ["work", "Work", "work", "Work", "Folder10", "Folder2"];
+    for (index, folder) in folders.iter().enumerate() {
+        let id = app.host.add_vm(&format!("vm{index}"), VmState::Off);
+        app.host
+            .change_vm(&id, |vm| vm.folder = Some((*folder).into()));
+    }
+    app.start();
+    app.view
+        .open(Node::Connection(app.connection.clone()), true);
+    settle();
+
+    let sorted = ["Folder2", "Folder10", "Work", "work"];
+    let only_folders = |mut texts: Vec<String>| {
+        texts.retain(|text| folders.contains(&text.as_str()));
+        texts
+    };
+    let page = app.view.imp().tab_view.selected_page().unwrap().child();
+    wait_until(|| !cards(&page).is_empty());
+    assert_eq!(only_folders(texts(&page)), sorted);
+    let sidebar = app.view.imp().sidebar.get();
+    wait_until(|| has_text(&sidebar, "Folder2"));
+    assert_eq!(only_folders(texts(&sidebar)), sorted);
+
+    let vm = items::<VcVm>(app.connection.vms()).remove(0);
+    let menu = crate::folders::menu(&vm).item_link(0, "section").unwrap();
+    let labels: Vec<String> = (0..menu.n_items())
+        .filter_map(|index| menu.item_attribute_value(index, "label", None)?.get())
+        .collect();
+    assert_eq!(only_folders(labels), sorted);
+}
+
+#[gtk::test]
 fn an_empty_connection_shows_its_address() {
     set_up();
     let app = App::new(FakeProvider::full_capabilities());
@@ -461,6 +663,132 @@ fn a_hidden_sidebar_stays_hidden() {
     app.run("win.toggle-sidebar");
     assert!(split_view(&app).shows_sidebar());
     assert!(settings::app().boolean("show-sidebar"));
+}
+
+#[gtk::test]
+fn only_the_user_closes_and_opens_rows() {
+    set_up();
+    let app = App::new(FakeProvider::full_capabilities());
+    let ids = ["a", "b", "c"].map(|name| {
+        let id = app.host.add_vm(name, VmState::Off);
+        let folder = name.to_uppercase();
+        app.host.change_vm(&id, |vm| vm.folder = Some(folder));
+        id
+    });
+    app.start();
+    let sidebar = app.view.imp().sidebar.get();
+    let rows = || -> Vec<gtk::TreeListRow> {
+        let selection = sidebar.imp().selection.get().unwrap();
+        let rows = items::<glib::Object>(selection).into_iter();
+        rows.map(|row| row.downcast().unwrap()).collect()
+    };
+    // With a star at the closed ones. A closed connection shows none.
+    let folders = || -> Vec<String> {
+        rows()
+            .iter()
+            .filter_map(|row| {
+                let item = row.item().and_downcast::<VcTreeItem>().unwrap();
+                let Node::Folder(_, name) = item.node() else {
+                    return None;
+                };
+                let star = if row.is_expanded() { "" } else { "*" };
+                Some(format!("{name}{star}"))
+            })
+            .collect()
+    };
+    let toggle = |key: &str| {
+        let row = rows().into_iter().find(|row| {
+            let item = row.item().and_downcast::<VcTreeItem>().unwrap();
+            item.node().key() == key
+        });
+        let row = row.expect("the row");
+        row.set_expanded(!row.is_expanded());
+        settle();
+    };
+    let search = |text: &str| {
+        let entry = sidebar.imp().search.get();
+        entry.set_text(text);
+        entry.emit_by_name::<()>("search-changed", &[]);
+        settle();
+    };
+    let folder_key = |name: &str| Node::Folder(app.connection.clone(), name.into()).key();
+    let connection_key = Node::Connection(app.connection.clone()).key();
+    // The rows have to be on the screen, as they are when the user clicks.
+    wait_until(|| has_text(&sidebar, "c"));
+    assert_eq!(folders(), ["A", "B", "C"]);
+
+    search("b");
+    assert_eq!(folders(), ["B"]);
+    search("");
+    assert_eq!(folders(), ["A", "B", "C"]);
+
+    toggle(&folder_key("B"));
+    assert_eq!(folders(), ["A", "B*", "C"]);
+    search("b");
+    assert_eq!(folders(), ["B"]);
+    search("");
+    assert_eq!(folders(), ["A", "B*", "C"]);
+
+    // All folders are new rows after this.
+    app.host
+        .change_vm(&ids[0], |vm| vm.folder = Some("Z".into()));
+    settle();
+    assert_eq!(folders(), ["B*", "C", "Z"]);
+
+    toggle(&connection_key);
+    assert!(folders().is_empty());
+    search("c");
+    assert_eq!(folders(), ["C"]);
+    search("");
+    assert!(folders().is_empty());
+    toggle(&connection_key);
+    assert_eq!(folders(), ["B*", "C", "Z"]);
+    toggle(&folder_key("B"));
+    assert_eq!(folders(), ["B", "C", "Z"]);
+}
+
+#[gtk::test]
+fn a_search_without_results_can_be_corrected() {
+    set_up();
+    let app = App::new(FakeProvider::full_capabilities());
+    app.host.add_vm("lab1", VmState::Off);
+    app.host.add_vm("web", VmState::Off);
+    app.start();
+    let sidebar = app.view.imp().sidebar.get();
+    let (search, list) = (sidebar.imp().search.get(), sidebar.imp().list.get());
+    wait_until(|| has_text(&sidebar, "lab1"));
+    let focus = || gtk::prelude::RootExt::focus(&app.window).expect("a focus");
+    // The list gives the keys to the field, but keeps the focus.
+    let type_in_list = |text: &str| {
+        search.set_text(text);
+        search.set_position(-1);
+        search.emit_by_name::<()>("search-changed", &[]);
+        settle();
+    };
+
+    list.scroll_to(1, gtk::ListScrollFlags::FOCUS, None);
+    list.grab_focus();
+    settle();
+    assert!(focus().is_ancestor(&list), "{:?}", focus());
+    type_in_list("lab1");
+    assert!(focus().is_ancestor(&list), "{:?}", focus());
+    type_in_list("lab1x");
+    assert!(focus().is_ancestor(&search), "{:?}", focus());
+    // The next key must not replace the text.
+    assert_eq!(search.selection_bounds(), None);
+    assert_eq!(search.position(), 5);
+
+    search.emit_by_name::<()>("stop-search", &[]);
+    search.emit_by_name::<()>("search-changed", &[]);
+    settle();
+    assert!(has_text(&sidebar, "web"));
+    assert!(focus().is_ancestor(&search));
+
+    // A focus somewhere else stays there.
+    let button = sidebar.imp().hide_button.get();
+    button.grab_focus();
+    type_in_list("lab1x");
+    assert_eq!(focus(), button.upcast::<gtk::Widget>());
 }
 
 #[gtk::test]
@@ -570,6 +898,59 @@ fn tabs_wait_for_a_host_that_is_not_there() {
     assert_eq!(app.tabs(), ["Home*"]);
     let saved = settings.strv("open-tabs");
     assert_eq!(saved.iter().collect::<Vec<_>>(), old.each_ref());
+}
+
+#[gtk::test]
+fn the_tab_in_front_is_saved_after_home_or_a_deleted_vm_was() {
+    let gone = format!("vm {URI} gone");
+    for last in ["home", &gone] {
+        set_up();
+        let app = App::new(FakeProvider::full_capabilities());
+        let id = app.host.add_vm("web", VmState::Off);
+        let vm = format!("vm {URI} {id}");
+        let settings = settings::app();
+        let old = [vm.as_str(), &gone];
+        settings.set_strv("open-tabs", old).unwrap();
+        settings.set_string("selected-tab", last).unwrap();
+        app.start();
+        assert_eq!(app.tabs(), ["Home*", "web"]);
+        assert_eq!(settings.string("selected-tab"), "home");
+        // As the tab bar and Ctrl+PgDn do.
+        app.view.imp().tab_view.select_next_page();
+        settle();
+        assert_eq!(settings.string("selected-tab"), vm);
+    }
+}
+
+#[gtk::test]
+fn a_tab_that_comes_back_late_only_gets_in_front_if_the_user_stayed() {
+    for goes_away in [false, true] {
+        set_up();
+        let app = App::new(FakeProvider::full_capabilities());
+        let id = app.host.add_vm("web", VmState::Off);
+        let vm = format!("vm {URI} {id}");
+        let settings = settings::app();
+        settings.set_boolean("auto-connect", false).unwrap();
+        settings.set_strv("open-tabs", ["logs", &vm]).unwrap();
+        settings.set_string("selected-tab", &vm).unwrap();
+        app.view.start();
+        settle();
+        assert_eq!(app.tabs(), ["Home*", "Logs"]);
+        assert_eq!(settings.string("selected-tab"), vm, "it is not lost");
+        if goes_away {
+            app.view.imp().tab_view.select_next_page();
+            settle();
+            assert_eq!(settings.string("selected-tab"), "logs");
+        }
+        app.connection.open();
+        wait_until(|| app.tabs().len() == 3);
+        settle();
+        let expected = match goes_away {
+            true => ["Home", "Logs*", "web"],
+            false => ["Home", "Logs", "web*"],
+        };
+        assert_eq!(app.tabs(), expected);
+    }
 }
 
 #[gtk::test]

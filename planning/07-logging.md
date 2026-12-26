@@ -43,9 +43,9 @@ A step is one deliberate action of the user. It gets the next number of this run
 | Area | Steps |
 |---|---|
 | VMs | Every `vm.…` action: start, pause, shut down, reboot, save, force off, force reset, discard, rename, delete, move to folder, change icon |
-| Console | Capturing and releasing the input (a state change, not a step), Send Keys (a custom combination without its keys), Paste Clipboard as Keystrokes (only how many characters), Reconnect, fullscreen, and what is clicked in the status bar and the USB menu |
+| Console | Capturing and releasing the input (a state change, not a step), Send Keys (a custom combination without its keys), Paste Clipboard as Keystrokes (only how many characters), Reconnect, answering the question for the password of the screen (Connect or Cancel, never the password), fullscreen, and what is clicked in the status bar and the USB menu |
 | Settings editor | Opened, device added or removed, Apply (one line for each change), Apply & Reboot, undo of a pending change, XML edited (that it was, not the XML) |
-| Questions | Which dialog was answered and how, such as "Force Off?" → Cancel |
+| Questions | Which dialog was answered and how, such as "Force Off?" → Cancel. Also the one about a guest that does not react |
 | Navigation | Tab opened or closed, view switched, first-run check opened |
 | Connections | Reconnect |
 | Preferences | Opened. Each changed setting, with its key, old and new value. |
@@ -78,15 +78,16 @@ Not a step: moving the pointer, typing in a search field, selecting a row, resiz
 - **Jobs:** start, each step of the plan, end, and why it ended.
 - **Other programs** (`pkexec`, `sh`, `qemu-img`, `xmllint`): program, arguments, exit code, duration, stderr.
 - **Errors:** kind, the summary the user saw, the provider's message, source and code, and the fix that was offered.
+  The record `error shown` has the heading of the dialog, and below it the plain text that the user read, then what the provider said. So a report shows when an explanation was wrong.
 
 ### 2.3 What happens by itself
 
-- The start of the app: version, distribution, kernel, desktop, Wayland or X11, GTK, libadwaita and libvirt versions, language.
+- The start of the app: version, process ID (to find the system's crash report), distribution, kernel, desktop, Wayland or X11, GTK, libadwaita and libvirt versions, language.
 - Each connection: libvirt and QEMU version, `Capabilities`, number of VMs. Lost connections and each retry.
-- VM state changes with libvirt's reason (`shut off: destroyed`), VMs added and removed.
+- VM state changes with libvirt's reason (`shut off: destroyed`), saved states that appear or go away, VMs added and removed.
 - GTK, GLib and libvirt's own messages.
 - Panics, with place and backtrace.
-- The end of the app, and what ended it.
+- The end of the app, and what ended it. If the session before it has no proper end, that too, with its file and the time of its last entry.
 
 ### 2.4 What is never logged
 
@@ -95,6 +96,9 @@ Not a step: moving the pointer, typing in a search field, selecting a row, resiz
 - **What the user types into a VM, the clipboard and the screen** (from M6 on).
 - **Notes and descriptions of a VM.** Only that they changed.
 - **Environment variables and the command lines of other processes.**
+- **What a VM gives to its guest at the start:** the kernel arguments, the OEM strings of SMBIOS and the texts of `fw_cfg`. They can hold passwords. When QEMU's log is copied, they are replaced with `(left out)` (`without_secrets` in `qemu_log.rs`), and the change list of the editor only says that they changed, as it does for arguments and variables that are passed to QEMU. The values of those are left out of QEMU's log too. The log does not show which arguments are from the user, so if libvirt says that there are some (`tainted: custom-argv`), the values of all arguments after `-nodefaults` are left out. Those for the machine, the processor and the memory come before it and stay.
+
+There is one deliberate exception, and it is not in the log: the memory dump of a crash (section 6.1). It has everything that was in the app's memory, so it can hold all of the above. It is only saved when the user chooses it for that report.
 
 The file on disk does hold names of VMs, paths and addresses, because the log is useless to its owner without them. They are replaced when a report is saved (section 6).
 
@@ -108,7 +112,7 @@ The file on disk does hold names of VMs, paths and addresses, because the log is
 | `debug` | Reads, durations, subprocess output |
 | `trace` | Every libvirt event, polling, coalescing |
 
-Polling (host load, IP addresses, storage pools) logs at `trace`. If it fails, it logs one `warn` when it starts to fail and one `info` when it works again, not one each time.
+Polling (host load, IP addresses, storage pools, saved states) logs at `trace`. If it fails, it logs one `warn` when it starts to fail and one `info` when it works again, not one each time. What libvirt says by itself during a poll is also logged at `trace`, because it repeats with every poll, such as that the guest agent is not connected.
 
 **Log messages are in English and not translated,** so that whoever fixes the bug can read and search them. This is an exception to "make every user-visible string translatable". The titles of steps on the Logs page are translated (section 5).
 
@@ -137,7 +141,7 @@ Spans don't cross threads and awaits by themselves. Three places take care of th
 - One file per run, named after its start: `2026-12-24T21-02-11Z.log`.
 - **A run is never cut,** so that a report of it is complete (the owner decided this, 2026-12-24).
 - **Limits:** 10 runs and 100 MB for all of them together, with the unlocked logs of QEMU (7.3). When there is more, the oldest runs are deleted whole, at the start and while the app runs. Polling only logs at `trace`, so a normal run stays far below that.
-- **If a single run reaches 100 MB,** which takes Detailed Logging for a long time or a bug, it stops writing `debug` and `trace`. Steps, changes and problems go on. A line says so, and the Logs page and the report repeat it.
+- **If a single run reaches 100 MB,** which takes Detailed Logging for a long time or a bug, it stops writing `debug` and `trace`. Steps, changes and problems go on, and so do new records that describe the session (4.3). A line says so, and the Logs page and the report repeat it.
 - Files are deleted on the log thread.
 - If the folder can't be written, or the disk is full, the app goes on without the file. The Logs page says so.
 
@@ -149,8 +153,8 @@ Plain text that a person can read, and that we can read back for the Logs page. 
 
 ```
 2026-12-24T20:05:30.114Z INFO  #3 step: Apply changes action=vm.apply vm=win11-dev count=2
-2026-12-24T20:05:30.114Z INFO  #3.1 editor: change device="Network card 1" setting=network old=lan-bridge new=default
-2026-12-24T20:05:30.114Z INFO  #3.2 editor: change device=Memory setting=size old="8 GiB" new="12 GiB"
+2026-12-24T20:05:30.114Z INFO  #3.1 editor: change vm=win11-dev device="Network card 1" setting=network old=lan-bridge new=default names="net:lan-bridge\nnet:default"
+2026-12-24T20:05:30.114Z INFO  #3.2 editor: change vm=win11-dev device=Memory setting=size old="8 GiB" new="12 GiB" names=""
 2026-12-24T20:05:30.301Z INFO  #3 libvirt: call finished name=define vm=win11-dev ms=187
 2026-12-24T20:05:41.020Z INFO  #4 step: Start action=vm.start vm=win11-dev
 2026-12-24T20:05:41.020Z DEBUG #4 libvirt: call name=start vm=win11-dev
@@ -169,6 +173,7 @@ Plain text that a person can read, and that we can read back for the Logs page. 
 - The channel holds 10,000 records. If it is full, records are dropped and counted, and the count is logged.
 - The newest 5,000 records also stay in memory. The Logs page reads those. The file is only opened in `startup`, so that a second launch, which only wakes the first one, doesn't leave a file behind.
 - `panic::set_hook` logs message, place, thread and backtrace, then waits up to 1 s for the writer.
+- **Descriptions of the session** (`DESCRIPTIONS` in `file.rs`) say what it runs on and what names are of: `started`, `checked`, `connected`, `VM found`, `VM names`, `network found` and so on. Most come only once, and a report needs them to hide names. The log thread keeps each different one. Delete Logs… empties the file and puts them back, with their old times. A run that has reached the limit still gets new ones. They also stay in memory when they are older than the newest 5,000 records, because a report is made from the memory when there is no file. If the disk was full, the missing ones are written as soon as writing works again.
 
 ### 4.4 Terminal, journal and level
 
@@ -180,7 +185,16 @@ Plain text that a person can read, and that we can read back for the Logs page. 
 
 The last line of a file is `session ended`. If the newest older file lacks it, the app shows a toast after the start: "Virtual Commando did not close properly last time", with **Show Log**.
 
-This also covers crashes in C libraries, which no panic hook sees. Everything written before such a crash is still in the file. Logging out sends `SIGTERM`, which the app doesn't handle yet. It gets a handler that quits normally, or every logout would look like a crash.
+This also covers crashes in C libraries, which no panic hook sees. Everything written before such a crash is still in the file, and a report has what systemd knows about it (section 6.1).
+
+**The new session logs it as well,** as a warning with the file of the bad run and the time of its last entry. A report says in the line "End of the session" at its top how the session ended: with the text of its last line, that it was still running, or that it did not end properly. `end_of` in `logging/file.rs` tells the three apart.
+
+**Logging out is a proper end.** It can reach the app in two ways:
+
+- **A signal comes first** (`SIGTERM`, `SIGHUP`). A handler quits normally: `session ended by=SIGTERM`.
+- **The compositor or X server goes away first.** GTK then logs a message and calls `_exit(1)`, so nothing else of the app runs. The GLib writer recognises these messages (`logging/display.rs`) and writes the last line itself: `session ended by=compositor reason="Lost connection to Wayland compositor."`, or `by="X server"`. It waits up to 1 s for the file. A compositor that crashed looks the same. That isn't the app's fault either, so there is no toast.
+
+**When the compositor throws the app out,** because of a protocol error, the run has no proper end. GTK often uses the same message for that. So before the app writes the last line, it reads what the compositor sent last (`unread_protocol_error` in `vc-console`). The error is logged with GTK's message, both at `error`, and the file is written before the app ends. An X error that ends the app is handled in the same way.
 
 ## 5. The Logs page
 
@@ -205,7 +219,7 @@ A tab like Networks and Storage. There are five ways to it:
 - **Earlier runs** are in the dropdown on the left. A run that didn't end properly is marked there.
 - **New lines appear at the bottom,** and the page follows them unless the user has scrolled up.
 - **Right-click or Ctrl+C** copies the chosen lines as they are in the file.
-- **Menu:** Detailed Logging, Open Log Folder, Delete Logs…
+- **Menu:** Detailed Logging, Open Log Folder, Delete Logs… (what stays is in 4.3), and Save Report where the window is too narrow for its button.
 - Times are in the user's time zone.
 - The English title in the file is also the key of its translation, so an unknown one, from another version, is shown as it is. `action` only picks the icon.
 - It is a `GtkListView`, with files read and parsed on a worker thread, because "Everything" can have tens of thousands of rows.
@@ -226,9 +240,9 @@ Recent Activity on Home stays as it is. The event log panel of P2 is a history o
 
 Writes one `.txt` file, named after the time in its "Created" line (`report-2026-12-24T21-11-47Z.txt`, in UTC like the log files), because it can be attached to a GitHub issue and read without tools. Nothing is ever sent by the app itself.
 
-**Contents:** versions and system, the last problem with the 20 steps before it, the state and hardware summary of the VM concerned, the first-run checks, then the whole log of the session.
+**Contents:** how the session ended, the system's crash report if it did not end properly (section 6.1), versions and system, the last problem with the 20 steps before it, the state and hardware summary of the VM concerned, the first-run checks, then the whole log of the session.
 
-**A report always has everything of that session,** from its start to the moment of saving: every level that was logged, every step, and all unlocked logs of QEMU. The filters and the search of the Logs page don't change it. The only choice is which session, this one or an earlier one. It is read from the file and not from the records in memory, which are only the newest. The log thread writes what is waiting first.
+**A report always has everything of that session,** from its start to the moment of saving: every level that was logged, every step, and all unlocked logs of QEMU. The filters and the search of the Logs page don't change it. The only choice is which session, this one or an earlier one. It is read from the file and not from the records in memory, which are only the newest. If the log can't be saved, the report has only those and the descriptions of the session (4.3). The log thread writes what is waiting first.
 
 If logs of QEMU are still locked, the dialog says how many and offers **Unlock All…**. Without it, their placeholders stay in the report.
 
@@ -242,6 +256,8 @@ If logs of QEMU are still locked, the dialog says how many and offers **Unlock A
 | Folders of the library | `folder-1` |
 | User name, home folder, host name | `user`, `~`, `host` |
 | Names of files that aren't part of the system | The VM, use and ending: `win11-1-disk-1.qcow2`, `iso-1.iso` |
+| Devices of the host whose name somebody chose, such as a logical volume or `/dev/disk/by-id/…` | `/dev/device-1`. `/dev/sda` stays. |
+| Other names in settings | What they are of: `share-1` for a shared folder's name in the guest, `serial-1`, `asset-1`, `host-1`, `iscsi-1`, `export-1` for a network disk, `user-1`, `channel-1`, `profile-1`. `value-1` if the app does not know. |
 | IPv4 and IPv6 addresses | `private-ip-1`, `public-ip-1`, `private-ipv6-1`. Loopback and "any" addresses stay, because they explain errors. |
 | MAC addresses | `qemu-mac-1` for QEMU's own range (`52:54:00`), otherwise `mac-1` |
 | UUIDs | `uuid-1` |
@@ -250,11 +266,37 @@ If logs of QEMU are still locked, the dialog says how many and offers **Unlock A
 - **The type comes from what the app knows,** such as the libosinfo ID of the VM and the forward mode of the network, and never from the name. A VM called `win11-dev` that runs Fedora becomes `fedora44-1`.
 - **Changed types:** a thing keeps the stand-in of the type it had first in the report.
 - **Names come from fields and from the library,** and are then replaced everywhere, also inside messages of libvirt. That is why names have to be logged as fields (`vm = %name`) and not only in the text.
+- **A text for the user has paths in “these quotes”,** so that a path with spaces is hidden as a whole. The log has these texts below `error shown`. If it has another name that the app has not logged yet, that is logged first, such as `network missing` for a network that a VM uses but the host does not have.
+- **A changed setting says which names are in its old and new value,** in the field `names`: one per line, with the kind in front, such as `file:/data/example.iso`. The values are texts for the user, with the file name alone, and only the editor knows what is a name in them (`private_places` in `editor/changes.rs`). A new form for a device adds its names there. The report learns from the field and leaves it out.
+- **A changed setting never shows the same value twice.** When the text of a rule in `editor/changes.rs` is the same before and after, the next rules get the change, and at last it is logged with its path in the XML, such as `target@dev`. Of a password or a cookie, only the label is logged.
+- **The names in the settings of each VM are logged too,** in the record `VM names` with the same field `names`: when the VM is found, when they change, and before changes are applied. libvirt's messages can have any of them without quotes, such as a path with spaces or the host of a disk (`private_names.rs` in `vc-libvirt`). It reads only the places it knows, so that no password gets into the log. A new kind of setting with a name in it has to be added there.
+- **If the app can't tell, it hides the value.** That covers settings without a form of their own, except numbers and on or off, and all changed values in logs of versions that did not write `names`.
+- **Names of one or two characters** are only replaced in the values of the change.
+- **File names with the ending of a disk image** (`.iso`, `.qcow2`, `.img` and the like) are always replaced, even if nothing else says what they are.
+- **QEMU's arguments** are read with the quotes of the shell and JSON, so that spaces and quotes in a path don't cut it. Mount tags, serial numbers, hosts, and the names of network disks and channels are known by their keys, also in logs of versions that did not write `VM names`.
 - **Things of different types can share a name,** such as libvirt's first network and first storage pool, which are both `default`. Each keeps its type where it is found. Elsewhere in the text nobody can tell them apart, and the first one wins.
 - **Names that are ordinary words** (a network called `default`) are only replaced as whole words, and always as `nat-1` or the like.
 - **It can't be perfect,** so the dialog shows the whole text before it is saved and says so.
 
 The tests treat a leak as a bug of severity high.
+
+### 6.1 The crash report of the system
+
+A crash in a C library ends the app without a last word. With `systemd-coredump`, the system keeps its own report, and users can read those of their own programs without the administrator's password. The report of a session that did not end properly has the important part of it, below the line that says how the session ended (`crash_report.rs` in `vc-libvirt`).
+
+- **Finding it:** `coredumpctl info <process ID>` on a worker thread, for at most 15 s. The process ID is in the first line of the log. The crash must be of a program called `virtual-commando`, after the start of that session and before the start of the next one, because process numbers repeat. The process name is not used, because it is cut to 15 characters. The answer is kept while the dialog is open.
+- **What is taken:** the signal, the time, the package with its version (not all distributions have it), whether the memory dump is still there and its size, the list of libraries and the stack of each thread. Everything else stays out: the names of the computer and the user, the machine and boot ID, the command line, the control group and the path of the dump.
+- **"Hide Private Details" works on it too.** Paths of libraries can have the user's name.
+- **If there is none, the report says so,** and why: systemd has none or has deleted it, `systemd-coredump` is not installed, it did not answer in time, or the log is of an older version without the process ID. Ubuntu normally uses Apport instead, so nothing is found there.
+
+**Save the Memory Dump Too** is the one deliberate exception to the rules for private data. The owner asked for it.
+
+- **It is off each time,** also after another session is chosen, and is never remembered. It is only there if a crash was found, and greyed out with the reason if the system has no dump of it any more.
+- **The description says what the dump can contain,** that "Hide Private Details" can't clean it, and never to attach it to a public issue.
+- **It is a second file next to the report,** `report-….core.gz`. `coredumpctl dump` writes it unpacked, often more than 1 GB, so the app compresses it on the way. It never replaces a file.
+- **Only the user can read it** (mode `0600`, from the start). In a folder that can't do that, such as on some USB sticks, it is not saved.
+- **It is a job,** with how much was read so far and Cancel in the Jobs card. If it is cancelled or fails, the unfinished file is deleted. The report itself is saved before that and stays.
+- The log says that a dump was saved, where and how large, and nothing of what is in it.
 
 ## 7. QEMU's own log
 
@@ -265,7 +307,7 @@ QEMU's messages have the area `qemu` in our log, so that they can be told apart 
 | A start failed because of QEMU | QEMU's message, which libvirt puts into its error. Session and system VMs. |
 | A disk error or a hardware memory error while the VM runs | The event that libvirt sends, at `error`, with the device and the reason |
 | A crash | `state changed … reason=crashed`, `virDomainGetMessages`, and for a session VM the end of QEMU's log |
-| Warnings that QEMU only writes to its own log | Session VMs: with the next failed start or crash. System VMs: only after unlocking. |
+| Warnings that QEMU only writes to its own log | Session VMs: with the next failed start or crash. System VMs: only after unlocking. If a session VM starts but QEMU could not open its sound output, a warning says so at once. |
 
 - **`qemu:///session`:** `$XDG_CACHE_HOME/libvirt/qemu/log/<name>.log` belongs to the user. When a VM fails to start or crashes, the last 50 lines of that start are copied into our log.
 - **`qemu:///system`:** `/var/log/libvirt/qemu/<name>.log` normally belongs to root. Our log gets a placeholder (7.1).
@@ -287,7 +329,7 @@ On the Logs page it is a box with a lock and **Unlock All…**. After the passwo
 
 - **One unlock opens all of them at once:** every placeholder of every VM, in this run and in all earlier runs that are kept. The script takes all names in one call, so there is one password dialog.
 - **Placeholders that are added later** are locked until the next click. That needs no password for a few minutes (`auth_admin_keep`), but only in an active local session. Over SSH or remote desktop, polkit asks each time.
-- **Finding the part:** libvirt writes a line with the time when it starts QEMU ("starting up") and when QEMU ends ("shutting down"). The part between them that fits `from` and `to` is shown, with 2 s of tolerance. `from` is unknown if the VM was running before the app was. Then it is the last "starting up" before `to`.
+- **Finding the part:** libvirt writes a line with the time when it starts QEMU ("starting up") and when QEMU ends ("shutting down"). The part between them that fits `from` and `to` is shown, with 2 s of tolerance. `from` is unknown if the VM was running before the app was. Then it is the last "starting up" before `to`. If a start fails before QEMU runs, for example because a network is missing, libvirt only writes "shutting down, reason=failed". Such a line is a part of its own if the part before it already has its end, or if it began more than a minute before `from`, because a host that loses power writes no end.
 - **It is one block and not mixed with our lines,** because many of QEMU's lines have no time. The box shows the last lines, without the long command line at the start. **Show All** has everything.
 - **`file` is the name the VM had then.** A rename changes which file libvirt uses, and a deleted VM can still have one.
 - **The part may be gone.** libvirt starts a new file when one gets too large and keeps a few old ones (`.log.0`, `.log.1`, …). The script reads those too. If the part isn't there, the box says "QEMU's log no longer has this".
@@ -326,14 +368,14 @@ The path for system VMs, `/var/log/libvirt/qemu/<name>.log`, is checked on Ubunt
 | Crate | New or changed |
 |---|---|
 | `vc-core` | `job.rs`: span and log lines. `error.rs`: the step of an error. |
-| `vc-libvirt` | `workers.rs`: names, span, timing. `error.rs`: `virSetErrorFunc`, so that libvirt's messages go to `tracing` at `debug` instead of stderr. The handler is `unsafe`, runs on any thread, and must not call libvirt. A `command.rs` for running other programs, used by `rename.rs` and `setup.rs`. `qemu_log.rs` and `read_qemu_log.sh`, with an action in the polkit file. |
-| `vc-app` | `logging/`: `mod.rs` (outputs and filters), `record.rs` (write and read the format), `file.rs` (thread, limits, old files), `steps.rs`, `report.rs`, `private.rs` (stand-ins). `logs_page.rs` and `report_dialog.rs` for the UI. `errors.rs`: the steps. |
+| `vc-libvirt` | `workers.rs`: names, span, timing. `error.rs`: `virSetErrorFunc`, so that libvirt's messages go to `tracing` at `debug`, or at `trace` during a poll, instead of stderr. The handler is `unsafe`, runs on the thread of the call that failed, and must not call libvirt. A `command.rs` for running other programs, used by `rename.rs` and `setup.rs`. `qemu_log.rs` and `read_qemu_log.sh`, with an action in the polkit file. `crash_report.rs` for the system's crash report. |
+| `vc-app` | `logging/`: `mod.rs` (outputs and filters), `record.rs` (write and read the format), `file.rs` (thread, limits, old files), `display.rs` (when GTK ends the app), `steps.rs`, `report.rs`, `private.rs` (stand-ins). `logs_page.rs` and `report_dialog.rs` for the UI. `crash_dump.rs`: saves the memory dump. `errors.rs`: the steps. |
 
 - GLib and GTK messages come in through `glib::log_set_writer_func`, which can only be set once per process. The UI tests, which make GTK criticals fatal, don't set it.
 - `logging/` and the report have no GTK, except for the GLib writer, so their tests need no display.
 - **New dependencies:** `regex` for the stand-ins, and `glib-unix` for `SIGTERM`. Both licenses are on the list of doc 05.
-- **"VM found", "VM hardware", "network found" and "pool found"** are records at `debug` after each connection. The report takes the types of the stand-ins and the summary of the VM from them.
-- **Fields called `vm`, `title`, `display_name` and `folder`** are always taken for names that have to be hidden, so don't use them for anything else.
+- **"VM found", "VM names", "VM hardware", "network found" and "pool found"** are records at `debug` after each connection. The report takes the types of the stand-ins and the summary of the VM from them. A new record of this kind has to be added to `DESCRIPTIONS` in `file.rs` (4.3).
+- **Fields called `vm`, `title`, `display_name` and `folder`** are always taken for names that have to be hidden, so don't use them for anything else. `names` belongs to the changes of the editor and to `VM names` (section 6).
 
 ## 9. Order of work
 
@@ -363,6 +405,7 @@ AGENTS.md says that every new or changed feature is part of the logs, and names 
 
 - **Format:** writing and reading back gives the same record, with `proptest` for line breaks, quotes and odd characters.
 - **Limits:** the 11th run removes the oldest file, and so does passing 100 MB. A long run stays whole. A run that reaches the limit alone still logs steps and problems. A folder that can't be written doesn't stop the app.
+- **Descriptions of the session** are in the file after Delete Logs, after the limit and after the disk was full. Without a file, they are in memory after more than 5,000 records. A report made from them hides the names.
 - **Report:** it has every record of the session's file, also when that has more than the 5,000 records in memory and while filters are set on the page.
 - **Steps:** on `test:///`, starting a VM that already runs gives an error whose lines all have the step's number, also with two steps at the same time.
 - **Panics** on the main, worker and job threads are in the file.
@@ -371,9 +414,10 @@ AGENTS.md says that every new or changed feature is part of the logs, and names 
 - **The script for QEMU's log** refuses paths, links, folders and names such as `../x`. Its folder can be changed for the test only by editing the script's text, not by an argument.
 - **Private details:** a fixture with names, paths, addresses and messages of libvirt that contain them.
 - **UI:** the Logs page and the error dialog with `FakeProvider`, light and dark.
-- **Smoke test of the packages:** the log file exists and ends with `session ended`.
+- **Smoke test of the packages:** the log file exists and ends with `session ended`, also when the X server goes away under the app.
 - **Finding the part of QEMU's log:** fixtures with several starts, a VM that was running before the app, a part that is split over two files, and one that is gone.
 - **Unlocking** with several placeholders for two VMs in three files replaces all of them with one call of the script. Records that are written meanwhile are all there and in order. A failure in the middle leaves every file whole.
+- **The system's crash report** with `tests/coredumpctl.sh`, which stands in for `coredumpctl`: a crash, none, an older and a later one with the same process ID, a deleted dump, one that breaks off, one that hangs, and no answer.
 - **By hand, on KVM:** a start that fails, a VM that crashes, a logout, `kill -9`, and QEMU's log for a user and a system VM.
 
 ## 11. Exit
@@ -401,4 +445,6 @@ On Ubuntu 26.04 with libvirt 12.0, QEMU 10.2 and polkit 127, with throwaway syst
 
 The owner checked a crash and the unlocking with a real KVM guest on Wayland, on a distro based on Arch with libvirt 12.10 and QEMU 11.2.
 
-Not checked yet: Debian and Fedora, a crash of a user VM, and desktops without a password dialog.
+The crash report was checked in a container on Ubuntu 26.04 with the programs of systemd 259: the kernel's part was done by hand, with a memory image of the running app.
+
+Not checked yet: Debian and Fedora, a crash of a user VM, desktops without a password dialog, and a real crash of the app on a desktop with `systemd-coredump`.

@@ -8,10 +8,15 @@
 //!
 //! `VC_TEST_URI` picks the connection. The default is `qemu:///session`.
 
+use std::io::{Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use virt::connect::Connect;
 use virt::domain::Domain;
+use virt::storage_pool::StoragePool;
 use virt::sys;
 use virtual_commando_core::test_support::{
     TIMEOUT, block_on,
@@ -19,8 +24,8 @@ use virtual_commando_core::test_support::{
     recv_within,
 };
 use virtual_commando_core::{
-    AuthBroker, Connection, ConsoleKind, ConsoleSource, ErrorKind, KeepReason, ModelUpdate,
-    NewName, PowerAction, Provider, Uri, VmFileKind, VmId, VmState,
+    AppMetadata, AuthBroker, Connection, ConsoleKind, ConsoleSource, ErrorKind, KeepReason,
+    ModelUpdate, NewName, PowerAction, Provider, Uri, VmFileKind, VmId, VmState,
 };
 use virtual_commando_libvirt::{
     ApplyReport, DomainEdit, DomainState, LibvirtConnection, LibvirtProvider, Outcome,
@@ -113,6 +118,197 @@ fn spice_console_opens_several_times() {
     while recv_within(&updates, TIMEOUT).is_some() {}
     let error = block_on(open()).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::ConnectionLost, "{error:?}");
+}
+
+/// What the console shows of a VM that is not running depends on this.
+#[test]
+#[ignore = "needs QEMU"]
+fn a_crash_and_a_saved_state_are_not_just_off() {
+    let vm = TestVm::define();
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    let start = |model: &mut Model| {
+        block_on(connection.power(&id, PowerAction::Start)).unwrap();
+        model.wait_for_state(&id, VmState::Running);
+    };
+    let stopped = |model: &mut Model| {
+        model.wait_for("the end", |model, _| !model.vms[&id].state.is_active());
+        let vm = &model.vms[&id];
+        (vm.state, vm.has_saved_state)
+    };
+
+    start(&mut model);
+    block_on(connection.power(&id, PowerAction::ForceOff)).unwrap();
+    assert_eq!(stopped(&mut model), (VmState::Off, false));
+
+    // Never off without the saved state, not even for a moment.
+    for _ in 0..5 {
+        start(&mut model);
+        block_on(connection.power(&id, PowerAction::Save)).unwrap();
+        assert_eq!(stopped(&mut model), (VmState::Off, true));
+    }
+
+    start(&mut model);
+    let killed = Command::new("pkill")
+        .args(["-KILL", "-f", &format!("guest={NAME},")])
+        .status()
+        .expect("this test needs pkill");
+    assert!(killed.success());
+    assert_eq!(stopped(&mut model), (VmState::Crashed, false));
+    start(&mut model);
+}
+
+/// Tells the panic device that the guest crashed: `mov dx, 0x505`,
+/// `mov al, 1`, `out dx, al`, and then it halts.
+const PANIC_GUEST: [u8; 9] = [0xba, 0x05, 0x05, 0xb0, 0x01, 0xee, 0xf4, 0xeb, 0xfd];
+
+#[test]
+#[ignore = "needs QEMU"]
+fn a_preserved_vm_is_still_on() {
+    let vm = TestVm::define();
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    let images = Images::new();
+    let settings = Settings {
+        vm: &vm,
+        connection: Arc::clone(&connection),
+    };
+    settings.edit(|edit| {
+        let disk = images.disk("panic.img", DiskDevice::Disk, DiskBus::Virtio);
+        edit.definition.add_disk(disk);
+    });
+    let mut sector = [0; 512];
+    sector[..PANIC_GUEST.len()].copy_from_slice(&PANIC_GUEST);
+    sector[510..].copy_from_slice(&[0x55, 0xaa]);
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(images.0.join("panic.img"));
+    file.unwrap().write_all(&sector).unwrap();
+    let xml = vm.0.xml_desc(sys::VIR_DOMAIN_XML_INACTIVE).unwrap();
+    let xml = xml
+        .replace(
+            "<on_crash>destroy</on_crash>",
+            "<on_crash>preserve</on_crash>",
+        )
+        .replace("</devices>", "<panic model='isa'/></devices>");
+    assert!(xml.contains("preserve"), "{xml}");
+    Connect::open(Some(uri().as_str()))
+        .unwrap()
+        .define_domain_xml(&xml)
+        .unwrap();
+
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Preserved);
+    assert!(vm.0.is_active().unwrap());
+    assert!(model.vms[&id].state.is_active());
+    assert!(model.vms[&id].run.is_some());
+    let error = block_on(connection.power(&id, PowerAction::Start)).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidState, "{error:?}");
+    block_on(connection.power(&id, PowerAction::ForceOff)).unwrap();
+    model.wait_for_state(&id, VmState::Off);
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Preserved);
+}
+
+/// Saving has an event, but discarding has none.
+#[test]
+#[ignore = "needs QEMU"]
+fn saved_states_of_another_program_are_noticed() {
+    let vm = TestVm::define();
+    let id = vm.id();
+    let (_connection, mut model) = connect();
+    for _ in 0..10 {
+        vm.0.create().unwrap();
+        model.wait_for_state(&id, VmState::Running);
+        vm.0.managed_save(0).unwrap();
+        model.wait_for("the end", |model, _| !model.vms[&id].state.is_active());
+        assert!(model.vms[&id].has_saved_state, "off without a saved state");
+
+        vm.0.managed_save_remove(0).unwrap();
+        let removed = Instant::now();
+        model.wait_for("no saved state", |model, _| !model.vms[&id].has_saved_state);
+        assert_eq!(model.vms[&id].state, VmState::Off);
+        let time = removed.elapsed();
+        assert!(time < Duration::from_secs(2), "{time:?}");
+    }
+}
+
+/// Encrypts a password for a SPICE display, with the program of OpenSSL.
+fn encrypted(password: &str, public_key: &[u8]) -> Vec<u8> {
+    let key = std::env::temp_dir().join(format!("{NAME}.der"));
+    std::fs::write(&key, public_key).unwrap();
+    let mut openssl = Command::new("openssl")
+        .args(["pkeyutl", "-encrypt", "-pubin", "-keyform", "DER"])
+        .args(["-pkeyopt", "rsa_padding_mode:oaep", "-inkey"])
+        .arg(&key)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("this test needs openssl");
+    let mut input = openssl.stdin.take().unwrap();
+    write!(input, "{password}\0").unwrap();
+    drop(input);
+    let output = openssl.wait_with_output().unwrap();
+    std::fs::remove_file(&key).unwrap();
+    assert!(output.status.success());
+    output.stdout
+}
+
+/// Starts the SPICE protocol. Returns whether the display takes the password.
+fn takes_password(display: std::os::fd::OwnedFd, password: &str) -> bool {
+    let mut socket = std::os::unix::net::UnixStream::from(display);
+    let mut number = [0; 4];
+    // The header, and a main channel without capabilities.
+    let mut hello = b"REDQ".to_vec();
+    for number in [2_u32, 2, 18, 0] {
+        hello.extend(number.to_le_bytes());
+    }
+    hello.extend([1, 0]);
+    for number in [0_u32, 0, 18] {
+        hello.extend(number.to_le_bytes());
+    }
+    socket.write_all(&hello).unwrap();
+    let mut header = [0; 12];
+    socket.read_exact(&mut header).unwrap();
+    socket.read_exact(&mut number).unwrap();
+    let mut reply = vec![0; u32::from_le_bytes(number) as usize];
+    socket.read_exact(&mut reply).unwrap();
+    assert_eq!(reply[..4], [0; 4], "the display does not talk to us");
+    socket
+        .write_all(&encrypted(password, &reply[4..166]))
+        .unwrap();
+    socket.read_exact(&mut number).unwrap();
+    number == [0; 4]
+}
+
+#[test]
+#[ignore = "needs QEMU"]
+fn a_console_needs_the_password_of_the_display() {
+    let vm = TestVm::define();
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    let settings = Settings {
+        vm: &vm,
+        connection: Arc::clone(&connection),
+    };
+    for password in [None, Some("secret")] {
+        settings.edit(|edit| {
+            let mut display = edit.definition.graphics_mut().next().unwrap();
+            display.set_password(password);
+        });
+        block_on(connection.power(&id, PowerAction::Start)).unwrap();
+        model.wait_for_state(&id, VmState::Running);
+        let source = block_on(connection.console_source(&id, ConsoleKind::Spice)).unwrap();
+        let ConsoleSource::Fd { open, .. } = source else {
+            panic!("not a local console");
+        };
+        let takes = |text| takes_password(block_on(open()).unwrap(), text);
+        assert_eq!(takes(""), password.is_none());
+        assert_eq!(takes("wrong"), password.is_none());
+        assert!(takes("secret"));
+        block_on(connection.power(&id, PowerAction::ForceOff)).unwrap();
+        model.wait_for_state(&id, VmState::Off);
+    }
 }
 
 /// Empty images in a folder of their own.
@@ -214,6 +410,175 @@ fn a_vm_starts_in_other_ways() {
     assert_ne!(model.vms[&id].run, first_run);
 }
 
+/// A guest that only knows the power button, and turns off when it is pressed.
+const BUTTON_GUEST: [u8; 30] = [
+    0xb8, 0x00, 0x01, // mov ax, 0x100: the bit of the power button
+    0xba, 0x02, 0x06, // mov dx, 0x602: what ACPI should notice
+    0xef, // out dx, ax
+    0xba, 0x00, 0x06, // mov dx, 0x600: what has happened
+    0xed, // in ax, dx
+    0xf6, 0xc4, 0x01, // test ah, 1
+    0x74, 0xfa, // jz back to the `in`
+    0xb8, 0x00, 0x20, // mov ax, 0x2000: turn off
+    0xba, 0x04, 0x06, // mov dx, 0x604
+    0xef, // out dx, ax
+    0xeb, 0xfe, // stay here
+    0x90, 0x90, 0x90, 0x90, 0x90,
+];
+
+#[test]
+#[ignore = "needs QEMU"]
+fn a_restart_of_the_guest_is_announced() {
+    let vm = TestVm::define();
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    let images = Images::new();
+    let settings = Settings {
+        vm: &vm,
+        connection: Arc::clone(&connection),
+    };
+    let power = |action| block_on(connection.power(&id, action)).unwrap();
+    let updates = connection.updates();
+    let reboots = |model: &mut Model, seconds| {
+        let end = Instant::now() + Duration::from_secs(seconds);
+        let mut count = 0;
+        while let Some(left) = end.checked_duration_since(Instant::now()) {
+            match recv_within(&updates, left) {
+                Some(ModelUpdate::Rebooted(vm)) if vm == id => count += 1,
+                Some(ModelUpdate::Changed(vm)) => {
+                    model.vms.insert(vm.id.clone(), vm);
+                }
+                _ => {}
+            }
+        }
+        count
+    };
+
+    // Without a system, nobody listens.
+    power(PowerAction::Start);
+    model.wait_for_state(&id, VmState::Running);
+    reboots(&mut model, 5);
+    let run = model.vms[&id].run.clone();
+    power(PowerAction::Reboot);
+    power(PowerAction::ShutDown);
+    assert_eq!(reboots(&mut model, 5), 0);
+    assert_eq!(model.vms[&id].state, VmState::Running);
+    power(PowerAction::ForceReset);
+    assert!(reboots(&mut model, 3) > 0);
+    assert_eq!(model.vms[&id].run, run);
+    power(PowerAction::ForceOff);
+    model.wait_for_state(&id, VmState::Off);
+
+    settings.edit(|edit| {
+        let disk = images.disk("button.img", DiskDevice::Disk, DiskBus::Virtio);
+        edit.definition.add_disk(disk);
+    });
+    let mut sector = [0; 512];
+    sector[..BUTTON_GUEST.len()].copy_from_slice(&BUTTON_GUEST);
+    sector[510..].copy_from_slice(&[0x55, 0xaa]);
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(images.0.join("button.img"));
+    file.unwrap().write_all(&sector).unwrap();
+    power(PowerAction::Start);
+    model.wait_for_state(&id, VmState::Running);
+    reboots(&mut model, 8);
+    let run = model.vms[&id].run.clone();
+    power(PowerAction::Reboot);
+    assert!(reboots(&mut model, 8) > 0);
+    assert_eq!(model.vms[&id].state, VmState::Running);
+    assert_eq!(model.vms[&id].run, run);
+    power(PowerAction::ShutDown);
+    model.wait_for_state(&id, VmState::Off);
+}
+
+#[test]
+#[ignore = "needs QEMU"]
+fn forcing_off_ends_saving_the_state() {
+    let vm = TestVm::define();
+    let id = vm.id();
+    // So that saving takes a moment.
+    let flags = sys::VIR_DOMAIN_AFFECT_CONFIG | sys::VIR_DOMAIN_MEM_MAXIMUM;
+    vm.0.set_memory_flags(2 << 20, flags).unwrap();
+    let (connection, mut model) = connect();
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    let saving = connection.power(&id, PowerAction::Save);
+    std::thread::sleep(Duration::from_millis(50));
+    let forced = block_on(connection.power(&id, PowerAction::ForceOff));
+    let saved = block_on(saving);
+    model.wait_for_state(&id, VmState::Off);
+    // Half a state must not stay, whichever of them was first.
+    let is_saved = saved.is_ok();
+    assert!(forced.is_ok() || is_saved, "{forced:?} {saved:?}");
+    if model.vms[&id].has_saved_state != is_saved {
+        model.wait_for("the saved state", |model, _| {
+            model.vms[&id].has_saved_state == is_saved
+        });
+    }
+}
+
+/// More VMs than the app has threads for a connection, with an emulator that
+/// takes long to start.
+#[test]
+#[ignore = "needs QEMU"]
+fn slow_starts_do_not_hold_up_other_vms() {
+    let folder = std::env::temp_dir().join(format!("{NAME}-slow"));
+    // From a run that failed.
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let emulator = folder.join("qemu");
+    // Only for the VM itself, not when libvirt asks what QEMU can do.
+    let script = "#!/bin/sh\ncase \"$*\" in *guest=*) sleep 8;; esac\n\
+                  exec /usr/bin/qemu-system-x86_64 \"$@\"\n";
+    std::fs::write(&emulator, script).unwrap();
+    std::fs::set_permissions(&emulator, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let vm = TestVm::define();
+    let id = vm.id();
+    let slow: Vec<_> = (0..5)
+        .map(|number| {
+            let xml = format!(
+                "<domain type='qemu'><name>{NAME}-slow-{number}</name>\
+                 <memory unit='MiB'>64</memory><os><type machine='q35'>hvm</type></os>\
+                 <devices><emulator>{}</emulator></devices></domain>",
+                emulator.display()
+            );
+            let connect = Connect::open(Some(uri().as_str())).unwrap();
+            TestVm(connect.define_domain_xml(&xml).unwrap())
+        })
+        .collect();
+    let (connection, mut model) = connect();
+    let power = |id: &VmId, action| connection.power(id, action);
+    block_on(power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+
+    let started = Instant::now();
+    let mut starts: Vec<_> = slow
+        .iter()
+        .map(|vm| power(&vm.id(), PowerAction::Start))
+        .collect();
+    std::thread::sleep(Duration::from_millis(500));
+    block_on(power(&id, PowerAction::ForceOff)).unwrap();
+    model.wait_for_state(&id, VmState::Off);
+    let time = started.elapsed();
+    assert!(time < Duration::from_secs(5), "{time:?}");
+    // The last one still waits for its turn, and then does not start.
+    block_on(power(&slow[4].id(), PowerAction::ForceOff)).unwrap();
+    let last = block_on(starts.pop().unwrap()).unwrap_err();
+    assert_eq!(last.kind(), ErrorKind::Cancelled);
+    let notes = AppMetadata::Notes(Some("text".into()));
+    block_on(connection.set_app_metadata(&id, notes)).unwrap();
+    let time = started.elapsed();
+    assert!(time < Duration::from_secs(7), "{time:?}");
+
+    for start in starts {
+        block_on(start).unwrap();
+    }
+    assert!(!slow[4].0.is_active().unwrap());
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 /// The items of the pending changes, as the app sees them.
 fn pending(model: &Model, id: &VmId) -> Vec<String> {
     let state = model.vms[id].data.get::<DomainState>().unwrap();
@@ -257,6 +622,7 @@ fn settings_change_while_the_vm_runs() {
     block_on(connection.power(&id, PowerAction::Start)).unwrap();
     model.wait_for_state(&id, VmState::Running);
     assert_eq!(pending(&model, &id), [""; 0]);
+    assert!(!settings.live().has_added_vcpus());
 
     // Removable media.
     let set_media = |vm: &mut DomainDef, source: Option<&DiskSource>| {
@@ -280,6 +646,7 @@ fn settings_change_while_the_vm_runs() {
     });
     let live = settings.live();
     assert_eq!((live.title(), live.vcpus()), (Some("Hot"), 3));
+    assert!(live.has_added_vcpus());
     assert!(!live.interfaces().next().unwrap().link_up());
 
     // New devices.
@@ -371,11 +738,210 @@ fn settings_change_while_the_vm_runs() {
     model.wait_for_state(&id, VmState::Running);
     assert_eq!(pending(&model, &id), [""; 0]);
     let live = settings.live();
+    assert!(!live.has_added_vcpus());
     assert_eq!(live.rngs().count() + live.channels().count(), 0);
     assert_eq!(
         live.disks().next().unwrap().cache(),
         Some(CacheMode::Unsafe)
     );
+}
+
+/// Such as an ISA port that keeps the PCI address of the model before.
+#[test]
+#[ignore = "needs QEMU"]
+fn a_vm_starts_after_a_new_model_was_undone() {
+    let vm = TestVm::define();
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    let settings = Settings {
+        vm: &vm,
+        connection: Arc::clone(&connection),
+    };
+    settings.edit_now(|vm| {
+        for serial in [SerialModel::Isa, SerialModel::Debug] {
+            let mut port = CharDevice::new("serial", &CharKind::Pty);
+            port.set_serial_model(&serial);
+            vm.add_device(port.0);
+        }
+        vm.add_device(Sound::new(&SoundModel::Ich9).0);
+        vm.add_device(Watchdog::new(&WatchdogModel::I6300Esb).0);
+        let usb = Element::new("controller").with("@type", "usb");
+        vm.add_device(usb.with("@model", "qemu-xhci"));
+    });
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    let before = settings.live();
+
+    settings.edit(|edit| {
+        let vm = &mut edit.definition;
+        for mut port in vm.serials_mut() {
+            port.set_serial_model(&SerialModel::Pci);
+        }
+        let sound = vm.device_mut(&DeviceRef::new("sound", 0)).unwrap();
+        Sound(sound).set_model(&SoundModel::Usb);
+        let video = &VideoModel::Vga;
+        vm.videos_mut().next().unwrap().set_model(video);
+    });
+    model.wait_for("the pending changes", |model, _| {
+        !pending(model, &id).is_empty()
+    });
+    let state = model.vms[&id].data.get::<DomainState>().unwrap().clone();
+    settings.edit(|edit| {
+        assert!(!edit.waiting(&state).is_empty());
+        edit.undo_waiting(&state);
+    });
+    model.wait_for("no pending changes", |model, _| {
+        pending(model, &id).is_empty()
+    });
+
+    block_on(connection.power(&id, PowerAction::ForceOff)).unwrap();
+    model.wait_for_state(&id, VmState::Off);
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    assert_eq!(pending_changes(&before, &settings.live()), []);
+}
+
+/// Two equal tablets stand for two equal devices of the host here.
+#[test]
+#[ignore = "needs QEMU"]
+fn the_right_one_of_two_equal_devices_is_unplugged() {
+    let vm = TestVm::define();
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    let settings = Settings {
+        vm: &vm,
+        connection: Arc::clone(&connection),
+    };
+    settings.edit_now(|vm| {
+        let usb = Element::new("controller").with("@type", "usb");
+        vm.add_device(usb.with("@model", "qemu-xhci"));
+        for port in ["1", "2"] {
+            let tablet = Element::new("input").with("@type", "tablet");
+            let tablet = tablet.with("@bus", "usb").with("address@type", "usb");
+            vm.add_device(tablet.with("address@bus", "0").with("address@port", port));
+        }
+    });
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    let ports = |vm: &DomainDef| -> Vec<String> {
+        let tablets = vm.devices().filter(|device| device.name() == "input");
+        tablets
+            .filter_map(|tablet| tablet.get("address@port").map(str::to_owned))
+            .collect()
+    };
+    assert_eq!(ports(&settings.live()), ["1", "2"]);
+
+    settings.edit_now(|vm| {
+        let first = vm
+            .devices()
+            .filter(|device| device.name() == "input")
+            .position(|device| device.get("address@port") == Some("1"));
+        vm.remove_device(&DeviceRef::new("input", first.unwrap()));
+    });
+    assert_eq!(ports(&settings.live()), ["2"]);
+    assert_eq!(pending(&model, &id), [""; 0]);
+}
+
+#[test]
+#[ignore = "needs QEMU"]
+fn a_removed_device_comes_back_as_it_was() {
+    let vm = TestVm::define();
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    let settings = Settings {
+        vm: &vm,
+        connection: Arc::clone(&connection),
+    };
+    let own_socket = std::env::temp_dir().join(format!("{NAME}-{}.sock", std::process::id()));
+    settings.edit_now(|vm| {
+        let vnc = Element::new("graphics").with("@type", "vnc");
+        vm.add_device(vnc.with("@autoport", "yes"));
+        for (name, path) in [("automatic", None), ("own", own_socket.to_str())] {
+            let mut channel = Element::new("channel")
+                .with("@type", "unix")
+                .with("target@type", "virtio")
+                .with("target@name", name);
+            if let Some(path) = path {
+                channel = channel
+                    .with("source@mode", "bind")
+                    .with("source@path", path);
+            }
+            vm.add_device(channel);
+        }
+    });
+    let vnc = DeviceRef::new("graphics", 1);
+    let start = |model: &mut Model| {
+        block_on(connection.power(&id, PowerAction::Start)).unwrap();
+        model.wait_for_state(&id, VmState::Running);
+    };
+    let saved = || block_on(settings.libvirt().edit(&id)).unwrap().definition;
+
+    // The address and the path that libvirt picks are not the user's.
+    start(&mut model);
+    assert_eq!(pending(&model, &id), [""; 0]);
+    assert_eq!(saved().device(&vnc).unwrap().get("listen@address"), None);
+    block_on(connection.power(&id, PowerAction::ForceOff)).unwrap();
+    model.wait_for_state(&id, VmState::Off);
+
+    // This address is the user's, although libvirt would pick the same.
+    settings.edit_now(|vm| {
+        let vnc = vm.device_mut(&vnc).unwrap();
+        vnc.set("@listen", Some("127.0.0.1"));
+        vnc.set("listen@address", Some("127.0.0.1"));
+    });
+    start(&mut model);
+    assert_eq!(pending(&model, &id), [""; 0]);
+    let before = saved();
+    settings.edit(|edit| {
+        for device in [
+            vnc.clone(),
+            DeviceRef::new("channel", 1),
+            DeviceRef::new("channel", 0),
+        ] {
+            edit.definition.remove_device(&device);
+            edit.keep_until_shutdown(device);
+        }
+    });
+    model.wait_for("the removed devices", |model, _| {
+        pending(model, &id).len() == 3
+    });
+    let state = model.vms[&id].data.get::<DomainState>().unwrap().clone();
+    settings.edit(|edit| edit.undo_waiting(&state));
+    model.wait_for("no pending changes", |model, _| {
+        pending(model, &id).is_empty()
+    });
+    assert_eq!(diff(&before, &saved()), []);
+
+    // The display keeps its address until the VM shuts down.
+    settings.edit(|edit| {
+        let vnc = edit.definition.device_mut(&vnc).unwrap();
+        vnc.set("@listen", None);
+        vnc.set("listen@address", None);
+    });
+    model.wait_for("the pending address", |model, _| {
+        pending(model, &id) == ["graphics"]
+    });
+}
+
+/// Whether libvirt can find one for a PC. Arch has none.
+fn has_firmware_with_keys() -> bool {
+    // A file in the first folder replaces the one with its name in the second.
+    let folders = ["/etc/qemu/firmware", "/usr/share/qemu/firmware"];
+    let mut files = std::collections::HashMap::new();
+    for file in folders
+        .iter()
+        .filter_map(|folder| std::fs::read_dir(folder).ok())
+    {
+        for file in file.flatten() {
+            let text = std::fs::read_to_string(file.path()).unwrap_or_default();
+            files.entry(file.file_name()).or_insert(text);
+        }
+    }
+    files.values().any(|text| {
+        ["\"flash\"", "\"x86_64\"", "\"enrolled-keys\""]
+            .iter()
+            .all(|part| text.contains(part))
+    })
 }
 
 /// Needs the UEFI images, and qemu-system-modules-spice on Ubuntu.
@@ -389,11 +955,25 @@ fn qemu_accepts_what_the_forms_write() {
         vm: &vm,
         connection,
     };
+    let secure = Firmware::Uefi { secure_boot: true };
+    let has_keys = has_firmware_with_keys();
+    if !has_keys {
+        let id = vm.id();
+        let mut edit = block_on(settings.libvirt().edit(&id)).unwrap();
+        edit.definition.set_firmware(secure);
+        let error = block_on(settings.libvirt().apply_changes(&id, edit)).unwrap_err();
+        assert!(error.summary().contains("Secure Boot keys"), "{error:?}");
+        assert!(error.fix().is_some() && error.detail().is_some());
+    }
     for firmware in [
-        Firmware::Uefi { secure_boot: true },
-        Firmware::Uefi { secure_boot: false },
-        Firmware::Bios,
-    ] {
+        has_keys.then_some(secure),
+        Some(Firmware::UefiWithoutKeys),
+        Some(Firmware::Uefi { secure_boot: false }),
+        Some(Firmware::Bios),
+    ]
+    .into_iter()
+    .flatten()
+    {
         settings.edit_now(|vm| vm.set_firmware(firmware));
         let edit = block_on(settings.libvirt().edit(&vm.id())).unwrap();
         assert_eq!(edit.definition.firmware(), Some(firmware));
@@ -412,7 +992,34 @@ fn qemu_accepts_what_the_forms_write() {
         });
     }
     for bus in [DiskBus::Sata, DiskBus::Scsi, DiskBus::Usb, DiskBus::Virtio] {
-        settings.edit_now(|vm| vm.set_disk_bus(&DeviceRef::new("disk", 0), bus));
+        settings.edit_now(|vm| {
+            let place = DeviceRef::new("disk", 0);
+            // No bus has all of these. The wrong ones have to go.
+            let disk = vm.device_mut(&place).unwrap();
+            for (path, value) in [
+                ("driver@queues", "2"),
+                ("driver@queue_size", "128"),
+                ("driver@event_idx", "on"),
+                ("driver@ioeventfd", "on"),
+                ("driver@packed", "on"),
+                ("driver@page_per_vq", "on"),
+                ("driver@iommu", "on"),
+                ("driver@ats", "on"),
+                ("target@removable", "on"),
+                ("target@rotation_rate", "1"),
+                ("target@dpofua", "on"),
+                ("geometry@cyls", "100"),
+                ("geometry@heads", "16"),
+                ("geometry@secs", "63"),
+                ("geometry@trans", "lba"),
+                ("wwn", "5000c50015ea71ad"),
+                ("vendor", "ACME"),
+                ("product", "Disk"),
+            ] {
+                disk.set(path, Some(value));
+            }
+            vm.set_disk_bus(&place, bus);
+        });
     }
     for model in [Some("ich9-ehci1"), None, Some("qemu-xhci")] {
         settings.edit_now(|vm| {
@@ -476,6 +1083,180 @@ fn qemu_accepts_what_the_forms_write() {
             .into();
         vm.set_boot_order(&order);
     });
+}
+
+#[test]
+#[ignore = "needs QEMU"]
+fn options_of_an_old_choice_are_not_in_the_way() {
+    let vm = TestVm::define();
+    let xml = vm.0.xml_desc(sys::VIR_DOMAIN_XML_INACTIVE).unwrap();
+    let mut old = DomainDef::parse(&xml).unwrap();
+    old.set_shared_memory(true);
+    // libvirt adds a processor of its own.
+    old.element_mut().remove("cpu");
+    let xml = old.xml().replace(
+        "<devices>",
+        "<cpu mode='maximum'><cache mode='passthrough'/></cpu><devices>\
+         <filesystem type='mount' accessmode='mapped' fmode='0644' dmode='0755' \
+         multidevs='remap'><driver type='path'/><source dir='/srv'/><target dir='a'/>\
+         </filesystem>\
+         <interface type='bridge'><source bridge='virbr0'/><model type='virtio'/>\
+         <driver queues='2'/><vlan><tag id='4'/></vlan><port isolated='yes'/>\
+         <coalesce><rx><frames max='7'/></rx></coalesce><mtu size='1400'/></interface>",
+    );
+    let connection = vm.0.connect().unwrap();
+    connection.define_domain_xml(&xml).unwrap();
+    assert_eq!(DomainDef::parse(&xml).unwrap().cpu(), CpuModel::Maximum);
+    let define = |change: &dyn Fn(&mut DomainDef)| {
+        let mut new = DomainDef::parse(&xml).unwrap();
+        change(&mut new);
+        connection.define_domain_xml(&new.xml()).unwrap();
+    };
+    for cpu in [
+        CpuModel::HostModel,
+        CpuModel::Custom("Nehalem".into()),
+        CpuModel::Default,
+    ] {
+        define(&|vm| vm.set_cpu(&cpu));
+    }
+    let folder = DeviceRef::new("filesystem", 0);
+    for mode in [AccessMode::Passthrough, AccessMode::Squash] {
+        define(&|vm| {
+            Filesystem(vm.device_mut(&folder).unwrap()).set_access_mode(Some(mode.clone()));
+        });
+    }
+    define(&|vm| {
+        Filesystem(vm.device_mut(&folder).unwrap()).set_driver(&FilesystemDriver::Virtiofs);
+    });
+    let nic = DeviceRef::new("interface", 0);
+    for backend in [UserBackend::Slirp, UserBackend::Passt] {
+        define(&|vm| {
+            let source = NicSource::User(backend.clone());
+            Interface(vm.device_mut(&nic).unwrap()).set_source(&source);
+        });
+        // libvirt checks some of the options only here.
+        vm.0.create().unwrap();
+        vm.0.destroy().unwrap();
+    }
+}
+
+#[test]
+#[ignore = "needs QEMU"]
+fn memory_modules_are_not_added_to_the_new_size() {
+    const MIB: u64 = 1 << 20;
+    let vm = TestVm::define();
+    let xml = vm.0.xml_desc(sys::VIR_DOMAIN_XML_INACTIVE).unwrap();
+    let xml = xml
+        .replace("<memory ", "<maxMemory slots='4' unit='GiB'>4</maxMemory><memory ")
+        .replace(
+            "<devices>",
+            "<cpu><numa><cell id='0' cpus='0' memory='1' unit='GiB'/></numa></cpu><devices>\
+             <memory model='dimm'><target><size unit='MiB'>128</size><node>0</node></target></memory>",
+        );
+    let connect_directly = Connect::open(Some(uri().as_str())).unwrap();
+    connect_directly.define_domain_xml(&xml).unwrap();
+    let (connection, _model) = connect();
+    let settings = Settings {
+        vm: &vm,
+        connection,
+    };
+    let read = || block_on(settings.libvirt().edit(&vm.id())).unwrap();
+    assert_eq!(read().definition.max_memory(), Some(1152 * MIB));
+    for size in [1280, 1536, 512] {
+        settings.edit_now(|vm| vm.set_memory(size * MIB, size * MIB));
+        let definition = read().definition;
+        assert_eq!(definition.memory(), Some(size * MIB));
+        assert_eq!(definition.max_memory(), Some(size * MIB));
+    }
+}
+
+#[test]
+#[ignore = "needs QEMU"]
+fn numa_cells_follow_the_vcpus() {
+    let vm = TestVm::define();
+    let mut definition =
+        DomainDef::parse(vm.0.xml_desc(sys::VIR_DOMAIN_XML_INACTIVE).unwrap()).unwrap();
+    definition.set_vcpus(4, 4);
+    let xml = definition.xml().replace(
+        "<devices>",
+        "<cpu><numa><cell id='0' cpus='0-1' memory='128' unit='MiB'/>\
+         <cell id='1' cpus='2-3' memory='128' unit='MiB'/></numa></cpu><devices>",
+    );
+    let connect_directly = Connect::open(Some(uri().as_str())).unwrap();
+    connect_directly.define_domain_xml(&xml).unwrap();
+    let (connection, mut model) = connect();
+    let settings = Settings {
+        vm: &vm,
+        connection: Arc::clone(&connection),
+    };
+    let cells = || -> Vec<_> {
+        let edit = block_on(settings.libvirt().edit(&vm.id())).unwrap();
+        let cells = edit.definition.numa_cells();
+        cells
+            .map(|cell| cell.attribute("cpus").map(str::to_owned))
+            .collect()
+    };
+    let some = |cpus: &str| Some(cpus.to_owned());
+    for (count, expected) in [
+        (3, [some("0-1"), some("2")]),
+        (2, [some("0-1"), None]),
+        // libvirt gives the new ones to the first cell.
+        (3, [some("0-2"), None]),
+        (1, [some("0"), None]),
+    ] {
+        settings.edit_now(|vm| vm.set_vcpus(count, count));
+        assert_eq!(cells(), expected);
+    }
+    // QEMU takes a cell without vCPUs.
+    block_on(connection.power(&vm.id(), PowerAction::Start)).unwrap();
+    model.wait_for_state(&vm.id(), VmState::Running);
+}
+
+/// The firmware of some distributions, such as Arch, is built without messages.
+/// Then this only checks the address.
+#[test]
+#[ignore = "needs QEMU"]
+fn the_bios_writes_its_messages_to_the_port_for_them() {
+    let images = Images::new();
+    let vm = TestVm::define();
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    let settings = Settings {
+        vm: &vm,
+        connection: Arc::clone(&connection),
+    };
+    let path = images.0.join("firmware.log");
+    settings.edit_now(|vm| {
+        let mut port = CharDevice::new("serial", &CharKind::File);
+        port.set_path(path.to_str());
+        port.set_serial_model(&SerialModel::Debug);
+        vm.add_device(port.0);
+    });
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    let live = settings.live();
+    assert_eq!(live.serials().next().unwrap().iobase(), Some("0x402"));
+
+    let end = Instant::now() + Duration::from_secs(10);
+    let mut messages = String::new();
+    while messages.is_empty() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(200));
+        messages = std::fs::read_to_string(&path).unwrap();
+    }
+    if messages.is_empty() {
+        eprintln!("this SeaBIOS is built without messages");
+    } else {
+        assert!(messages.contains("SeaBIOS"), "{messages}");
+    }
+
+    let report = settings.edit(|edit| {
+        let port = edit.definition.device_mut(&DeviceRef::new("serial", 0));
+        CharDevice(port.unwrap()).set_iobase("0xe9");
+    });
+    let [(_, outcome)] = &report.changes[..] else {
+        panic!("{report:#?}");
+    };
+    assert!(matches!(outcome, Outcome::NextStart(_)), "{outcome:?}");
 }
 
 /// What the hardware editor uses apart from the settings themselves.
@@ -548,6 +1329,114 @@ fn the_editor_finds_its_way_around() {
     model.wait_for_state(&id, VmState::Running);
     assert!(new.exists());
     std::fs::remove_file(old).unwrap();
+}
+
+/// The text must not say that the other program is not running.
+#[test]
+#[ignore = "needs QEMU"]
+fn a_socket_without_permission_is_explained() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let vm = TestVm::define();
+    let folder = std::env::temp_dir().join(format!("vc-socket-{}", std::process::id()));
+    std::fs::create_dir(&folder).unwrap();
+    let path = folder.join("tpm.sock");
+    let _program = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let source = format!(
+        "<source type='unix' mode='connect' path='{}'/>",
+        path.display()
+    );
+    let tpm = format!("<tpm model='tpm-crb'><backend type='external'>{source}</backend></tpm>");
+    let serial = format!("<serial type='unix'>{source}</serial>");
+    let channel =
+        format!("<channel type='unix'>{source}<target type='virtio' name='a.example'/></channel>");
+    let vhost_user = format!(
+        "<interface type='vhostuser'>{}<model type='virtio'/></interface>",
+        source.replace("connect", "client")
+    );
+    let connect_directly = Connect::open(Some(uri().as_str())).unwrap();
+    let xml = vm.0.xml_desc(sys::VIR_DOMAIN_XML_INACTIVE).unwrap();
+    // The network card needs it.
+    let shared = "<memoryBacking><source type='memfd'/><access mode='shared'/></memoryBacking><os>";
+    let xml = xml.replace("<os>", shared);
+    let (connection, _) = connect();
+    // libvirt itself gives QEMU access to the sockets of serial ports and
+    // channels, but never to the folders above them.
+    for (closed, device, page) in [
+        (&path, &tpm, "tpm 0"),
+        (&path, &vhost_user, "interface 0"),
+        (&folder, &tpm, "tpm 0"),
+        (&folder, &serial, "serial 0"),
+        (&folder, &channel, "channel "),
+        (&folder, &vhost_user, "interface 0"),
+    ] {
+        let xml = xml.replace("</devices>", &format!("{device}</devices>"));
+        connect_directly.define_domain_xml(&xml).unwrap();
+        let before = std::fs::metadata(closed).unwrap().permissions();
+        std::fs::set_permissions(closed, PermissionsExt::from_mode(0o000)).unwrap();
+        let error = block_on(connection.power(&vm.id(), PowerAction::Start)).unwrap_err();
+        std::fs::set_permissions(closed, before).unwrap();
+        assert!(error.summary().contains("may not use it"), "{error:?}");
+        let found = error.fix().unwrap().page.as_deref().unwrap();
+        assert!(found.starts_with(page), "{found} instead of {page}");
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// libvirt looks at the images before QEMU does, with messages of its own.
+#[test]
+#[ignore = "needs QEMU"]
+fn an_image_without_permission_is_explained() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let vm = TestVm::define();
+    let folder = std::env::temp_dir().join(format!("vc-denied-{}", std::process::id()));
+    let closed = folder.join("closed");
+    std::fs::create_dir_all(&closed).unwrap();
+    std::fs::set_permissions(&folder, PermissionsExt::from_mode(0o755)).unwrap();
+    let base = closed.join("base.qcow2");
+    let overlay = folder.join("overlay.qcow2");
+    let (base, overlay) = (base.to_str().unwrap(), overlay.to_str().unwrap());
+    create_image(&[base, "16M"]);
+    create_image(&["-b", base, "-F", "qcow2", overlay]);
+    std::fs::set_permissions(&closed, PermissionsExt::from_mode(0o000)).unwrap();
+    let connect_directly = Connect::open(Some(uri().as_str())).unwrap();
+    let xml = vm.0.xml_desc(sys::VIR_DOMAIN_XML_INACTIVE).unwrap();
+    let (connection, _) = connect();
+    let results = [base, overlay].map(|image| {
+        let disk = format!(
+            "<disk type='file' device='disk'><driver name='qemu' type='qcow2'/>\
+             <source file='{image}'/><target dev='sdx' bus='sata'/></disk></devices>"
+        );
+        let xml = xml.replace("</devices>", &disk);
+        connect_directly.define_domain_xml(&xml).unwrap();
+        block_on(connection.power(&vm.id(), PowerAction::Start)).unwrap_err()
+    });
+    std::fs::set_permissions(&closed, PermissionsExt::from_mode(0o700)).unwrap();
+    std::fs::remove_dir_all(&folder).unwrap();
+    for error in &results {
+        assert!(error.summary().contains(&format!("“{base}”")), "{error:?}");
+    }
+    let page = results[0].fix().and_then(|fix| fix.page.as_deref());
+    assert!(page.unwrap().starts_with("disk "), "{page:?}");
+}
+
+/// QEMU's software emulation cannot copy the processor of the host.
+#[test]
+#[ignore = "needs QEMU"]
+fn a_processor_that_needs_kvm_is_explained() {
+    let vm = TestVm::define();
+    let xml = vm.0.xml_desc(sys::VIR_DOMAIN_XML_INACTIVE).unwrap();
+    let mut definition = DomainDef::parse(xml.replace("type='kvm'", "type='qemu'")).unwrap();
+    definition.set_cpu(&CpuModel::HostPassthrough);
+    let connect_directly = Connect::open(Some(uri().as_str())).unwrap();
+    connect_directly
+        .define_domain_xml(&definition.xml())
+        .unwrap();
+    let (connection, _) = connect();
+    let error = block_on(connection.power(&vm.id(), PowerAction::Start)).unwrap_err();
+    let page = error.fix().and_then(|fix| fix.page.as_deref());
+    assert_eq!(page, Some("cpu"), "{error:?}");
 }
 
 /// Restart the libvirt service while this waits.
@@ -662,6 +1551,719 @@ fn a_vm_is_deleted_with_its_files() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// The disk is a chain then, and going back makes branches.
+#[test]
+#[ignore = "needs QEMU"]
+fn a_vm_is_deleted_with_the_images_of_its_snapshots() {
+    let folder = std::env::temp_dir().join(format!("{NAME}-snapshots"));
+    // From a run that failed.
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = |name: &str| folder.join(name).to_str().unwrap().to_owned();
+    let (base, own, data) = (path("base.qcow2"), path("own.qcow2"), path("data.qcow2"));
+    create_image(&[&base, "16M"]);
+    create_image(&["-F", "qcow2", "-b", &base, &own]);
+    create_image(&[&data, "16M"]);
+    let disk = |path: &str, target: &str| {
+        format!(
+            "<disk type='file' device='disk'><driver name='qemu' type='qcow2'/>\
+             <source file='{path}'/><target dev='{target}' bus='virtio'/></disk>"
+        )
+    };
+    let xml = format!(
+        "<domain type='qemu'><name>{NAME}-snapshots</name><memory unit='MiB'>64</memory>\
+         <os><type machine='q35'>hvm</type></os><devices>{}{}</devices></domain>",
+        disk(&own, "vda"),
+        disk(&data, "vdb")
+    );
+    let connect_directly = Connect::open(Some(uri().as_str())).unwrap();
+    let vm = TestVm(connect_directly.define_domain_xml(&xml).unwrap());
+    let id = vm.id();
+    let snapshot = |name: &str, memory: &str, flags| {
+        let xml = format!("<domainsnapshot><name>{name}</name>{memory}</domainsnapshot>");
+        vm.0.create_snapshot_xml(&xml, flags).unwrap()
+    };
+    let disk_only = sys::VIR_DOMAIN_SNAPSHOT_CREATE_DISK_ONLY;
+    let first = snapshot("first", "", disk_only);
+    snapshot("second", "", disk_only);
+    // This leaves the images of the second one as a branch.
+    first.revert(0).unwrap();
+    vm.0.create().unwrap();
+    let memory = path("third.mem");
+    let element = format!("<memory snapshot='external' file='{memory}'/>");
+    snapshot("third", &element, 0);
+    vm.0.destroy().unwrap();
+
+    // The user removes a disk to keep it.
+    let mut definition =
+        DomainDef::parse(vm.0.xml_desc(sys::VIR_DOMAIN_XML_INACTIVE).unwrap()).unwrap();
+    let source = |definition: &DomainDef, target: &str| {
+        let mut disks = definition.disks();
+        let disk = disks.find(|disk| disk.target() == Some(target)).unwrap();
+        match disk.source() {
+            Some(DiskSource::File(path)) => path,
+            other => panic!("{other:?}"),
+        }
+    };
+    let top = source(&definition, "vda");
+    let xml = definition.xml();
+    let start = xml.find("<disk ").unwrap();
+    let second = start + 1 + xml[start + 1..].find("<disk ").unwrap();
+    let end = second + xml[second..].find("</disk>").unwrap() + "</disk>".len();
+    definition = DomainDef::parse(format!("{}{}", &xml[..second], &xml[end..])).unwrap();
+    assert_eq!(source(&definition, "vda"), top);
+    connect_directly
+        .define_domain_xml(&definition.xml())
+        .unwrap();
+
+    let (connection, mut model) = connect();
+    let plan = || block_on(connection.delete_plan(&id)).unwrap();
+    let on_disk = || -> std::collections::BTreeSet<String> {
+        let entries = std::fs::read_dir(&folder).unwrap();
+        let paths = entries.map(|entry| entry.unwrap().path());
+        paths.map(|path| path.to_str().unwrap().into()).collect()
+    };
+    let before = plan();
+    let listed: std::collections::BTreeSet<_> =
+        before.files.iter().map(|file| file.path.clone()).collect();
+    assert_eq!(listed, on_disk(), "{before:#?}");
+    assert_eq!(listed.len(), before.files.len());
+    assert_eq!(before.files[0].kind, VmFileKind::Disk("vda".into()));
+    assert_eq!(before.files[0].path, top);
+    let keep = |path: &str| {
+        let plan = plan();
+        let file = plan.files.into_iter().find(|file| file.path == path);
+        file.unwrap().keep
+    };
+    assert_eq!(keep(&base), Some(KeepReason::BaseImage));
+    assert_eq!(keep(&own), None);
+    assert_eq!(keep(&memory), None);
+    for file in &before.files {
+        let is_data = file.kind == VmFileKind::Image("vdb".into());
+        assert_eq!(
+            file.keep.is_some(),
+            is_data || file.path == base,
+            "{file:?}"
+        );
+    }
+
+    // Something else is based on the image in the middle.
+    let stranger = path("stranger.qcow2");
+    create_image(&["-F", "qcow2", "-b", &own, &stranger]);
+    let needed = KeepReason::BackingFileOf("stranger.qcow2".into());
+    assert_eq!(keep(&own), Some(needed));
+    std::fs::remove_file(&stranger).unwrap();
+
+    // Without its overlays, the image must not go.
+    let summary = model.vms[&id].clone();
+    let alone = before.files.iter().filter(|file| file.path == own);
+    let error = conformance::finish(&connection.delete(&summary, alone.cloned().collect()));
+    assert_eq!(error.unwrap_err().kind(), ErrorKind::Conflict);
+    assert_eq!(listed, on_disk());
+
+    // As the dialog ticks them.
+    let (kept, gone): (Vec<_>, Vec<_>) = before.files.into_iter().partition(|it| it.keep.is_some());
+    conformance::finish(&connection.delete(&summary, gone)).unwrap();
+    model.wait_for("the removal", |model, _| !model.vms.contains_key(&id));
+    let kept: std::collections::BTreeSet<_> = kept.into_iter().map(|file| file.path).collect();
+    assert_eq!(kept, on_disk());
+
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// libvirt deletes the folder with everything in it.
+#[test]
+#[ignore = "needs QEMU"]
+fn the_folder_of_a_tpm_stays_with_other_files() {
+    let folder = std::env::temp_dir().join(format!("{NAME}-tpm"));
+    std::fs::create_dir_all(&folder).unwrap();
+    let image = folder.join("disk.img");
+    std::fs::write(&image, "data").unwrap();
+    let path = folder.to_str().unwrap();
+    let xml = format!(
+        "<domain type='qemu'><name>{NAME}-tpm</name><memory unit='MiB'>64</memory>\
+         <os><type machine='q35'>hvm</type></os><devices><tpm model='tpm-crb'>\
+         <backend type='emulator' version='2.0'><source type='dir' path='{path}'/></backend>\
+         </tpm></devices></domain>"
+    );
+    let connect_directly = Connect::open(Some(uri().as_str())).unwrap();
+    for has_image in [true, false] {
+        let vm = TestVm(connect_directly.define_domain_xml(&xml).unwrap());
+        let id = vm.id();
+        let (connection, mut model) = connect();
+        block_on(connection.power(&id, PowerAction::Start)).unwrap();
+        model.wait_for_state(&id, VmState::Running);
+        block_on(connection.power(&id, PowerAction::ForceOff)).unwrap();
+        model.wait_for_state(&id, VmState::Off);
+
+        let plan = block_on(connection.delete_plan(&id)).unwrap();
+        let name = has_image.then(|| Some("disk.img".to_owned()));
+        assert_eq!(plan.files[0].kind, VmFileKind::TpmState);
+        assert_eq!(plan.files[0].keep, name.map(KeepReason::OtherContents));
+        // As the dialog ticks them.
+        let files = plan.files.into_iter().filter(|file| file.keep.is_none());
+        let summary = model.vms[&id].clone();
+        conformance::finish(&connection.delete(&summary, files.collect())).unwrap();
+        model.wait_for("the removal", |model, _| !model.vms.contains_key(&id));
+        assert_eq!(folder.exists(), has_image);
+        if has_image {
+            std::fs::remove_file(&image).unwrap();
+        }
+    }
+}
+
+/// libvirt only knows what was in a pool when it last looked there.
+#[test]
+#[ignore = "needs QEMU"]
+fn a_new_overlay_in_a_pool_protects_its_base() {
+    struct TestPool(StoragePool);
+    impl Drop for TestPool {
+        fn drop(&mut self) {
+            let _ = self.0.destroy();
+        }
+    }
+    let folder = std::env::temp_dir().join(format!("{NAME}-stale"));
+    // From a run that failed.
+    let _ = std::fs::remove_dir_all(&folder);
+    let connect_directly = Connect::open(Some(uri().as_str())).unwrap();
+    let start_pool = |name: &str| {
+        let folder = folder.join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        let pool = PoolDef::new_directory(&format!("{NAME}-{name}"), folder.to_str().unwrap());
+        TestPool(
+            connect_directly
+                .create_storage_pool_xml(&pool.xml(), 0)
+                .unwrap(),
+        )
+    };
+    let path = |name: &str| folder.join(name).to_str().unwrap().to_owned();
+    let (near, far) = (path("images/near.qcow2"), path("images/far.qcow2"));
+    let own = path("images/own.qcow2");
+    let images = start_pool("images");
+    let elsewhere = start_pool("elsewhere");
+    for file in [&near, &far, &own] {
+        create_image(&[file, "16M"]);
+    }
+    images.0.refresh(0).unwrap();
+    let overlays = [path("images/overlay.qcow2"), path("elsewhere/other.qcow2")];
+    create_image(&["-F", "qcow2", "-b", &near, &overlays[0]]);
+    create_image(&["-F", "qcow2", "-b", &far, &overlays[1]]);
+
+    let disks = [(&near, "vda"), (&far, "vdb"), (&own, "vdc")].map(|(path, target)| {
+        format!(
+            "<disk type='file' device='disk'><driver name='qemu' type='qcow2'/>\
+             <source file='{path}'/><target dev='{target}' bus='virtio'/></disk>"
+        )
+    });
+    let xml = format!(
+        "<domain type='qemu'><name>{NAME}-stale</name><memory unit='MiB'>64</memory>\
+         <os><type machine='q35'>hvm</type></os><devices>{}</devices></domain>",
+        disks.concat()
+    );
+    let vm = TestVm(connect_directly.define_domain_xml(&xml).unwrap());
+    let (connection, _model) = connect();
+    let renamed = || {
+        let plan = block_on(connection.rename_plan(&vm.id(), "any")).unwrap();
+        plan.into_iter().map(|file| file.from).collect::<Vec<_>>()
+    };
+    let kept = || {
+        let plan = block_on(connection.delete_plan(&vm.id())).unwrap();
+        let reasons = plan.files.into_iter().map(|file| file.keep);
+        reasons.collect::<Vec<_>>()
+    };
+    assert_eq!(renamed(), [own.as_str()]);
+
+    // Again, as the renaming has made libvirt look.
+    let last = [path("images/last.qcow2"), path("elsewhere/last.qcow2")];
+    for (old, new) in overlays.iter().zip(&last) {
+        std::fs::rename(old, new).unwrap();
+    }
+    let last = Some(KeepReason::BackingFileOf("last.qcow2".into()));
+    assert_eq!(kept(), [last.clone(), last, None]);
+
+    // Nobody can tell what is on a drive that is not connected, also not when
+    // asked again.
+    std::fs::rename(folder.join("elsewhere"), folder.join("away")).unwrap();
+    for _ in 0..2 {
+        let unknown = KeepReason::UncheckedFiles(format!("{NAME}-elsewhere"));
+        assert_eq!(kept()[2], Some(unknown));
+        assert!(renamed().is_empty());
+    }
+    assert!(elsewhere.0.is_active().unwrap());
+
+    drop((vm, images, elsewhere));
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// libvirt refuses a second pool for the folder of one that is not running.
+#[test]
+#[ignore = "needs QEMU"]
+fn files_in_a_stopped_pool_are_found() {
+    struct TestPool(StoragePool);
+    impl Drop for TestPool {
+        fn drop(&mut self) {
+            let _ = self.0.destroy();
+            let _ = self.0.undefine();
+        }
+    }
+    let folder = std::env::temp_dir().join(format!("{NAME}-stopped"));
+    // From a run that failed.
+    let _ = std::fs::remove_dir_all(&folder);
+    for name in ["pool", "elsewhere", "remote"] {
+        std::fs::create_dir_all(folder.join(name)).unwrap();
+    }
+    let path = |name: &str| folder.join(name).to_str().unwrap().to_owned();
+    let (own, used) = (path("pool/own.qcow2"), path("pool/used.qcow2"));
+    let (other, base) = (path("elsewhere/other.qcow2"), path("elsewhere/base.qcow2"));
+    for file in [&own, &used, &other, &base] {
+        create_image(&[file, "16M"]);
+    }
+    // No VM has this one.
+    create_image(&["-F", "qcow2", "-b", &base, &path("pool/overlay.qcow2")]);
+    let connect_directly = Connect::open(Some(uri().as_str())).unwrap();
+    let pool_name = format!("{NAME}-stopped");
+    let pool = PoolDef::new_directory(&pool_name, &path("pool"));
+    let pool = connect_directly.define_storage_pool_xml(&pool.xml(), 0);
+    let pool = TestPool(pool.unwrap());
+
+    let define = |name: &str, kind: &str, sources: &[String]| {
+        let disks = sources.iter().zip(["vda", "vdb"]).map(|(source, target)| {
+            format!(
+                "<disk type='{kind}' device='disk'><driver name='qemu' type='qcow2'/>\
+                 <source {source}/><target dev='{target}' bus='virtio'/></disk>"
+            )
+        });
+        let xml = format!(
+            "<domain type='qemu'><name>{NAME}-{name}</name><memory unit='MiB'>64</memory>\
+             <os><type machine='q35'>hvm</type></os><devices>{}</devices></domain>",
+            disks.collect::<String>()
+        );
+        TestVm(connect_directly.define_domain_xml(&xml).unwrap())
+    };
+    let file = |path: &str| format!("file='{path}'");
+    let inside = define("inside", "file", &[file(&own), file(&used)]);
+    let outside = define("outside", "file", &[file(&other), file(&base)]);
+    // It names the pool, and not the path.
+    let volume = format!("pool='{pool_name}' volume='used.qcow2'");
+    let by_name = define("by-name", "volume", &[volume]);
+
+    let (connection, mut model) = connect();
+    let plan = |vm: &TestVm| block_on(connection.delete_plan(&vm.id())).unwrap().files;
+    let kept = |vm: &TestVm| plan(vm).into_iter().map(|file| file.keep);
+    let renamed = |vm: &TestVm| {
+        let files = block_on(connection.rename_plan(&vm.id(), "any")).unwrap();
+        files.into_iter().map(|file| file.from).collect::<Vec<_>>()
+    };
+    let used_by = |name: &str| Some(KeepReason::UsedBy(format!("{NAME}-{name}")));
+    assert_eq!(
+        kept(&inside).collect::<Vec<_>>(),
+        [None, used_by("by-name")]
+    );
+    let needed = Some(KeepReason::BackingFileOf("overlay.qcow2".into()));
+    assert_eq!(kept(&outside).collect::<Vec<_>>(), [None, needed]);
+    assert_eq!(kept(&by_name).collect::<Vec<_>>(), [used_by("inside")]);
+    assert_eq!(renamed(&inside), [own.as_str()]);
+    assert_eq!(renamed(&outside), [other.as_str()]);
+    assert!(renamed(&by_name).is_empty());
+
+    // While this one is not mounted, nobody knows what the file is.
+    let remote = format!(
+        "<pool type='netfs'><name>{NAME}-remote</name><source><host name='localhost'/>\
+         <dir path='/none'/></source><target><path>{}</path></target></pool>",
+        path("remote")
+    );
+    let remote = TestPool(
+        connect_directly
+            .define_storage_pool_xml(&remote, 0)
+            .unwrap(),
+    );
+    let volume = format!("pool='{NAME}-remote' volume='any.qcow2'");
+    let hidden = define("hidden", "volume", &[volume]);
+    let unchecked = Some(KeepReason::Unchecked(format!("{NAME}-hidden")));
+    assert_eq!(kept(&outside).next(), Some(unchecked));
+    assert!(renamed(&outside).is_empty());
+    assert_eq!(
+        kept(&hidden).collect::<Vec<_>>(),
+        [Some(KeepReason::OutOfReach)]
+    );
+    drop((hidden, remote));
+
+    let id = inside.id();
+    model.wait_for("the VM", |model, _| model.vms.contains_key(&id));
+    let mut files = plan(&inside);
+    files.truncate(1);
+    let summary = model.vms[&id].clone();
+    conformance::finish(&connection.delete(&summary, files)).unwrap();
+    assert!(!std::path::Path::new(&own).exists());
+    assert!(std::path::Path::new(&used).exists());
+    // Nobody else has the file now.
+    assert_eq!(kept(&by_name).collect::<Vec<_>>(), [None]);
+    assert!(!pool.0.is_active().unwrap());
+
+    drop((inside, outside, by_name, pool));
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// No VM has a disk in the pool, so nothing else leads there.
+#[test]
+#[ignore = "needs QEMU"]
+fn an_overlay_in_a_stopped_pool_protects_its_base() {
+    struct TestPool(StoragePool);
+    impl Drop for TestPool {
+        fn drop(&mut self) {
+            let _ = self.0.destroy();
+            let _ = self.0.undefine();
+        }
+    }
+    let folder = std::env::temp_dir().join(format!("{NAME}-asleep"));
+    // From a run that failed.
+    let _ = std::fs::remove_dir_all(&folder);
+    for name in ["pool", "elsewhere", "mount"] {
+        std::fs::create_dir_all(folder.join(name)).unwrap();
+    }
+    let path = |name: &str| folder.join(name).to_str().unwrap().to_owned();
+    let (base, own) = (path("elsewhere/base.qcow2"), path("elsewhere/own.qcow2"));
+    for file in [&base, &own] {
+        create_image(&[file, "16M"]);
+    }
+    create_image(&["-F", "qcow2", "-b", &base, &path("pool/overlay.qcow2")]);
+
+    let connect_directly = Connect::open(Some(uri().as_str())).unwrap();
+    let define_pool = |xml: &str| {
+        let pool = connect_directly.define_storage_pool_xml(xml, 0);
+        TestPool(pool.unwrap())
+    };
+    let pool_name = format!("{NAME}-asleep");
+    let pool = define_pool(&PoolDef::new_directory(&pool_name, &path("pool")).xml());
+    let disks = [(&base, "vda"), (&own, "vdb")].map(|(path, target)| {
+        format!(
+            "<disk type='file' device='disk'><driver name='qemu' type='qcow2'/>\
+             <source file='{path}'/><target dev='{target}' bus='virtio'/></disk>"
+        )
+    });
+    let xml = format!(
+        "<domain type='qemu'><name>{NAME}-asleep</name><memory unit='MiB'>64</memory>\
+         <os><type machine='q35'>hvm</type></os><devices>{}</devices></domain>",
+        disks.concat()
+    );
+    let vm = TestVm(connect_directly.define_domain_xml(&xml).unwrap());
+    let (connection, _model) = connect();
+    let plans = || {
+        let deleted = block_on(connection.delete_plan(&vm.id())).unwrap().files;
+        let renamed = block_on(connection.rename_plan(&vm.id(), "any")).unwrap();
+        (
+            deleted.into_iter().map(|file| file.keep).collect(),
+            renamed.into_iter().map(|file| file.from).collect(),
+        )
+    };
+    let needed = Some(KeepReason::BackingFileOf("overlay.qcow2".into()));
+    let expected: (Vec<_>, Vec<_>) = (vec![needed.clone(), None], vec![own.clone()]);
+    assert_eq!(plans(), expected);
+    assert!(!pool.0.is_active().unwrap());
+
+    // Such as on a drive that is not connected.
+    let doubt = |name: &str| Some(KeepReason::UncheckedFiles(name.into()));
+    std::fs::rename(path("pool"), path("away")).unwrap();
+    let unknown = doubt(&pool_name);
+    assert_eq!(plans(), (vec![unknown.clone(), unknown], vec![]));
+    std::fs::rename(path("away"), path("pool")).unwrap();
+    assert_eq!(plans(), expected);
+
+    // The app does not mount anything to look into it.
+    let mount_name = format!("{NAME}-mount");
+    let mount = define_pool(&format!(
+        "<pool type='netfs'><name>{mount_name}</name><source><host name='localhost'/>\
+         <dir path='/none'/></source><target><path>{}</path></target></pool>",
+        path("mount")
+    ));
+    assert_eq!(plans(), (vec![needed, doubt(&mount_name)], vec![]));
+    assert!(!mount.0.is_active().unwrap());
+
+    drop((vm, pool, mount));
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// libvirt says nothing about files that it may not read.
+#[test]
+#[ignore = "needs QEMU, and must not run as root"]
+fn an_overlay_that_libvirt_may_not_read_protects_its_base() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let folder = std::env::temp_dir().join(format!("{NAME}-unreadable"));
+    // From a run that failed.
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = |name: &str| folder.join(name).to_str().unwrap().to_owned();
+    let (base, overlay) = (path("base.qcow2"), path("overlay.qcow2"));
+    create_image(&[&base, "16M"]);
+    create_image(&["-F", "qcow2", "-b", &base, &overlay]);
+    let allow = |path: &str, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    allow(&overlay, 0o000);
+    // libvirt leaves these out too, but none of them can be an overlay.
+    std::os::unix::fs::symlink("nowhere", path("a-link")).unwrap();
+    let _socket = std::os::unix::net::UnixListener::bind(path("a-socket")).unwrap();
+    std::fs::write(path("an-empty-file"), "").unwrap();
+    allow(&path("an-empty-file"), 0o000);
+
+    let xml = format!(
+        "<domain type='qemu'><name>{NAME}-unreadable</name><memory unit='MiB'>64</memory>\
+         <os><type machine='q35'>hvm</type></os><devices>\
+         <disk type='file' device='disk'><driver name='qemu' type='qcow2'/>\
+         <source file='{base}'/><target dev='vda' bus='virtio'/></disk></devices></domain>"
+    );
+    let connect_directly = Connect::open(Some(uri().as_str())).unwrap();
+    let vm = TestVm(connect_directly.define_domain_xml(&xml).unwrap());
+    let (connection, _model) = connect();
+    let plans = || {
+        let deleted = block_on(connection.delete_plan(&vm.id())).unwrap();
+        let renamed = block_on(connection.rename_plan(&vm.id(), "any")).unwrap();
+        (deleted.files[0].keep.clone(), renamed.len())
+    };
+    // Outside of the pools, and then in one.
+    let doubt = Some(KeepReason::Unchecked(overlay.clone()));
+    assert_eq!(plans(), (doubt.clone(), 0));
+    let pool = PoolDef::new_directory(&format!("{NAME}-unreadable"), folder.to_str().unwrap());
+    let pool = connect_directly.create_storage_pool_xml(&pool.xml(), 0);
+    let in_pool = plans();
+    pool.unwrap().destroy().unwrap();
+    assert_eq!(in_pool, (doubt, 0));
+
+    allow(&overlay, 0o600);
+    let known = Some(KeepReason::BackingFileOf("overlay.qcow2".into()));
+    assert_eq!(plans(), (known, 0));
+    std::fs::remove_file(&overlay).unwrap();
+    assert_eq!(plans(), (None, 1));
+
+    drop(vm);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// The images are in different folders, and none of them is in a pool.
+#[test]
+#[ignore = "needs QEMU"]
+fn a_chain_of_images_protects_its_base() {
+    let folder = std::env::temp_dir().join(format!("{NAME}-chain"));
+    // From a run that failed.
+    let _ = std::fs::remove_dir_all(&folder);
+    let image = |name: &str, backing: Option<&str>| {
+        let path = folder.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let path = path.to_str().unwrap().to_owned();
+        match backing {
+            Some(backing) => create_image(&["-F", "qcow2", "-b", backing, &path]),
+            None => create_image(&[&path, "16M"]),
+        }
+        path
+    };
+    let base = image("a/base.qcow2", None);
+    let middle = image("b/middle.qcow2", Some(&base));
+    let top = image("c/top.qcow2", Some(&middle));
+    let connect_directly = Connect::open(Some(uri().as_str())).unwrap();
+    let define = |name: &str, path: &str| {
+        let xml = format!(
+            "<domain type='qemu'><name>{NAME}-{name}</name><memory unit='MiB'>64</memory>\
+             <os><type machine='q35'>hvm</type></os><devices><disk type='file' device='disk'>\
+             <driver name='qemu' type='qcow2'/><source file='{path}'/>\
+             <target dev='vda' bus='virtio'/></disk></devices></domain>"
+        );
+        TestVm(connect_directly.define_domain_xml(&xml).unwrap())
+    };
+    let vm = define("chain", &base);
+    let (connection, _model) = connect();
+    let kept = || {
+        let plan = block_on(connection.delete_plan(&vm.id())).unwrap();
+        plan.files[0].keep.clone()
+    };
+    let can_rename = || {
+        let plan = block_on(connection.rename_plan(&vm.id(), "any")).unwrap();
+        !plan.is_empty()
+    };
+    assert_eq!(kept(), None);
+    assert!(can_rename());
+
+    let other = define("chain-top", &top);
+    let needed = Some(KeepReason::BackingFileOf("middle.qcow2".into()));
+    assert_eq!(kept(), needed);
+    assert!(!can_rename());
+
+    // Without the middle, nobody can tell what it needs.
+    let away = folder.join("away.qcow2");
+    std::fs::rename(&middle, &away).unwrap();
+    let unknown = folder.join("b").to_str().unwrap().to_owned();
+    assert_eq!(kept(), Some(KeepReason::UncheckedFiles(unknown)));
+    assert!(!can_rename());
+    std::fs::rename(&away, &middle).unwrap();
+    drop(other);
+
+    // No VM has this one, but it is next to the base.
+    let near = image("a/near.qcow2", Some(&middle));
+    assert_eq!(kept(), needed);
+    std::fs::remove_file(near).unwrap();
+
+    // A disk on the network is no doubt, and a loop has an end.
+    let remote = image("d/remote.qcow2", None);
+    let rebase = |path: &str, format: &str, backing: &str| {
+        let mut command = std::process::Command::new("qemu-img");
+        command.args(["rebase", "-u", "-f", "qcow2", "-F", format, "-b"]);
+        assert!(command.args([backing, path]).status().unwrap().success());
+    };
+    rebase(&remote, "raw", "nbd://localhost/disk");
+    let other = define("chain-top", &remote);
+    assert_eq!(kept(), None);
+    rebase(&remote, "qcow2", &middle);
+    rebase(&middle, "qcow2", &remote);
+    assert_eq!(kept(), None);
+
+    drop((vm, other));
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// On another computer, the app can't resolve links. This one plays the other
+/// computer, through a connection that names a host.
+#[test]
+#[ignore = "needs QEMU and virt-ssh-helper"]
+fn a_link_on_another_computer_protects_a_file() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let folder = std::env::temp_dir().join(format!("{NAME}-links"));
+    // From a run that failed.
+    let _ = std::fs::remove_dir_all(&folder);
+    let path = |name: &str| folder.join(name).to_str().unwrap().to_owned();
+    for name in ["images", "far"] {
+        std::fs::create_dir_all(folder.join(name)).unwrap();
+    }
+    symlink("images", folder.join("link")).unwrap();
+    let own = ["a", "b", "c", "d"].map(|name| path(&format!("images/{name}.qcow2")));
+    for file in own.iter().chain([&path("far/d.qcow2")]) {
+        create_image(&[file, "16M"]);
+    }
+    symlink("../images/c.qcow2", path("far/other.qcow2")).unwrap();
+    let base = path("link/b.qcow2");
+    create_image(&["-F", "qcow2", "-b", &base, &path("images/overlay.qcow2")]);
+
+    let connect_directly = Connect::open(Some(uri().as_str())).unwrap();
+    let define = |name: &str, files: &[String]| {
+        let disks = files.iter().zip(["vda", "vdb", "vdc", "vdd"]);
+        let disks: String = disks
+            .map(|(path, target)| {
+                format!(
+                    "<disk type='file' device='disk'><driver name='qemu' type='qcow2'/>\
+                     <source file='{path}'/><target dev='{target}' bus='virtio'/></disk>"
+                )
+            })
+            .collect();
+        let xml = format!(
+            "<domain type='qemu'><name>{NAME}-{name}</name><memory unit='MiB'>64</memory>\
+             <os><type machine='q35'>hvm</type></os><devices>{disks}</devices></domain>"
+        );
+        TestVm(connect_directly.define_domain_xml(&xml).unwrap())
+    };
+    let one = define("one", &own);
+    let others = ["link/a.qcow2", "far/other.qcow2", "far/d.qcow2"].map(path);
+    let two = define("two", &others);
+
+    let script = folder.join("helper");
+    // libvirt runs it without this variable, and it would find another service.
+    let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_default();
+    let text = format!(
+        "#!/bin/sh\nXDG_RUNTIME_DIR='{runtime}' exec virt-ssh-helper '{}'\n",
+        uri().as_str()
+    );
+    std::fs::write(&script, text).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let remote = format!(
+        "qemu+ext://example.org/session?command={}",
+        script.display()
+    );
+    let kept = |uri: &Uri| {
+        let connection = block_on(LibvirtProvider.connect(uri, AuthBroker::unattended())).unwrap();
+        let plan = block_on(connection.delete_plan(&one.id())).unwrap();
+        let reasons = plan.files.into_iter().map(|file| file.keep);
+        reasons.collect::<Vec<_>>()
+    };
+    let remote = Uri::parse(&remote).unwrap();
+    let used = Some(KeepReason::UsedBy(format!("{NAME}-two")));
+    let base = Some(KeepReason::BackingFileOf("overlay.qcow2".into()));
+    let known = [used.clone(), base, used, None];
+    assert_eq!(kept(&uri()), known);
+    let doubt = Some(KeepReason::Unchecked(format!("{NAME}-two")));
+    let overlay = Some(KeepReason::UncheckedFiles(path("images")));
+    // The last one only has the same name and size.
+    let doubts = [doubt.clone(), overlay, doubt.clone(), None];
+    assert_eq!(kept(&remote), doubts);
+
+    // Now it could have changed between two looks at the same file.
+    two.0.create().unwrap();
+    assert_eq!(kept(&remote)[3], doubt);
+    assert_eq!(kept(&uri()), known);
+
+    drop((one, two));
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// A copy that was made with `virsh dumpxml` and `virsh define`.
+#[test]
+#[ignore = "needs QEMU"]
+fn firmware_settings_stay_for_the_other_vm() {
+    let connect_directly = Connect::open(Some(uri().as_str())).unwrap();
+    let define = |xml: &str| TestVm(connect_directly.define_domain_xml(xml).unwrap());
+    let name = format!("{NAME}-uefi");
+    let vm = define(&format!(
+        "<domain type='qemu'><name>{name}</name><memory unit='MiB'>64</memory>\
+         <os firmware='efi'><type machine='q35'>hvm</type></os><features><acpi/></features></domain>"
+    ));
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    // This creates the file.
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    block_on(connection.power(&id, PowerAction::ForceOff)).unwrap();
+    model.wait_for_state(&id, VmState::Off);
+    let nvram_of = |vm: &TestVm| {
+        let xml = vm.0.xml_desc(sys::VIR_DOMAIN_XML_INACTIVE).unwrap();
+        DomainDef::parse(xml).unwrap().nvram().unwrap().to_owned()
+    };
+    let nvram = nvram_of(&vm);
+    let exists = || std::path::Path::new(&nvram).exists();
+    assert!(exists(), "{nvram}");
+    let xml = vm.0.xml_desc(sys::VIR_DOMAIN_XML_INACTIVE).unwrap();
+    let copy = xml
+        .replace(
+            &format!("<name>{name}</name>"),
+            &format!("<name>{NAME}-copy</name>"),
+        )
+        .replace(&format!("<uuid>{id}</uuid>"), "");
+    let copy = define(&copy);
+    assert_eq!(nvram_of(&copy), nvram);
+
+    let new = format!("{NAME}-new");
+    block_on(connection.rename(&id, &new, Some(NewName::new(&new)))).unwrap();
+    model.wait_for("the pending name", |model, _| {
+        model.vms[&id].pending_rename.is_some()
+    });
+    conformance::finish(&connection.finish_rename(&model.vms[&id])).unwrap();
+    model.wait_for("the new name", |model, _| model.vms[&id].name == new);
+    assert!(exists());
+    assert_eq!(nvram_of(&vm), nvram);
+
+    let plan = block_on(connection.delete_plan(&id)).unwrap();
+    let used = KeepReason::UsedBy(format!("{NAME}-copy"));
+    assert_eq!(plan.files[0].keep, Some(used), "{plan:?}");
+    // What the dialog does if nobody ticks the file.
+    conformance::finish(&connection.delete(&model.vms[&id].clone(), Vec::new())).unwrap();
+    model.wait_for("the removal", |model, _| !model.vms.contains_key(&id));
+    assert!(exists());
+
+    // Now nothing else needs it.
+    let plan = block_on(connection.delete_plan(&copy.id())).unwrap();
+    assert_eq!(plan.files[0].keep, None, "{plan:?}");
+    let summary = model.vms[&copy.id()].clone();
+    conformance::finish(&connection.delete(&summary, plan.files)).unwrap();
+    assert!(!exists());
+}
+
 /// libvirt cannot rename a VM with a saved state.
 #[test]
 #[ignore = "needs QEMU"]
@@ -690,6 +2292,38 @@ fn a_name_waits_for_the_saved_state() {
         let vm = &model.vms[&id];
         vm.name == new && vm.pending_rename.is_none()
     });
+}
+
+#[test]
+#[ignore = "needs QEMU"]
+fn a_restored_vm_keeps_what_changed_while_it_was_saved() {
+    let vm = TestVm::define();
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    block_on(connection.power(&id, PowerAction::Save)).unwrap();
+    model.wait_for("the saved state", |model, _| {
+        let vm = &model.vms[&id];
+        vm.state == VmState::Off && vm.has_saved_state
+    });
+    let new = format!("{NAME}-new");
+    block_on(connection.rename(&id, "Web Shop", Some(NewName::new(&new)))).unwrap();
+    let folder = AppMetadata::Folder(Some("Work".into()));
+    block_on(connection.set_app_metadata(&id, folder)).unwrap();
+    let notes = AppMetadata::Notes(Some("A note".into()));
+    block_on(connection.set_app_metadata(&id, notes)).unwrap();
+
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    let shown = &model.vms[&id];
+    assert_eq!(shown.display_name(), "Web Shop");
+    assert_eq!(shown.folder.as_deref(), Some("Work"));
+    assert_eq!(shown.notes.as_deref(), Some("A note"));
+    assert_eq!(shown.pending_rename.as_ref(), Some(&new));
+    assert!(!shown.pending_changes);
+    let live = shown.data.get::<DomainState>().unwrap().live.as_ref();
+    assert_eq!(live.unwrap().title(), None);
 }
 
 #[test]
@@ -794,9 +2428,11 @@ fn files_get_new_names_with_their_vm() {
     );
 
     let exists = |path: &str| std::path::Path::new(path).exists();
+    let libvirt: &LibvirtConnection = connection.as_any().downcast_ref().unwrap();
     let mut before = NAME;
     // First those with the name of the VM but one, then all.
     for (now, all) in [(new.as_str(), false), (NAME, true)] {
+        let mut open = block_on(libvirt.edit(&id)).unwrap();
         let plan = block_on(connection.rename_plan(&id, now)).unwrap();
         let mut names = NewName::new(now);
         if all {
@@ -809,11 +2445,17 @@ fn files_get_new_names_with_their_vm() {
         model.wait_for("the pending name", |model, _| {
             model.vms[&id].pending_rename.as_deref() == Some(now)
         });
+        // Changes that were open all the time can still be applied.
+        for mut disk in open.definition.disks_mut() {
+            disk.set_serial(Some(now));
+        }
         conformance::finish(&connection.finish_rename(&model.vms[&id])).unwrap();
         model.wait_for("the new name", |model, _| {
             let vm = &model.vms[&id];
             vm.name == now && vm.pending_rename.is_none()
         });
+        block_on(libvirt.apply_changes(&id, open)).unwrap();
+        assert!(definition().disks().all(|disk| disk.serial() == Some(now)));
         for file in &plan {
             let moved = applies(file);
             assert_eq!(moved, all || (file.follows && file.from != own));
@@ -865,6 +2507,9 @@ fn files_get_new_names_with_their_vm() {
         let snapshot = Domain::lookup_snapshot_by_name(&domain, name, 0).unwrap();
         snapshot.revert(0).unwrap();
         run_once(&mut model);
+        // libvirt names the new file of the disk after the current second, and
+        // does not go back to a snapshot if that file is there already.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
     }
     drop(vm);
     std::fs::remove_dir_all(&folder).unwrap();

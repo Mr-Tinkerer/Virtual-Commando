@@ -9,7 +9,7 @@ use virtual_commando_core::{
 };
 
 use super::*;
-use crate::library::{Status, VcVm};
+use crate::library::{Status, VcVm, Work};
 use crate::rename_dialog::VcRenameDialog;
 use crate::{rename_dialog, restart, settings, vm_actions};
 
@@ -240,6 +240,25 @@ fn a_new_name_is_checked_and_waits_for_the_vm() {
 }
 
 #[gtk::test]
+fn a_temporary_vm_only_gets_another_display_name() {
+    let (app, vm) = app_with_vm(VmState::Running, FakeProvider::full_capabilities());
+    app.host.change_vm(&vm.id(), |vm| vm.persistent = false);
+    wait_until(|| !vm.with(|vm| vm.persistent));
+    app.vm_action("rename").activate(None);
+    settle();
+    let dialog = app.dialog().and_downcast::<VcRenameDialog>().unwrap();
+    let imp = dialog.imp();
+    assert!(imp.waits.is_revealed() && imp.waits.title().contains("is temporary"));
+    imp.name_row.set_text("mail");
+    assert_eq!(imp.hint.label(), "Internal name: web");
+    imp.rename.emit_clicked();
+    wait_until(|| vm.display_name() == "mail" && vm.busy().is_none());
+    assert_eq!(app.host.renames(), [None]);
+    // Its internal name stays, so the same name again changes nothing.
+    assert!(!rename_dialog::is_new(&vm, "mail"));
+}
+
+#[gtk::test]
 fn autostart_follows_the_switches() {
     let (app, vm) = app_with_vm(VmState::Off, FakeProvider::full_capabilities());
     let autostart = || vm.with(|vm| vm.autostart);
@@ -281,13 +300,15 @@ fn addresses_show_while_the_vm_runs() {
     wait_until(|| !row.is_visible());
 }
 
-/// Two disks, of which the second is shared, and the UEFI settings.
+/// Three disks, of which the second is shared and the third is missing, the UEFI
+/// settings, and a TPM in a folder with something else.
 fn files() -> DeletePlan {
     let disk = |target: &str, keep| VmFile {
         kind: VmFileKind::Disk(target.into()),
         path: format!("/images/web-{target}.qcow2"),
         size: Some(2 << 30),
         keep,
+        backing: None,
     };
     DeletePlan {
         files: vec![
@@ -299,6 +320,14 @@ fn files() -> DeletePlan {
                 path: "/nvram/web.fd".into(),
                 size: None,
                 keep: None,
+                backing: None,
+            },
+            VmFile {
+                kind: VmFileKind::TpmState,
+                path: "/data/tpm/".into(),
+                size: None,
+                keep: Some(KeepReason::OtherContents(Some("disk.img".into()))),
+                backing: None,
             },
         ],
         snapshots: 1,
@@ -337,7 +366,11 @@ fn deleting_a_vm_lists_its_files() {
     assert!(has_text(&dialog, "Frees 2 GiB"));
     let checks = checks(dialog.upcast_ref());
     let ticked: Vec<bool> = checks.iter().map(CheckButtonExt::is_active).collect();
-    assert_eq!(ticked, [true, false, false, true]);
+    assert_eq!(ticked, [true, false, false, true, false]);
+    assert!(has_text(
+        &dialog,
+        "/data/tpm/\nThe whole folder goes, with everything in it\n“disk.img” is in it too"
+    ));
     assert!(checks[1].is_sensitive() && !checks[2].is_sensitive());
     checks[1].set_active(true);
     assert_eq!(dialog.response_label("delete"), "_Delete VM and 2 Disks");
@@ -354,6 +387,193 @@ fn deleting_a_vm_lists_its_files() {
     assert_eq!(deleted, ["/images/web-vda.qcow2", "/nvram/web.fd"]);
     wait_until(|| app.tabs() == ["Home*"]);
     assert!(!has_text(&app.view, "web no longer exists"));
+}
+
+#[gtk::test]
+fn deleting_asks_again_before_it_forces_the_next_run() {
+    let (app, vm) = app_with_vm(VmState::Running, FakeProvider::full_capabilities());
+    app.vm_action("delete").activate(None);
+    settle();
+    let set_run = |state, run: Option<&str>| {
+        app.host.change_vm(&vm.id(), |vm| {
+            vm.state = state;
+            vm.run = run.map(Into::into);
+        });
+        settle();
+    };
+    let refuses = || {
+        answer(&app, "force-off");
+        assert_eq!(vm.status(), Status::Running);
+        let dialog = app.dialog().expect("the question again");
+        wait_until(|| has_text(&dialog, "“web” Is Still On"));
+    };
+    set_run(VmState::Running, Some("2"));
+    refuses();
+    // libvirt restarted, and gives out the same number again.
+    set_run(VmState::Off, None);
+    set_run(VmState::Running, Some("2"));
+    refuses();
+    // Nobody knows what happened meanwhile.
+    lose_connection_for_a_moment(&app);
+    refuses();
+
+    let files = vm.mark_busy("Renaming…".into());
+    answer(&app, "force-off");
+    assert_eq!(vm.status(), Status::Running);
+    assert!(app.dialog().is_none());
+    drop(files);
+
+    app.vm_action("delete").activate(None);
+    settle();
+    answer(&app, "force-off");
+    wait_until(|| vm.status() == Status::Off);
+}
+
+#[gtk::test]
+fn deleting_waits_for_the_new_names_of_the_files() {
+    let (app, vm) = app_with_vm(VmState::Running, FakeProvider::full_capabilities());
+    let set_files = |name: &str, keep| {
+        let disk = VmFile {
+            kind: VmFileKind::Disk("vda".into()),
+            path: format!("/images/{name}.qcow2"),
+            size: Some(1 << 30),
+            keep,
+            backing: None,
+        };
+        let plan = DeletePlan {
+            files: vec![disk],
+            snapshots: 0,
+        };
+        app.host.set_files(&vm.id(), plan);
+    };
+    app.host
+        .change_vm(&vm.id(), |vm| vm.pending_rename = Some("mail".into()));
+    app.host.hold_renames();
+    set_files("web", Some(KeepReason::Missing));
+    let release = || {
+        // Without the focus, the end of a job is a notification of the
+        // desktop, which the tests don't have.
+        app.window.present();
+        wait_until(|| app.window.is_active());
+        app.host.release_renames();
+    };
+    let ask = || {
+        app.vm_action("delete").activate(None);
+        settle();
+        answer(&app, "force-off");
+        wait_until(|| vm.status() == Status::Off && app.dialog().is_some());
+        // Long enough for a list that does not wait.
+        let start = Instant::now();
+        wait_until(|| start.elapsed() > Duration::from_millis(500));
+    };
+    ask();
+    assert_eq!(vm.busy().as_deref(), Some("Renaming…"));
+    let dialog = app.dialog().and_downcast::<adw::AlertDialog>().unwrap();
+    assert!(!has_text(&dialog, "web.qcow2"));
+    assert!(!dialog.is_response_enabled("delete"));
+
+    set_files("mail", None);
+    release();
+    wait_until(|| has_text(&dialog, "mail.qcow2"));
+    assert_eq!(dialog.response_label("delete"), "_Delete VM and 1 Disk");
+    answer(&app, "cancel");
+
+    // A name that fails does not keep the VM from being deleted.
+    app.host.add_vm("post", VmState::Off);
+    app.host.hold_renames();
+    app.host.change_vm(&vm.id(), |vm| {
+        vm.state = VmState::Running;
+        vm.pending_rename = Some("post".into());
+    });
+    wait_until(|| vm.status() == Status::Running);
+    ask();
+    let dialog = app.dialog().and_downcast::<adw::AlertDialog>().unwrap();
+    assert!(!has_text(&dialog, "mail.qcow2"));
+    release();
+    wait_until(|| has_text(&dialog, "mail.qcow2"));
+}
+
+fn lose_connection_for_a_moment(app: &App) {
+    app.host.lose_connection();
+    wait_until(|| app.connection.state() == ConnectionState::Lost);
+    wait_until(|| app.connection.state() == ConnectionState::Connected);
+    settle();
+}
+
+#[gtk::test]
+fn an_image_stays_with_those_that_are_based_on_it() {
+    let (app, vm) = app_with_vm(VmState::Off, FakeProvider::full_capabilities());
+    let file = |kind, name: &str, keep, backing: Option<&str>| VmFile {
+        kind,
+        path: format!("/images/{name}"),
+        size: Some(1 << 30),
+        keep,
+        backing: backing.map(|name| format!("/images/{name}")),
+    };
+    let image = || VmFileKind::Image("vda".into());
+    let disk = VmFileKind::Disk("vda".into());
+    let plan = DeletePlan {
+        // The order must not matter.
+        files: vec![
+            file(image(), "web.base", Some(KeepReason::BaseImage), None),
+            file(image(), "web.old", None, Some("web.base")),
+            file(image(), "web.one", None, Some("web.old")),
+            file(disk, "web.two", None, Some("web.one")),
+            file(VmFileKind::SnapshotMemory, "web.mem", None, None),
+        ],
+        snapshots: 2,
+    };
+    app.host.set_files(&vm.id(), plan);
+    app.vm_action("delete").activate(None);
+    wait_until(|| {
+        let dialog = app.dialog();
+        dialog.is_some_and(|dialog| has_text(&dialog, "web.two"))
+    });
+    let dialog = app.dialog().and_downcast::<adw::AlertDialog>().unwrap();
+    let checks = checks(dialog.upcast_ref());
+    let state = || -> Vec<_> {
+        let states = checks.iter().map(|it| (it.is_active(), it.is_sensitive()));
+        states.collect()
+    };
+    let (on, off, grey) = ((true, true), (false, true), (false, false));
+    assert_eq!(state(), [off, on, on, on, on]);
+    assert_eq!(dialog.response_label("delete"), "_Delete VM and 3 Disks");
+    assert!(has_text(&dialog, "Frees 4 GiB"));
+    assert!(has_text(
+        &dialog,
+        "Another image of disk vda · 1 GiB · /images/web.old\n“web.one” is based on it and breaks without it"
+    ));
+
+    checks[3].set_active(false);
+    assert_eq!(state(), [grey, grey, grey, off, on]);
+    assert_eq!(dialog.response_label("delete"), "_Delete VM");
+    checks[3].set_active(true);
+    assert_eq!(state(), [grey, grey, off, on, on]);
+    answer(&app, "cancel");
+}
+
+#[gtk::test]
+fn a_crashed_vm_that_is_kept_on_can_be_forced_off() {
+    let (app, vm) = app_with_vm(VmState::Preserved, FakeProvider::full_capabilities());
+    let is_enabled = |name| app.vm_action(name).is_enabled();
+    settle();
+    assert_eq!(vm.status_text(), "Crashed");
+    assert!(has_text(&app.view, "The Virtual Machine Crashed"));
+    assert!(!is_enabled("run") && !is_enabled("start-paused") && !is_enabled("shut-down"));
+    assert!(is_enabled("force-off"));
+
+    // The new name waits until it is off.
+    app.host
+        .change_vm(&vm.id(), |vm| vm.pending_rename = Some("mail".into()));
+    settle();
+    assert_eq!(vm.with(|vm| vm.name.clone()), "web");
+    app.vm_action("delete").activate(None);
+    settle();
+    let dialog = app.dialog().expect("the first question");
+    wait_until(|| has_text(&dialog, "“web” Is Still On"));
+    answer(&app, "force-off");
+    wait_until(|| vm.status() == Status::Off && vm.with(|vm| vm.name == "mail"));
+    wait_until(|| is_enabled("run"));
 }
 
 #[gtk::test]
@@ -447,6 +667,28 @@ fn a_restart_shuts_down_and_starts_again() {
 }
 
 #[gtk::test]
+fn a_temporary_vm_is_not_shut_down_for_a_restart() {
+    let (app, vm) = app_with_vm(VmState::Running, FakeProvider::full_capabilities());
+    app.host.change_vm(&vm.id(), |vm| vm.persistent = false);
+    wait_until(|| !vm.with(|vm| vm.persistent));
+    let was_off = std::rc::Rc::new(std::cell::Cell::new(false));
+    vm.connect_closure(
+        "changed",
+        false,
+        glib::closure_local!(
+            #[strong]
+            was_off,
+            move |vm: VcVm| was_off.set(was_off.get() || vm.status() == Status::Off)
+        ),
+    );
+    restart::restart(&app.view, &vm);
+    wait_until(|| vm.busy().is_none());
+    settle();
+    assert!(!was_off.get());
+    assert_eq!(vm.status(), Status::Running);
+}
+
+#[gtk::test]
 fn a_restart_asks_when_the_guest_does_not_listen() {
     let (app, vm) = app_with_vm(VmState::Running, FakeProvider::full_capabilities());
     let jobs = app.library.jobs().jobs().clone();
@@ -470,6 +712,233 @@ fn a_restart_asks_when_the_guest_does_not_listen() {
     assert_eq!(vm.status(), Status::Running);
 }
 
+/// Clicks an action of the VM, and says yes to its question.
+fn force(app: &App, action: &str, note: &str) {
+    assert!(app.vm_action(action).is_enabled(), "{action} is grey");
+    app.vm_action(action).activate(None);
+    settle();
+    let question = app.dialog().expect("the question");
+    wait_until(|| texts(&question).iter().any(|text| text.contains(note)));
+    answer(app, "go");
+}
+
+#[gtk::test]
+fn a_restarting_vm_can_be_forced() {
+    let (app, vm) = app_with_vm(VmState::Running, FakeProvider::full_capabilities());
+    let jobs = app.library.jobs().jobs().clone();
+    app.host.ignore_shut_down(true);
+    restart::restart(&app.view, &vm);
+    settle();
+    for name in ["shut-down", "reboot", "pause", "save", "delete", "rename"] {
+        assert!(!app.vm_action(name).is_enabled(), "{name}");
+    }
+    // The job goes on with the start.
+    force(&app, "force-off", "The VM then starts again");
+    wait_until(|| jobs.n_items() == 0);
+    assert_eq!(vm.status(), Status::Running);
+
+    // It stays on, so there is nothing to start.
+    restart::restart(&app.view, &vm);
+    settle();
+    force(&app, "force-reset", "This also cancels the restart");
+    wait_until(|| jobs.n_items() == 0 && vm.busy().is_none());
+    assert_eq!(vm.status(), Status::Running);
+    wait_until(|| has_text(&app.view, "Reset “web”. Its new settings keep waiting."));
+    assert!(app.dialog().is_none());
+}
+
+#[gtk::test]
+fn nothing_is_forced_while_the_files_are_in_use() {
+    let (app, vm) = app_with_vm(VmState::Running, FakeProvider::full_capabilities());
+    let forced = || ["force-off", "force-reset"].map(|name| app.vm_action(name).is_enabled());
+    assert_eq!(forced(), [true, true]);
+    app.vm_action("force-off").activate(None);
+    settle();
+    let _asking = vm.mark_busy_with(Work::Asking, "Rebooting…".into());
+    assert_eq!(forced(), [true, true]);
+    let saving = vm.mark_busy_with(Work::Changing, "Suspending…".into());
+    assert_eq!(forced(), [true, false]);
+    drop(saving);
+    let files = vm.mark_busy("Renaming…".into());
+    assert_eq!(forced(), [false, false]);
+    // The question is older than that.
+    answer(&app, "go");
+    assert_eq!(vm.status(), Status::Running);
+    drop(files);
+    assert_eq!(forced(), [true, true]);
+}
+
+#[gtk::test]
+fn an_old_question_does_not_force_the_next_run() {
+    let (app, vm) = app_with_vm(VmState::Running, FakeProvider::full_capabilities());
+    app.vm_action("force-off").activate(None);
+    settle();
+    app.host.change_vm(&vm.id(), |vm| vm.run = Some("2".into()));
+    wait_until(|| vm.with(|vm| vm.run.as_deref() == Some("2")));
+    answer(&app, "go");
+    assert_eq!(vm.status(), Status::Running);
+
+    // It has the same number after libvirt restarted.
+    app.vm_action("force-off").activate(None);
+    settle();
+    lose_connection_for_a_moment(&app);
+    answer(&app, "go");
+    assert_eq!(vm.status(), Status::Running);
+}
+
+#[gtk::test]
+fn a_question_about_the_guest_ends_with_the_connection() {
+    let (app, vm) = app_with_vm(VmState::Running, FakeProvider::full_capabilities());
+    app.host.ignore_shut_down(true);
+    let patience = Duration::from_secs(2);
+    let work = vm_actions::power_with(&app.view, &vm, PowerAction::ShutDown, patience);
+    glib::spawn_future_local(work);
+    wait_until(|| app.dialog().is_some());
+    lose_connection_for_a_moment(&app);
+    assert!(app.dialog().is_none());
+    assert_eq!(vm.status(), Status::Running);
+}
+
+/// Moves the only tab to a window of its own.
+fn detach_tab(app: &App) -> VcMainView {
+    let page = app.view.imp().tab_view.selected_page().unwrap();
+    app.view.detach(&page);
+    settle();
+    let view = app.view.views().pop().unwrap();
+    assert!(view.is_detached());
+    view
+}
+
+fn move_back(app: &App, view: VcMainView) {
+    let page = view.imp().tab_view.selected_page().unwrap();
+    view.attach(&page);
+    drop((page, view));
+    wait_until(|| app.view.views().len() == 1);
+}
+
+#[gtk::test]
+fn the_question_about_a_guest_comes_after_its_window_is_gone() {
+    let (app, vm) = app_with_vm(VmState::Running, FakeProvider::full_capabilities());
+    app.host.ignore_shut_down(true);
+    let patience = Duration::from_millis(500);
+    let is_asked = || app.dialog().is_some();
+
+    // The tab moves back.
+    let view = detach_tab(&app);
+    let work = vm_actions::power_with(&view, &vm, PowerAction::ShutDown, patience);
+    glib::spawn_future_local(work);
+    settle();
+    move_back(&app, view);
+    wait_until(is_asked);
+    answer(&app, "stop");
+    wait_until(|| !is_asked());
+
+    // The window closes, and the tab with it.
+    let view = detach_tab(&app);
+    restart::restart_with(&view, &vm, patience);
+    settle();
+    view.window().unwrap().close();
+    drop(view);
+    wait_until(is_asked);
+    answer(&app, "stop");
+    let jobs = app.library.jobs().jobs().clone();
+    wait_until(|| jobs.n_items() == 0 && vm.busy().is_none());
+    assert_eq!(vm.status(), Status::Running);
+}
+
+#[gtk::test]
+fn the_question_about_a_guest_moves_when_its_window_goes() {
+    let (app, vm) = app_with_vm(VmState::Running, FakeProvider::full_capabilities());
+    app.host.ignore_shut_down(true);
+    let view = detach_tab(&app);
+    let patience = Duration::from_millis(100);
+    let work = vm_actions::power_with(&view, &vm, PowerAction::ShutDown, patience);
+    glib::spawn_future_local(work);
+    let window = view.window().and_downcast::<adw::ApplicationWindow>();
+    let window = window.expect("our window");
+    wait_until(|| window.visible_dialog().is_some());
+    assert!(app.dialog().is_none());
+    // Such as when its tab is dropped in the main window.
+    window.destroy();
+    drop((window, view));
+    wait_until(|| app.dialog().is_some());
+    answer(&app, "force");
+    wait_until(|| vm.status() == Status::Off);
+}
+
+#[gtk::test]
+fn an_error_comes_after_the_window_of_its_vm_is_gone() {
+    let (app, vm) = app_with_vm(VmState::Running, FakeProvider::full_capabilities());
+    let view = detach_tab(&app);
+    let work = vm_actions::power(&view, &vm, PowerAction::Start);
+    move_back(&app, view);
+    glib::spawn_future_local(work);
+    wait_until(|| app.dialog().is_some());
+}
+
+#[gtk::test]
+fn a_guest_that_does_not_listen_can_be_forced() {
+    let (app, vm) = app_with_vm(VmState::Running, FakeProvider::full_capabilities());
+    app.host.ignore_shut_down(true);
+    let ask = |action| {
+        let patience = Duration::from_millis(100);
+        let work = vm_actions::power_with(&app.view, &vm, action, patience);
+        glib::spawn_future_local(work);
+    };
+    let is_asked = || app.dialog().is_some();
+    let wait_a_moment = || {
+        let end = std::time::Instant::now() + Duration::from_millis(700);
+        wait_until(|| std::time::Instant::now() > end);
+    };
+
+    ask(PowerAction::ShutDown);
+    wait_until(is_asked);
+    wait_until(|| has_text(&app.dialog().unwrap(), "“web” Does Not Shut Down"));
+    assert!(vm_actions::is_ready(&vm));
+    answer(&app, "wait");
+    wait_until(is_asked);
+    answer(&app, "stop");
+    wait_a_moment();
+    assert!(!is_asked());
+    assert_eq!(vm.status(), Status::Running);
+
+    // A reset ends a restart, and the VM stays on.
+    ask(PowerAction::Reboot);
+    wait_until(is_asked);
+    wait_until(|| has_text(&app.dialog().unwrap(), "“web” Does Not Restart"));
+    let reboots = vm.reboots();
+    answer(&app, "force");
+    wait_until(|| vm.reboots() == reboots + 1);
+    wait_a_moment();
+    assert!(!is_asked());
+    assert_eq!(vm.status(), Status::Running);
+
+    // The newer request counts, and only one question comes.
+    ask(PowerAction::Reboot);
+    ask(PowerAction::ShutDown);
+    wait_until(is_asked);
+    wait_until(|| has_text(&app.dialog().unwrap(), "“web” Does Not Shut Down"));
+    answer(&app, "force");
+    wait_until(|| vm.status() == Status::Off);
+    wait_a_moment();
+    assert!(!is_asked());
+
+    // A guest that listens is left alone.
+    app.host.ignore_shut_down(false);
+    app.vm_action("run").activate(None);
+    wait_until(|| vm.status() == Status::Running && vm.busy().is_none());
+    ask(PowerAction::Reboot);
+    wait_a_moment();
+    assert!(!is_asked());
+
+    // The question goes away when the guest makes it after all.
+    app.host.ignore_shut_down(true);
+    ask(PowerAction::ShutDown);
+    wait_until(is_asked);
+    app.host.change_vm(&vm.id(), |vm| vm.state = VmState::Off);
+    wait_until(|| !is_asked());
+}
+
 #[gtk::test]
 fn shortcuts_do_not_reach_a_vm_behind_the_welcome_page() {
     let (app, _vm) = app_with_vm(VmState::Running, FakeProvider::full_capabilities());
@@ -489,6 +958,7 @@ fn other_names_only_change_after_a_question() {
         path: path.into(),
         size: None,
         keep: None,
+        backing: None,
     };
     let rename = |name: &str| rename_dialog::rename(&app.view, &vm, name);
     let last = || app.host.renames().last().cloned().flatten();

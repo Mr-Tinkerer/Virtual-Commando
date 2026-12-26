@@ -15,19 +15,21 @@ use virt::error::{Error, ErrorNumber};
 use virt::sys;
 use virtual_commando_core::{ErrorKind, FixIt, VcError};
 use virtual_commando_xml::{
-    CharDevice, CharKind, DeviceRef, Disk, DiskSource, DomainDef, Element, Graphics, HostDevice,
-    Input, Interface, NicSource, UsbDevice,
+    Audio, AudioKind, CharDevice, CharKind, DeviceRef, Disk, DiskSource, DomainDef, Element,
+    Graphics, HostDevice, Input, Interface, NicSource, UsbDevice,
 };
 
 use crate::domain::definition;
 use crate::error::{FIX_SETTINGS, detail};
-use crate::options::usb_devices;
+use crate::options::{pulse_socket, usb_devices};
 use crate::raw;
+use crate::setup::{KvmDevice, kvm_device};
 
 /// `None` when the reason is not one of the usual ones.
 pub fn explain(connect: &Connect, domain: &Domain, error: &Error) -> Option<VcError> {
     let definition = definition(domain, sys::VIR_DOMAIN_XML_INACTIVE).ok()?;
     let is_local = connect.uri().is_ok_and(|uri| uri.contains(":///"));
+    let is_system = connect.uri().is_ok_and(|uri| uri.contains("/system"));
     let reason = definition
         .device_refs()
         .find_map(|(place, device)| match place.tag.as_str() {
@@ -41,11 +43,17 @@ pub fn explain(connect: &Connect, domain: &Domain, error: &Error) -> Option<VcEr
             "serial" | "parallel" | "console" | "redirdev" if is_local => {
                 other_end(&CharDevice(device), &place)
             }
+            "audio" => {
+                let socket = pulse_socket(&connect.uri().unwrap_or_default());
+                pulse_audio(&Audio(device), error.message(), socket, &place)
+            }
             "hostdev" => usb(connect, &HostDevice(device), &place),
             _ => None,
         })
         .or_else(|| kvm(&definition).filter(|_| is_local))
-        .or_else(|| from_qemu(error.message()));
+        .or_else(|| no_access(&definition, error.message(), is_system))
+        .or_else(|| no_access_to_other_file(error.message()))
+        .or_else(|| from_qemu(&without_own_names(&definition, error.message())));
     reason.map(|reason| reason.with_detail(detail(error)))
 }
 
@@ -109,10 +117,14 @@ fn network(connect: &Connect, nic: &Interface<&Element>, place: &DeviceRef) -> O
                 "Choose another network, or start this one with “virsh -c {uri} net-start {name}”.",
             ),
         ),
-        Err(error) if error.code().is(ErrorNumber::NoNetwork) => (
-            gettext("The virtual network “{name}” does not exist."),
-            gettext("Choose another network."),
-        ),
+        Err(error) if error.code().is(ErrorNumber::NoNetwork) => {
+            // Without this, a report could not hide the name in the text.
+            tracing::debug!(name, "network missing");
+            (
+                gettext("The virtual network “{name}” does not exist."),
+                gettext("Choose another network."),
+            )
+        }
         Err(_) => return None,
     };
     // Without it, virsh may look at the networks of the user's own VMs.
@@ -198,18 +210,181 @@ fn usb(connect: &Connect, device: &HostDevice<&Element>, place: &DeviceRef) -> O
     })
 }
 
+/// Without a server, QEMU looks for `XDG_RUNTIME_DIR`, which libvirt does not
+/// pass on. `socket` is what to enter, if that is known.
+fn pulse_audio(
+    audio: &Audio<&Element>,
+    message: &str,
+    socket: Option<String>,
+    place: &DeviceRef,
+) -> Option<VcError> {
+    let has_server = audio.element().get("@serverName").is_some();
+    let is_this = audio.kind() == Some(AudioKind::PulseAudio) && !has_server;
+    if !is_this || !message.contains("XDG_RUNTIME_DIR") {
+        return None;
+    }
+    let text = match socket {
+        Some(socket) => {
+            gettext("Enter “{path}” as the server, or choose PipeWire in “Plays through”.")
+                .replace("{path}", &socket)
+        }
+        None => gettext(
+            "Enter the server, such as “/run/user/1000/pulse/native” for the user with the ID 1000 on the host. Or choose another way in “Plays through”.",
+        ),
+    };
+    Some(settings(
+        gettext(
+            "The virtual machine plays its sound through PulseAudio, but QEMU does not know where to find it.",
+        ),
+        text,
+        place,
+    ))
+}
+
 fn kvm(definition: &DomainDef) -> Option<VcError> {
     let needs_it = definition.element().attribute("type") == Some("kvm");
-    (needs_it && !Path::new("/dev/kvm").exists()).then(|| {
+    (needs_it && kvm_device(Path::new("/")) == KvmDevice::Missing).then(|| {
         failed(gettext(
             "This computer has no hardware acceleration for virtual machines. Turn on virtualization in its firmware settings.",
         ))
     })
 }
 
+fn not_allowed(path: &str) -> String {
+    gettext("QEMU may not use “{path}”, which the virtual machine needs.").replace("{path}", path)
+}
+
+fn give_access() -> String {
+    gettext(
+        "Give the user that QEMU runs as access to it and to all folders above it. For “User VMs” that is you, otherwise often “qemu” or “libvirt-qemu”.",
+    )
+}
+
+/// QEMU may not use an image, a socket, a device or a folder of the host. The
+/// definition says what it is for, because the messages are the same for all
+/// of them. libvirt looks at images itself before it starts QEMU.
+fn no_access(definition: &DomainDef, message: &str, is_system: bool) -> Option<VcError> {
+    let mut denied = message
+        .lines()
+        .filter(|line| line.contains("Permission denied"));
+    denied.find_map(|line| {
+        let is_socket = line.contains("Failed to connect to");
+        let mut devices = definition.device_refs();
+        let (place, path) = devices.find_map(|(place, device)| {
+            let path = path_in(device, line)?;
+            Some((place, path))
+        })?;
+        // libvirt names the disk's own image too, but that one is fine.
+        let base = line
+            .split_once("backing file '")
+            .and_then(|(_, rest)| rest.split_once("' of storage file '"))
+            .map(|(base, _)| base);
+        let summary = if is_socket {
+            gettext(
+                "The virtual machine connects to another program through the socket “{path}”, but QEMU may not use it.",
+            )
+            .replace("{path}", &path)
+        } else {
+            not_allowed(base.unwrap_or(&path))
+        };
+        // A base image has to stay where the other image expects it.
+        let can_move = place.tag == "disk"
+            && is_system
+            && !is_socket
+            && base.is_none()
+            && !path.starts_with("/dev/");
+        let text = if can_move {
+            gettext(
+                "Images in your home folder often have this problem. Move it to a storage pool, such as /var/lib/libvirt/images, and choose it again.",
+            )
+        } else {
+            give_access()
+        };
+        Some(settings(summary, text, &place))
+    })
+}
+
+/// For a file that is not in the definition, such as the base of an image. For
+/// user VMs, the message does not say which disk needs it.
+fn no_access_to_other_file(message: &str) -> Option<VcError> {
+    let path = message.lines().find_map(|line| {
+        let (_, rest) = line
+            .split_once("Failed to open file '")
+            .or_else(|| line.split_once("Could not open '"))?;
+        Some(rest.split_once("': Permission denied")?.0)
+    })?;
+    Some(failed(format!("{} {}", not_allowed(path), give_access())))
+}
+
+/// The path in the settings of a device that `line` is about.
+fn path_in(element: &Element, line: &str) -> Option<String> {
+    let text = element.text();
+    let mut values = element
+        .attributes()
+        .map(|(_, value)| value)
+        .chain([text.trim()]);
+    let is_meant = |path: &&str| {
+        path.starts_with('/')
+            && (line.contains(&format!("'{path}'")) || line.contains(&format!(" {path}: ")))
+    };
+    values.find(is_meant).map(str::to_owned).or_else(|| {
+        let mut children = element.elements();
+        children.find_map(|child| path_in(child, line))
+    })
+}
+
+/// The message without the names and paths that the user chose, because they
+/// can be the same as a word that `from_qemu` looks for.
+fn without_own_names(definition: &DomainDef, message: &str) -> String {
+    fn collect(element: &Element, found: &mut Vec<String>) {
+        let text = element.text();
+        let values = element.attributes().map(|(_, value)| value);
+        for value in values.chain([text.trim()]) {
+            // Devices of the host and programs have names that say something.
+            if value.starts_with('/') {
+                if value != "/" && !value.starts_with("/dev") && element.name() != "binary" {
+                    found.push(value.to_owned());
+                }
+            } else if !value.is_empty() && matches!(element.name(), "name" | "source") {
+                found.push(format!("'{value}'"));
+            }
+        }
+        element.elements().for_each(|child| collect(child, found));
+    }
+    let mut own = Vec::new();
+    collect(definition.element(), &mut own);
+    // A folder can be the start of another path.
+    own.sort_by_key(|value| std::cmp::Reverse(value.len()));
+    own.iter()
+        .fold(message.to_owned(), |text, value| text.replace(value, "…"))
+}
+
+/// Whether the message is about this program. Other words can contain its
+/// name, such as “passthrough”, and so can names of files and folders.
+fn is_about(message: &str, program: &str) -> bool {
+    let is_name = |c: char| c.is_alphanumeric() || "_-.".contains(c);
+    let is_word = message.match_indices(program).any(|(start, _)| {
+        let before = message[..start].chars().next_back();
+        let mut after = message[start + program.len()..].chars();
+        let ends = match after.next() {
+            Some('.') => !after.next().is_some_and(is_name),
+            next => !next.is_some_and(|c| is_name(c) || c == '/'),
+        };
+        ends && !before.is_some_and(|c| is_name(c) || c == '=')
+    });
+    // The folders for the sockets, data and logs of the programs that libvirt
+    // starts.
+    let folders = ["libvirt", "libvirt/qemu", "libvirt/qemu/run", "var/log"];
+    is_word
+        || folders
+            .iter()
+            .any(|folder| message.contains(&format!("/{folder}/{program}/")))
+}
+
 /// libvirt runs QEMU in English, so its messages are always the same.
 fn from_qemu(message: &str) -> Option<VcError> {
     let has = |text| message.contains(text);
+    let is_about = |program| is_about(message, program);
     let text = if has("spice graphics are not supported") {
         gettext(
             "QEMU on this computer has no support for SPICE, which shows the screen of this virtual machine. Install the package for it. On Ubuntu and Debian, that is qemu-system-modules-spice.",
@@ -218,17 +393,24 @@ fn from_qemu(message: &str) -> Option<VcError> {
         gettext("The computer does not have enough free memory for this virtual machine.")
     } else if has("Failed to get \"write\" lock") || has("Failed to get shared \"write\" lock") {
         gettext("Another virtual machine or program already uses one of the disk images.")
-    } else if has("Could not open") && has("Permission denied") {
-        gettext(
-            "QEMU may not open one of the disk images. Images in your home folder often have this problem. Move it to a storage pool, such as /var/lib/libvirt/images.",
-        )
-    } else if has("virtiofsd") || has("id=chr-vu-fs") {
+    } else if has("CPU mode '") && has("is not supported by hypervisor") {
+        let error = failed(gettext(
+            "This computer cannot provide the kind of processor that the virtual machine uses.",
+        ));
+        return Some(error.with_fix(FixIt {
+            id: FIX_SETTINGS,
+            text: gettext(
+                "Choose another one under “Processor”, such as “Default”. “Same as the host” only works with hardware acceleration (KVM).",
+            ),
+            page: Some("cpu".into()),
+        }));
+    } else if is_about("virtiofsd") || has("id=chr-vu-fs") {
         return Some(settings(
             gettext("The program for shared folders (virtiofsd) stopped with a problem."),
             gettext("Check that the folder exists, or choose the method “9p”."),
             &DeviceRef::new("filesystem", 0),
         ));
-    } else if has("passt") {
+    } else if is_about("passt") {
         return Some(settings(
             gettext("The program for user mode networking (passt) stopped with a problem."),
             gettext("Choose “slirp” as the program, or another connection."),
@@ -252,7 +434,7 @@ fn from_qemu(message: &str) -> Option<VcError> {
             gettext("Turn the TPM on in the firmware settings, or choose the type “Emulated”."),
             &DeviceRef::new("tpm", 0),
         ));
-    } else if has("-chardev") && has("Failed to connect to") {
+    } else if has("-chardev") && has("Failed to connect to") && !has("Permission denied") {
         gettext(
             "The virtual machine connects to another program, but nothing answers there. Start that program first.",
         )
@@ -262,7 +444,7 @@ fn from_qemu(message: &str) -> Option<VcError> {
             gettext("Choose the model “PCI” for the others."),
             &DeviceRef::new("serial", 4),
         ));
-    } else if has("swtpm") {
+    } else if is_about("swtpm") || is_about("swtpm_setup") {
         return Some(settings(
             gettext("The program for the emulated TPM (swtpm) reported a problem."),
             gettext("Check where the TPM stores its data and its profile under Advanced."),
@@ -398,17 +580,252 @@ mod tests {
     }
 
     #[test]
+    fn pulseaudio_without_a_server_is_explained() {
+        let check = |audio: &str, message: &str, socket: Option<&str>| {
+            let audio = Element::parse(audio).unwrap();
+            let socket = socket.map(str::to_owned);
+            pulse_audio(&Audio(&audio), message, socket, &place("audio"))
+        };
+        let message = "qemu-system-x86_64: XDG_RUNTIME_DIR not set";
+        let audio = "<audio id='2' type='pulseaudio'/>";
+        for (socket, wanted) in [(Some("/a/pulse/native"), "/a/pulse/native"), (None, "1000")] {
+            let error = check(audio, message, socket).unwrap();
+            assert_eq!(page(&error), Some("audio 1"));
+            assert!(error.fix().unwrap().text.contains(wanted));
+        }
+        assert_eq!(check(audio, "something else", None), None);
+        for other in [
+            "<audio id='1' type='pulseaudio' serverName='a'/>",
+            "<audio id='1' type='sdl'/>",
+        ] {
+            assert_eq!(check(other, message, None), None);
+        }
+    }
+
+    /// The messages are from QEMU 10.2 and libvirt 12.0.
+    #[test]
+    fn a_missing_permission_is_explained() {
+        let unix = "<source type='unix' mode='connect' path='/a/b.sock'/>";
+        let check = |device: &str, message: &str| {
+            let xml = format!(
+                "<domain><devices><tpm><backend type='emulator'/></tpm>\
+                 <disk type='file'><source file='/a/b'/></disk>{device}</devices></domain>"
+            );
+            let message = format!("internal error: process exited\nqemu: {message}\n");
+            no_access(&DomainDef::parse(&xml).unwrap(), &message, true)
+        };
+        let socket = |id: &str| {
+            format!(
+                "-chardev socket,id={id},path=/a/b.sock: Failed to connect to '/a/b.sock': Permission denied"
+            )
+        };
+        for (device, message, wanted) in [
+            (
+                format!("<tpm><backend type='external'>{unix}</backend></tpm>"),
+                socket("chrtpm"),
+                "tpm 1",
+            ),
+            (
+                format!("<serial type='unix'>{unix}</serial>"),
+                socket("charserial0"),
+                "serial 0",
+            ),
+            (
+                format!("<channel type='unix'>{unix}</channel>"),
+                socket("charchannel0"),
+                "channel 0",
+            ),
+            (
+                format!("<interface type='vhostuser'>{unix}</interface>"),
+                socket("charnet0"),
+                "interface 0",
+            ),
+            (
+                "<filesystem><source socket='/a/b.sock'/></filesystem>".into(),
+                socket("chr-vu-fs0"),
+                "filesystem 0",
+            ),
+            (
+                format!("<disk type='vhostuser'>{unix}</disk>"),
+                socket("chr-vu-virtio-disk0"),
+                "disk 1",
+            ),
+        ] {
+            let error = check(&device, &message).unwrap();
+            assert_eq!(page(&error), Some(wanted));
+            assert!(error.summary().contains("socket “/a/b.sock”"), "{device}");
+            assert!(error.fix().unwrap().text.contains("folders above it"));
+            // It is not running, which has another explanation.
+            let refused = message.replace("Permission denied", "Connection refused");
+            assert_eq!(check(&device, &refused), None);
+        }
+        for (device, message, wanted) in [
+            (
+                "<input type='evdev'><source dev='/dev/x'/></input>",
+                "Could not open '/dev/x': Permission denied",
+                "input 0",
+            ),
+            (
+                "<serial type='dev'><source path='/dev/x'/></serial>",
+                "-chardev serial,id=charserial0,path=/dev/x: Could not open '/dev/x': Permission denied",
+                "serial 0",
+            ),
+            (
+                "<rng><backend model='random'>/dev/x</backend></rng>",
+                "Could not open '/dev/x': Permission denied",
+                "rng 0",
+            ),
+            (
+                "<tpm><backend type='passthrough'><device path='/dev/x'/></backend></tpm>",
+                "Could not open TPM device /dev/x: Permission denied",
+                "tpm 1",
+            ),
+            (
+                "<filesystem><source dir='/dev/x'/><target dir='x'/></filesystem>",
+                "cannot initialize fsdev 'fsdev-fs0': failed to open '/dev/x': Permission denied",
+                "filesystem 0",
+            ),
+        ] {
+            let error = check(device, message).unwrap();
+            assert_eq!(page(&error), Some(wanted));
+            assert!(error.summary().contains("“/dev/x”"), "{device}");
+        }
+        assert_eq!(check("", &socket("other")), None);
+        assert_eq!(from_qemu(&socket("other")), None);
+    }
+
+    /// The messages are from QEMU 10.2 and libvirt 12.0.
+    #[test]
+    fn an_image_without_permission_is_explained() {
+        let definition = DomainDef::parse(
+            "<domain><devices>\
+             <disk type='file' device='cdrom'><source file='/a/cd.iso'/></disk>\
+             <disk type='file'><source file='/a/b.qcow2'/></disk>\
+             <disk type='block'><source dev='/dev/x'/></disk>\
+             </devices></domain>",
+        )
+        .unwrap();
+        for (message, path, wanted, can_move) in [
+            (
+                "Cannot access storage file '/a/b.qcow2' (as uid:64055, gid:992): Permission denied",
+                "/a/b.qcow2",
+                "disk 1",
+                true,
+            ),
+            (
+                "Failed to open file '/a/b.qcow2': Permission denied",
+                "/a/b.qcow2",
+                "disk 1",
+                true,
+            ),
+            (
+                "-blockdev {\"filename\":\"/a/cd.iso\"}: Could not open '/a/cd.iso': Permission denied",
+                "/a/cd.iso",
+                "disk 0",
+                true,
+            ),
+            (
+                "Cannot access backing file '/a/base.qcow2' of storage file '/a/b.qcow2' (as uid:64055, gid:992): Permission denied",
+                "/a/base.qcow2",
+                "disk 1",
+                false,
+            ),
+            (
+                "Could not open '/dev/x': Permission denied",
+                "/dev/x",
+                "disk 2",
+                false,
+            ),
+        ] {
+            for is_system in [true, false] {
+                let error = no_access(&definition, message, is_system).unwrap();
+                assert!(error.summary().contains(&format!("“{path}”")), "{message}");
+                assert_eq!(page(&error), Some(wanted), "{message}");
+                let is_moved = error.fix().unwrap().text.contains("storage pool");
+                assert_eq!(is_moved, can_move && is_system, "{message}");
+            }
+            let missing = message.replace("Permission denied", "No such file or directory");
+            assert_eq!(no_access(&definition, &missing, true), None);
+        }
+
+        // Of a user VM, whose definition does not have the base image.
+        let base = "Failed to open file '/a/base.qcow2': Permission denied";
+        assert_eq!(no_access(&definition, base, false), None);
+        let error = no_access_to_other_file(base).unwrap();
+        assert!(error.summary().contains("“/a/base.qcow2”"));
+        assert_eq!(error.fix(), None);
+        assert_eq!(no_access_to_other_file("Permission denied"), None);
+    }
+
+    /// The messages are from QEMU 10.2 and libvirt 12.0.
+    #[test]
+    fn similar_words_and_own_names_are_no_reason() {
+        for message in [
+            "host doesn't support passthrough of host PCI devices",
+            "Cannot access backing file '/data/passt/base.qcow2' of storage file",
+            "unable to open /data/swtpm.img: No such file or directory",
+            "-name guest=virtiofsd,debug-threads=on: something new",
+        ] {
+            assert_eq!(from_qemu(message), None, "{message}");
+        }
+        for (message, wanted) in [
+            ("Could not start 'passt': exitstatus: 1", "interface 0"),
+            ("Could not get process ID of passt", "interface 0"),
+            (
+                "-netdev stream,addr.path=/run/libvirt/qemu/passt/1-a-net0.socket: Failed to connect",
+                "interface 0",
+            ),
+            ("virtiofsd died unexpectedly", "filesystem 0"),
+            (
+                "cannot create directory '/var/lib/libvirt/swtpm/a/tpm2': No space left on device",
+                "tpm 0",
+            ),
+            ("swtpm died and reported: something", "tpm 0"),
+            ("Child process (/usr/bin/swtpm socket) failed", "tpm 0"),
+        ] {
+            let error = from_qemu(message).unwrap();
+            assert_eq!(page(&error), Some(wanted), "{message}");
+        }
+
+        let definition = DomainDef::parse(
+            "<domain><name>swtpm</name><devices>\
+             <disk><source file='/data/OpenGL/passt'/></disk>\
+             <filesystem><source dir='/data'/></filesystem>\
+             <interface><source network='virtiofsd'/><backend type='passt'/></interface>\
+             <graphics><gl rendernode='/dev/dri/renderD128'/></graphics>\
+             </devices></domain>",
+        )
+        .unwrap();
+        let check = |message: &str| from_qemu(&without_own_names(&definition, message));
+        for message in [
+            "domain 'swtpm' has a new problem",
+            "Could not read '/data/OpenGL/passt': Input/output error",
+            "network 'virtiofsd' has a new problem",
+        ] {
+            assert_eq!(check(message), None, "{message}");
+        }
+        for (message, wanted) in [
+            ("Could not start 'passt': exitstatus: 1", "interface 0"),
+            ("cannot open '/dev/dri/renderD128'", "graphics 0"),
+        ] {
+            assert_eq!(page(&check(message).unwrap()), Some(wanted), "{message}");
+        }
+    }
+
+    #[test]
     fn messages_of_qemu_are_explained() {
         let lock = "Failed to get \"write\" lock\nIs another process using the image [a.qcow2]?";
         assert!(from_qemu(lock).is_some());
         let refused = "-chardev socket,id=charredir0: Failed to connect to '127.0.0.1:4557'";
         assert!(from_qemu(refused).is_some());
-        let denied = "Could not open '/home/me/a.qcow2': Permission denied";
-        assert!(from_qemu(denied).is_some());
         for (message, wanted) in [
             (
                 "Could not run '/usr/bin/swtpm_setup'. exitstatus: 1",
                 "tpm 0",
+            ),
+            (
+                "unsupported configuration: CPU mode 'host-passthrough' for x86_64 qemu domain on x86_64 host is not supported by hypervisor",
+                "cpu",
             ),
             ("Unknown audio driver `pipewire'. Perhaps", "audio 0"),
             ("need rutabaga or udmabuf for blob resources", "video 0"),

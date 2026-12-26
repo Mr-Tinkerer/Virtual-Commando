@@ -111,6 +111,9 @@ impl Model {
             ModelUpdate::Removed(id) => {
                 assert!(self.vms.remove(id).is_some(), "{id} was never added");
             }
+            ModelUpdate::Rebooted(id) => {
+                assert!(self.vms.contains_key(id), "{id} was never added");
+            }
             ModelUpdate::ConnectionLost(error) => {
                 panic!("the connection was lost: {}", error.full_text())
             }

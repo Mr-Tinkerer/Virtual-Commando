@@ -14,6 +14,8 @@ pub enum Status {
     Suspended,
     Off,
     Crashed,
+    /// Crashed too, but still on, see `VmState::Preserved`.
+    Preserved,
     Unknown,
 }
 
@@ -27,8 +29,16 @@ impl Status {
             VmState::Off | VmState::Crashed if vm.has_saved_state => Self::Suspended,
             VmState::Off => Self::Off,
             VmState::Crashed => Self::Crashed,
+            VmState::Preserved => Self::Preserved,
             VmState::Unknown => Self::Unknown,
         }
+    }
+
+    /// Whether the last picture of its screen still says something about it. A
+    /// suspended VM goes on from there, and after a crash it can show what went
+    /// wrong.
+    pub fn has_picture(self) -> bool {
+        self != Self::Off
     }
 
     pub fn text(self) -> String {
@@ -39,7 +49,7 @@ impl Status {
             Self::ShuttingDown => gettext("Shutting down"),
             Self::Suspended => gettext("Suspended"),
             Self::Off => gettext("Shut off"),
-            Self::Crashed => gettext("Crashed"),
+            Self::Crashed | Self::Preserved => gettext("Crashed"),
             Self::Unknown => gettext("Unknown state"),
         }
     }
@@ -51,7 +61,7 @@ impl Status {
             Self::Paused | Self::Asleep | Self::ShuttingDown => "paused",
             Self::Suspended => "suspended",
             Self::Off | Self::Unknown => "off",
-            Self::Crashed => "crashed",
+            Self::Crashed | Self::Preserved => "crashed",
         }
     }
 
@@ -67,7 +77,7 @@ impl Status {
             Self::ShuttingDown => &["shutting-down", "stopping"],
             Self::Suspended => &["suspended", "saved"],
             Self::Off => &["off", "shutoff", "stopped"],
-            Self::Crashed => &["crashed"],
+            Self::Crashed | Self::Preserved => &["crashed"],
             Self::Unknown => &["unknown"],
         }
     }

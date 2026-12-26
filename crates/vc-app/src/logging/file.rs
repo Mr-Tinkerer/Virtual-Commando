@@ -5,7 +5,7 @@
 //! for each run of the app (planning/07-logging.md, section 4). Only the thread
 //! `vc-log` touches the files, so nobody else waits for the disk.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -29,6 +29,25 @@ pub const UNLOCKED: &str = "log unlocked";
 pub const GONE: &str = "log gone";
 /// The area of all that comes from QEMU.
 pub const QEMU: &str = "qemu";
+
+/// Records that say what this session runs on and what names are of. Each comes
+/// only once or after a connection, and without them a report cannot hide the
+/// names in later records (`private.rs`) or say which versions were used. They
+/// stay when the logs are deleted, are in the file of a very long run too, and
+/// stay in memory when there are more than `RECENT` records.
+const DESCRIPTIONS: &[(&str, &str)] = &[
+    ("app", "started"),
+    ("first_run", "checked"),
+    ("libvirt", "connected"),
+    ("libvirt", "VM found"),
+    ("libvirt", "VM hardware"),
+    ("libvirt", "VM names"),
+    ("libvirt", "VM renamed"),
+    ("rename_dialog", "renaming"),
+    ("libvirt", "network found"),
+    ("libvirt", "network missing"),
+    ("libvirt", "pool found"),
+];
 
 /// How many records can wait for the disk.
 const QUEUE: usize = 10_000;
@@ -74,7 +93,7 @@ pub struct Unlocked {
 enum Message {
     Record(u64, Arc<Record>),
     /// The answer is a run before this one that did not end properly.
-    Open(PathBuf, Limits, async_channel::Sender<Option<PathBuf>>),
+    Open(PathBuf, Limits, async_channel::Sender<Option<Unclean>>),
     /// The answer is the number of the next record.
     Flush(Sender<u64>),
     Unlock(Finder, Sender<io::Result<Unlocked>>),
@@ -85,9 +104,31 @@ enum Message {
 /// One record in memory, with its number in this run.
 pub type Numbered = (u64, Arc<Record>);
 
+/// The `DESCRIPTIONS` among some records, each only once.
+#[derive(Default)]
+struct Descriptions {
+    records: Vec<Numbered>,
+    /// Their areas and texts.
+    known: HashSet<(String, String)>,
+}
+
+impl Descriptions {
+    /// Keeps it if it describes the session. Returns whether that was new.
+    fn add(&mut self, number: u64, record: &Arc<Record>) -> bool {
+        let is_description = DESCRIPTIONS.contains(&(&record.area, &record.message));
+        let is_new = is_description && self.known.insert((record.area.clone(), record.text()));
+        if is_new {
+            self.records.push((number, Arc::clone(record)));
+        }
+        is_new
+    }
+}
+
 #[derive(Default)]
 struct Recent {
     records: VecDeque<Numbered>,
+    /// Those that are not in `records` any more.
+    descriptions: Descriptions,
     next: u64,
     /// Records that did not fit into the queue.
     dropped: u64,
@@ -126,8 +167,11 @@ impl Log {
                     }
                 }),
                 next: 0,
+                descriptions: Descriptions::default(),
+                described: 0,
                 waiting: String::new(),
                 open: None,
+                has_failed: false,
             }
             .run(&inbox);
         });
@@ -166,8 +210,10 @@ impl Log {
         if is_sent {
             recent.next += 1;
             recent.records.push_back((number, record));
-            if recent.records.len() > RECENT {
-                recent.records.pop_front();
+            if recent.records.len() > RECENT
+                && let Some((number, old)) = recent.records.pop_front()
+            {
+                recent.descriptions.add(number, &old);
             }
         }
         is_sent
@@ -178,7 +224,7 @@ impl Log {
         &self,
         folder: PathBuf,
         limits: Limits,
-    ) -> async_channel::Receiver<Option<PathBuf>> {
+    ) -> async_channel::Receiver<Option<Unclean>> {
         let (sender, answer) = async_channel::bounded(1);
         let _ = self.sender.send(Message::Open(folder, limits, sender));
         answer
@@ -197,7 +243,8 @@ impl Log {
         self.ask(|answer| Message::Unlock(finder, answer))?
     }
 
-    /// Deletes the other runs, and all records of this one. Blocks.
+    /// Deletes the other runs, and all records of this one except for the
+    /// `DESCRIPTIONS`. Blocks.
     pub fn delete_all(&self) -> io::Result<()> {
         self.ask(Message::Delete)?
     }
@@ -220,10 +267,12 @@ impl Log {
         }
     }
 
-    /// The records in memory from number `from` on.
+    /// The records in memory from number `from` on. These are the newest, and
+    /// before them the older `DESCRIPTIONS`.
     pub fn since(&self, from: u64) -> Vec<Numbered> {
         let recent = self.recent();
-        let new = recent.records.iter().rev();
+        let old = recent.descriptions.records.iter();
+        let new = old.chain(&recent.records).rev();
         let mut new: Vec<_> = new
             .take_while(|(number, _)| *number >= from)
             .cloned()
@@ -287,10 +336,16 @@ type Change<'a> = &'a mut dyn FnMut(&mut Recent);
 struct Writer {
     recent: Box<dyn Fn(Change) + Send>,
     next: u64,
+    /// All so far.
+    descriptions: Descriptions,
+    /// How many of them are in the file.
+    described: usize,
     /// Text that is not in the file yet.
     waiting: String,
     /// `None` until the app is known to be the only one.
     open: Option<Open>,
+    /// There is no file, so nothing must wait for it.
+    has_failed: bool,
 }
 
 struct Open {
@@ -343,10 +398,14 @@ impl Writer {
         (self.recent)(&mut change);
     }
 
-    fn add(&mut self, number: u64, record: &Record) {
+    fn add(&mut self, number: u64, record: &Arc<Record>) {
         self.next = number + 1;
+        let is_new = self.descriptions.add(number, record);
+        if self.has_failed {
+            return;
+        }
         let is_full = self.open.as_ref().is_some_and(|open| open.is_full);
-        if !is_full || record.level <= Level::INFO {
+        if !is_full || is_new || record.level <= Level::INFO {
             self.waiting.push_str(&record.to_string());
         }
     }
@@ -358,6 +417,15 @@ impl Writer {
         }
         let result = open.append(&self.waiting);
         self.waiting.clear();
+        let descriptions = &self.descriptions.records;
+        if result.is_ok() {
+            self.described = descriptions.len();
+        } else {
+            // A report needs them if writing works again.
+            let missing = descriptions[self.described..].iter();
+            self.waiting
+                .extend(missing.map(|(_, record)| record.to_string()));
+        }
         let had_problem = open.has_problem;
         open.has_problem = result.is_err();
         let mut became_full = false;
@@ -376,26 +444,31 @@ impl Writer {
                 "app",
                 "this run is very long, so details are left out from here on",
             );
-            self.waiting = record.to_string();
+            self.waiting.push_str(&record.to_string());
             self.write();
         }
     }
 
-    fn open(&mut self, folder: &Path, limits: Limits) -> Option<PathBuf> {
+    fn open(&mut self, folder: &Path, limits: Limits) -> Option<Unclean> {
         let unclean = runs(folder)
             .ok()
             .and_then(|runs| runs.into_iter().next())
             .filter(|run| !run.has_ended && !run.is_running)
-            .map(|run| run.path);
+            .map(|run| Unclean {
+                last_entry: last_entry(&run.path).ok().flatten(),
+                path: run.path,
+            });
         match Open::new(folder, limits) {
             Ok(mut open) => {
                 open.keep_limits();
                 self.change(|recent| recent.path = Some(open.path.clone()));
                 self.open = Some(open);
+                self.has_failed = false;
                 self.write();
             }
             Err(error) => {
                 self.waiting = String::new();
+                self.has_failed = true;
                 self.change(|recent| recent.problem = Some(error.to_string()));
             }
         }
@@ -438,9 +511,11 @@ impl Writer {
     }
 
     fn delete_all(&mut self) -> io::Result<()> {
-        self.waiting.clear();
+        let descriptions = self.descriptions.records.iter();
+        self.waiting = descriptions.map(|(_, record)| record.to_string()).collect();
         self.change(|recent| {
-            recent.records.clear();
+            recent.records = self.descriptions.records.iter().cloned().collect();
+            recent.descriptions = Descriptions::default();
             recent.is_full = false;
             recent.replaced();
         });
@@ -448,11 +523,15 @@ impl Writer {
             return Ok(());
         };
         open.file.set_len(0)?;
+        self.described = 0;
         open.size = 0;
         open.is_full = false;
         open.check_at = CHECK_EVERY.min(open.limits.bytes);
-        for run in runs(&open.folder)? {
-            if run.path != open.path && !run.is_running {
+        let (folder, path) = (open.folder.clone(), open.path.clone());
+        // A crash must not leave the file without them.
+        self.write();
+        for run in runs(&folder)? {
+            if run.path != path && !run.is_running {
                 fs::remove_file(run.path)?;
             }
         }
@@ -556,6 +635,35 @@ pub struct Run {
     pub is_running: bool,
 }
 
+/// A run that did not end properly.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unclean {
+    pub path: PathBuf,
+    /// The time of the last entry, so it ended then or later.
+    pub last_entry: Option<Time>,
+}
+
+/// How a run ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    StillRunning,
+    Proper,
+    /// The app crashed or was killed, or the computer went off.
+    Missing,
+}
+
+/// Ask before reading the file. Otherwise the run can end in between.
+pub fn end_of(path: &Path) -> io::Result<End> {
+    let mut file = File::open(path)?;
+    Ok(if is_running(&file) {
+        End::StillRunning
+    } else if has_ended(&mut file)? {
+        End::Proper
+    } else {
+        End::Missing
+    })
+}
+
 /// Every run that is kept, newest first.
 pub fn runs(folder: &Path) -> io::Result<Vec<Run>> {
     let mut runs = Vec::new();
@@ -569,7 +677,7 @@ pub fn runs(folder: &Path) -> io::Result<Vec<Run>> {
             start,
             size: file.metadata()?.len(),
             has_ended: has_ended(&mut file).unwrap_or(false),
-            is_running: matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock)),
+            is_running: is_running(&file),
             path,
         });
     }
@@ -589,12 +697,27 @@ pub fn start_of(path: &Path) -> Option<Time> {
     Time::parse(&format!("{date}T{time}.000Z"))
 }
 
-fn has_ended(file: &mut File) -> io::Result<bool> {
+fn is_running(file: &File) -> bool {
+    matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock))
+}
+
+fn last_bytes(file: &mut File, count: u64) -> io::Result<String> {
     let size = file.seek(SeekFrom::End(0))?;
-    file.seek(SeekFrom::Start(size.saturating_sub(1000)))?;
+    file.seek(SeekFrom::Start(size.saturating_sub(count)))?;
     let mut end = Vec::new();
     file.read_to_end(&mut end)?;
-    let end = String::from_utf8_lossy(&end);
+    Ok(String::from_utf8_lossy(&end).into_owned())
+}
+
+/// The last entry can have many lines, such as those of a panic.
+fn last_entry(path: &Path) -> io::Result<Option<Time>> {
+    let end = last_bytes(&mut File::open(path)?, 256 * 1024)?;
+    let last = end.lines().rev().find_map(Record::parse_line);
+    Ok(last.map(|record| record.time))
+}
+
+fn has_ended(file: &mut File) -> io::Result<bool> {
+    let end = last_bytes(file, 1000)?;
     let last = end.lines().next_back().and_then(Record::parse_line);
     Ok(last.is_some_and(|record| record.area == "app" && record.message == SESSION_ENDED))
 }
@@ -712,7 +835,7 @@ mod tests {
         Record::new(Level::INFO, None, "app", text)
     }
 
-    fn open(folder: &TestFolder, limits: Limits) -> (Arc<Log>, Option<PathBuf>) {
+    fn open(folder: &TestFolder, limits: Limits) -> (Arc<Log>, Option<Unclean>) {
         let log = Log::new();
         let unclean = log.open(folder.0.clone(), limits).recv_blocking().unwrap();
         (log, unclean)
@@ -764,10 +887,21 @@ mod tests {
 
         let crashed = folder.add(
             "2026-01-01T00-00-00Z.log",
-            "2026-01-01T00:00:00.000Z INFO  - app: hello\n",
+            "2026-01-01T00:00:00.000Z INFO  - app: hello\n\
+             2026-01-01T00:00:07.000Z ERROR - app: panic: no\n    1: main\n",
         );
+        assert_eq!(end_of(&crashed).unwrap(), End::Missing);
         let (second, unclean) = open(&folder, Limits::default());
-        assert_eq!(unclean, Some(crashed));
+        let last_entry = Time::parse("2026-01-01T00:00:07.000Z");
+        assert_eq!(
+            unclean,
+            Some(Unclean {
+                path: crashed,
+                last_entry
+            })
+        );
+        let path = second.path().unwrap();
+        assert_eq!(end_of(&path).unwrap(), End::StillRunning);
         second.end(info(SESSION_ENDED), PATIENCE);
         second.add(info("too late"));
         drop(second);
@@ -775,6 +909,7 @@ mod tests {
         while runs(&folder.0).unwrap()[0].is_running {
             thread::yield_now();
         }
+        assert_eq!(end_of(&path).unwrap(), End::Proper);
         assert_eq!(open(&folder, Limits::default()).1, None);
     }
 
@@ -833,6 +968,70 @@ mod tests {
         assert_eq!(records.last().unwrap().message, "a step");
     }
 
+    /// Descriptions of a session, as the app writes them.
+    const DESCRIBED: &str = r#"2026-12-24T10:00:00.000Z INFO  - app: started version=0.1.0 pid=4242
+2026-12-24T10:00:00.100Z INFO  - first_run: checked status=Ok name="libvirt service"
+2026-12-24T10:00:00.200Z INFO  - libvirt: connected uri=qemu:///system libvirt=12.0.0
+2026-12-24T10:00:00.300Z DEBUG - libvirt: VM found vm=puffin title="Puffin Title" os=http://microsoft.com/win/11
+2026-12-24T10:00:00.300Z DEBUG - libvirt: VM hardware vm=puffin vcpus=2
+2026-12-24T10:00:00.300Z DEBUG - libvirt: VM names vm=puffin names="host:walrus-nas"
+2026-12-24T10:00:00.400Z DEBUG - libvirt: network found name=marmot-net kind=nat
+2026-12-24T10:00:00.400Z DEBUG - libvirt: pool found name=otter-pool kind=dir
+"#;
+
+    fn add_described(log: &Log) -> Vec<Record> {
+        let described = Record::parse_all(DESCRIBED);
+        assert_eq!(described.len(), 8);
+        described.iter().for_each(|record| log.add(record.clone()));
+        described
+    }
+
+    /// A report must hide all names in it.
+    fn check_report(records: Vec<Record>) {
+        let mut records: Vec<_> = records.into_iter().map(Arc::new).collect();
+        records.push(Arc::new(info(
+            "“Puffin Title”: network 'marmot-net' is not active, no otter-pool on walrus-nas",
+        )));
+        assert_eq!(super::super::report::process_id(&records), Some(4242));
+        let now = Time::now();
+        let end = End::StillRunning;
+        let report = super::super::report::text(&records, &[], true, now, end, None);
+        for name in ["uffin", "marmot", "otter", "walrus"] {
+            assert!(!report.contains(name), "{name} is in {report}");
+        }
+        let expected = [
+            "version: 0.1.0",
+            "libvirt: 12.0.0",
+            "Checks of this",
+            "win11-1",
+        ];
+        for text in expected {
+            assert!(report.contains(text), "{text} is not in {report}");
+        }
+    }
+
+    #[test]
+    fn a_very_long_run_still_says_what_names_are_of() {
+        let folder = TestFolder::new("full-names");
+        let limits = Limits {
+            runs: 10,
+            bytes: 1000,
+        };
+        let (log, _) = open(&folder, limits);
+        log.add(info(&"x".repeat(1000)));
+        log.flush(PATIENCE);
+        assert!(log.is_full());
+        let described = add_described(&log);
+        // After a new connection.
+        add_described(&log);
+        log.flush(PATIENCE);
+        let records = read(&log.path().unwrap());
+        assert_eq!(records[2..10], described);
+        let is_detail = |record: &&Record| record.level == Level::DEBUG;
+        assert_eq!(records.iter().filter(is_detail).count(), 5, "only once");
+        check_report(records);
+    }
+
     #[test]
     fn without_a_folder_the_app_goes_on() {
         let folder = TestFolder::new("broken");
@@ -843,6 +1042,91 @@ mod tests {
         log.flush(PATIENCE);
         assert!(log.problem().is_some());
         assert_eq!(log.since(0).len(), 1);
+    }
+
+    fn writer() -> Writer {
+        Writer {
+            recent: Box::new(|_| {}),
+            next: 0,
+            descriptions: Descriptions::default(),
+            described: 0,
+            waiting: String::new(),
+            open: None,
+            has_failed: false,
+        }
+    }
+
+    #[test]
+    fn without_a_folder_nothing_waits_for_the_file() {
+        let folder = TestFolder::new("no-wait");
+        let file = folder.add("file", "");
+        let mut writer = writer();
+        writer.add(0, &Arc::new(info("before")));
+        assert!(!writer.waiting.is_empty());
+        writer.open(&file, Limits::default());
+        writer.add(1, &Arc::new(info("after")));
+        assert_eq!(writer.waiting, "");
+        assert_eq!(writer.next, 2);
+    }
+
+    #[test]
+    fn a_long_run_without_a_file_still_says_what_names_are_of() {
+        let folder = TestFolder::new("memory-names");
+        let file = folder.add("file", "");
+        let log = Log::new();
+        log.open(file, Limits::default()).recv_blocking().unwrap();
+        let described = add_described(&log);
+        let fill = || {
+            for number in 0..RECENT {
+                log.add(info(&format!("n {number}")));
+                // So that the queue is never full.
+                if number % 1000 == 0 {
+                    log.flush(PATIENCE);
+                }
+            }
+        };
+        let records = || -> Vec<_> {
+            let records = log.since(0).into_iter();
+            records.map(|(_, record)| (*record).clone()).collect()
+        };
+        fill();
+        // After a new connection.
+        add_described(&log);
+        fill();
+        let long = records();
+        assert_eq!(long.len(), described.len() + RECENT, "only once");
+        assert_eq!(long[..described.len()], described);
+        check_report(long);
+
+        log.delete_all().unwrap();
+        assert_eq!(records(), described);
+        fill();
+        check_report(records());
+    }
+
+    #[test]
+    fn descriptions_are_written_when_the_disk_has_room_again() {
+        let folder = TestFolder::new("room");
+        let mut writer = writer();
+        writer.open(&folder.0, Limits::default());
+        let full = OpenOptions::new().write(true).open("/dev/full").unwrap();
+        let file = std::mem::replace(&mut writer.open.as_mut().unwrap().file, full);
+        let described = Record::parse_all(DESCRIBED);
+        for (number, record) in (0..).zip(&described) {
+            writer.add(number, &Arc::new(record.clone()));
+            writer.add(100 + number, &Arc::new(info("lost")));
+            writer.write();
+        }
+        let open = writer.open.as_mut().unwrap();
+        assert!(open.has_problem);
+        open.file = file;
+        writer.add(200, &Arc::new(info("new")));
+        writer.write();
+        writer.add(201, &Arc::new(info("newer")));
+        writer.write();
+        let records = read(&writer.open.as_ref().unwrap().path);
+        assert_eq!(records[..described.len()], described);
+        assert_eq!(messages(&records[described.len()..]), ["new", "newer"]);
     }
 
     #[test]
@@ -942,5 +1226,29 @@ mod tests {
         assert_eq!(folder.names().len(), 1);
         assert_eq!(messages(&read(&log.path().unwrap())), ["new"]);
         assert_eq!(log.since(0).len(), 1);
+    }
+
+    #[test]
+    fn deleting_keeps_what_describes_this_session() {
+        let folder = TestFolder::new("delete-described");
+        let (log, _) = open(&folder, Limits::default());
+        let described = add_described(&log);
+        log.add(info("old"));
+        // After a new connection.
+        add_described(&log);
+        // The second time, there is nothing but them.
+        for _ in 0..2 {
+            log.delete_all().unwrap();
+            assert_eq!(read(&log.path().unwrap()), described);
+            let recent = log.since(0).into_iter();
+            let recent: Vec<_> = recent.map(|(_, record)| (*record).clone()).collect();
+            assert_eq!(recent, described);
+        }
+        log.add(info("new"));
+        let next = log.flush(PATIENCE).unwrap();
+        assert!(log.since(next).is_empty(), "the numbers go on");
+        let records = read(&log.path().unwrap());
+        assert_eq!(records.last().unwrap().message, "new");
+        check_report(records);
     }
 }

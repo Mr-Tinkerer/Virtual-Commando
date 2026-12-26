@@ -47,15 +47,20 @@ template $VcVmCard: Adw.Bin {
           Label name {
             xalign: 0;
             ellipsize: end;
+            max-width-chars: 22;
 
             styles [
               "heading",
             ]
           }
 
+          // The widest card sets the number of columns, so this line gives all
+          // cards the same width, whatever their texts are.
           Label hardware {
             xalign: 0;
             ellipsize: end;
+            width-chars: 30;
+            max-width-chars: 30;
 
             styles [
               "caption",

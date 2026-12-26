@@ -23,7 +23,7 @@ use virtual_commando_core::{
     ErrorDetail, ErrorKind, NewName, RenameFile, VcError, VmId, check_display_name,
     is_internal_name, renamed_file,
 };
-use virtual_commando_xml::{AppData, Disk, DiskSource, DomainDef, Element, SnapshotDef, VolumeDef};
+use virtual_commando_xml::{AppData, DiskSource, DomainDef, Element, SnapshotDef, VolumeDef};
 
 use crate::apply::read_for_edit;
 use crate::delete::{Users, source_path, with_volume};
@@ -106,10 +106,65 @@ impl Drop for Running {
     }
 }
 
+/// What a VM called its files before they moved, and what it calls them now.
+#[derive(Clone, Default)]
+pub struct Renamed {
+    pub paths: HashMap<String, String>,
+    /// Disks that go by the name of a volume instead of a path.
+    pub volumes: Vec<(DiskSource, DiskSource)>,
+}
+
+impl Renamed {
+    /// Writes the new names into a definition.
+    pub fn replace_in(&self, definition: &mut DomainDef) {
+        for mut disk in definition.disks_mut() {
+            if let Some(old) = disk.source()
+                && let Some((_, new)) = self.volumes.iter().find(|(volume, _)| *volume == old)
+            {
+                disk.set_source(Some(new));
+            }
+        }
+        replace_paths(definition.element_mut(), &self.paths);
+    }
+
+    pub fn replace_source(&self, source: &mut DiskSource) {
+        let new = match &*source {
+            DiskSource::File(path) => self.paths.get(path).cloned().map(DiskSource::File),
+            source => {
+                let mut volumes = self.volumes.iter();
+                let volume = volumes.find(|(volume, _)| *volume == *source);
+                volume.map(|(_, new)| new.clone())
+            }
+        };
+        if let Some(new) = new {
+            *source = new;
+        }
+    }
+}
+
+/// The files that got new names since the app started, by the UUIDs of their
+/// VMs. Settings that were read before that still have the old names.
+static RENAMED: Mutex<Vec<(String, Renamed)>> = Mutex::new(Vec::new());
+
+/// Where `renamed_since` starts for a definition that is read after this call.
+pub fn renamed_so_far() -> usize {
+    let renamed = RENAMED.lock().unwrap_or_else(PoisonError::into_inner);
+    renamed.len()
+}
+
+/// In the order in which it happened.
+pub fn renamed_since(start: usize, uuid: Option<&str>) -> Vec<Renamed> {
+    let renamed = RENAMED.lock().unwrap_or_else(PoisonError::into_inner);
+    let new = renamed.iter().skip(start);
+    new.filter(|(vm, _)| Some(vm.as_str()) == uuid)
+        .map(|(_, files)| files.clone())
+        .collect()
+}
+
 pub fn finish(connect: &Connect, id: &VmId, job: &mut JobContext) -> Result<(), VcError> {
     let domain = lookup(connect, id).map_err(virt)?;
     let uuid = domain.uuid_string().map_err(virt)?;
-    let _running = Running::start(uuid).ok_or_else(VcError::cancelled)?;
+    let _running = Running::start(uuid.clone()).ok_or_else(VcError::cancelled)?;
     // It was started again, or libvirt refuses because of a saved state. The
     // name stays pending.
     if domain.is_active().map_err(virt)? || has_managed_save(&domain).map_err(virt)? {
@@ -182,8 +237,13 @@ pub fn finish(connect: &Connect, id: &VmId, job: &mut JobContext) -> Result<(), 
             .iter()
             .map(|file| (file.from.clone(), file.to.clone()));
         let paths: HashMap<_, _> = paths.collect();
-        match use_paths(connect, id, &paths) {
-            Ok(()) => mover.keep()?,
+        match use_paths(connect, id, paths) {
+            Ok(files) => {
+                let mut renamed = RENAMED.lock().unwrap_or_else(PoisonError::into_inner);
+                renamed.push((uuid, files));
+                drop(renamed);
+                mover.keep()?;
+            }
             Err(error) => {
                 drop(mover);
                 files_error = Some(error);
@@ -224,7 +284,7 @@ fn file_name(path: &str) -> &str {
 }
 
 /// Those of `domain`, with everything that is needed to restore them.
-fn snapshots(domain: &Domain) -> Result<Vec<(SnapshotDef, bool)>, VcError> {
+pub fn snapshots(domain: &Domain) -> Result<Vec<(SnapshotDef, bool)>, VcError> {
     let order = sys::VIR_DOMAIN_SNAPSHOT_LIST_TOPOLOGICAL;
     // The test driver may not know the flag, and has no files either.
     let list = domain.list_all_snapshots(order).map_err(virt)?;
@@ -252,6 +312,8 @@ struct OwnFile {
 #[derive(Default)]
 struct Files {
     own: Vec<OwnFile>,
+    /// The firmware settings, if nothing else needs them.
+    nvram: Option<String>,
 }
 
 impl Files {
@@ -283,7 +345,8 @@ impl Files {
             paths
         };
         let mut waiting = disks_of(definition);
-        if waiting.is_empty() {
+        let nvram = definition.nvram().map(str::to_owned);
+        if waiting.is_empty() && nvram.is_none() {
             return Ok(Self::default());
         }
         for (snapshot, _) in snapshots(domain)? {
@@ -297,6 +360,8 @@ impl Files {
             waiting.extend(new_files);
         }
 
+        // This refreshes the pools, so that the backing files below are right.
+        let mut users = Users::find(connect, id)?;
         // In the order of the disks, and each before its backing file.
         let from_vm: HashSet<_> = waiting.iter().cloned().collect();
         waiting.reverse();
@@ -326,7 +391,6 @@ impl Files {
             });
         }
 
-        let mut users = Users::find(connect, id)?;
         for file in &own {
             users.look_around(connect, &file.path)?;
         }
@@ -344,7 +408,8 @@ impl Files {
         for file in &mut own {
             file.is_shared |= unclear.contains(&file.path);
         }
-        Ok(Self { own })
+        let nvram = nvram.filter(|path| !users.is_needed_outside(path, &paths));
+        Ok(Self { own, nvram })
     }
 
     fn new_names(&self, connect: &Connect, definition: &DomainDef, name: &str) -> Vec<RenameFile> {
@@ -408,14 +473,13 @@ impl Files {
         // A new VM with the old name would get the same file for its firmware
         // settings.
         let old = definition.name().unwrap_or_default();
-        if connect.uri().is_ok_and(|uri| uri.contains(":///"))
-            && let Some(path) = definition.nvram()
+        if let Some(path) = &self.nvram
             && let Some((folder, file)) = path.rsplit_once('/')
             && let Some(new) = renamed_file(file, old, &names.name)
             && new != file
         {
             let nvram = Move {
-                from: path.into(),
+                from: path.clone(),
                 to: format!("{folder}/{new}"),
                 is_optional: true,
                 format: String::new(),
@@ -615,26 +679,28 @@ impl Drop for Mover {
 }
 
 /// Writes the new paths into the definition of the VM and its snapshots.
-fn use_paths(connect: &Connect, id: &VmId, paths: &HashMap<String, String>) -> Result<(), VcError> {
+fn use_paths(
+    connect: &Connect,
+    id: &VmId,
+    paths: HashMap<String, String>,
+) -> Result<Renamed, VcError> {
     let domain = lookup(connect, id).map_err(virt)?;
     let old = read_for_edit(connect, id)?;
     let mut new = old.clone();
-    let volumes: Vec<_> = new
-        .disks()
-        .map(|disk| match disk.source()? {
-            source @ DiskSource::Volume { .. } => {
-                let new = paths.get(&source_path(connect, &source)?)?;
-                Some(file_name(new).to_owned())
-            }
-            _ => None,
-        })
-        .collect();
-    for (mut disk, name) in new.disks_mut().zip(volumes) {
-        if let (Some(DiskSource::Volume { pool, .. }), Some(volume)) = (disk.source(), name) {
-            Disk::set_source(&mut disk, Some(&DiskSource::Volume { pool, volume }));
-        }
-    }
-    replace_paths(new.element_mut(), paths);
+    let volumes = old.disks().filter_map(|disk| {
+        let source = disk.source()?;
+        let DiskSource::Volume { pool, .. } = &source else {
+            return None;
+        };
+        let new = DiskSource::Volume {
+            pool: pool.clone(),
+            volume: file_name(paths.get(&source_path(connect, &source)?)?).to_owned(),
+        };
+        Some((source, new))
+    });
+    let volumes = volumes.collect();
+    let renamed = Renamed { paths, volumes };
+    renamed.replace_in(&mut new);
 
     let old_snapshots = snapshots(&domain)?;
     let write = |snapshot: &SnapshotDef, is_current: bool| {
@@ -653,7 +719,7 @@ fn use_paths(connect: &Connect, id: &VmId, paths: &HashMap<String, String>) -> R
         .and_then(|_| {
             old_snapshots.iter().try_for_each(|(snapshot, is_current)| {
                 let mut new = snapshot.clone();
-                replace_paths(new.element_mut(), paths);
+                replace_paths(new.element_mut(), &renamed.paths);
                 if new.xml() == snapshot.xml() {
                     return Ok(());
                 }
@@ -670,7 +736,7 @@ fn use_paths(connect: &Connect, id: &VmId, paths: &HashMap<String, String>) -> R
             }
         }
     }
-    result
+    result.map(|()| renamed)
 }
 
 /// Wherever they are: disks, their backing files, firmware settings, and the
@@ -708,6 +774,7 @@ fn refresh_pools(connect: &Connect, moves: &[Move]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::apply::DomainEdit;
     use crate::command::was_refused;
 
     #[test]
@@ -726,6 +793,76 @@ mod tests {
         assert_eq!(split_end("rhel-8.10"), ("rhel-8.10", ""));
         assert_eq!(split_end("web.snap1"), ("web", ".snap1"));
         assert_eq!(split_end(".hidden"), (".hidden", ""));
+    }
+
+    #[test]
+    fn open_settings_follow_new_names() {
+        let xml = |name: &str, title: &str, data: &str| {
+            let text = format!(
+                "<domain type='test'><name>{name}</name>\
+                 <uuid>6695eb01-f6a4-8304-79aa-97f2502e1a04</uuid><title>{title}</title>\
+                 <metadata><x:app xmlns:x='{}'><x:icon>server</x:icon>{data}</x:app></metadata>\
+                 <os><type>hvm</type><nvram>/images/{name}.fd</nvram></os><devices>\
+                 <disk type='file'><source file='/images/{name}.qcow2'/><target dev='vda'/></disk>\
+                 <disk type='volume'><source pool='images' volume='{name}-2.qcow2'/><target dev='vdb'/></disk>\
+                 </devices></domain>",
+                AppData::NAMESPACE
+            );
+            DomainDef::parse(text).unwrap()
+        };
+        // It was opened while a name waited for the VM to shut down.
+        let waiting = "<x:pending-rename>sigma</x:pending-rename>";
+        let mut edit = DomainEdit::new(xml("omega", "Omega", waiting));
+        let set_serial = |definition: &mut DomainDef| {
+            for (mut disk, serial) in definition.disks_mut().zip(["one", "two"]) {
+                disk.set_serial(Some(serial));
+            }
+        };
+        set_serial(&mut edit.definition);
+        edit.grow_disk("vda", 1 << 30);
+        edit.grow_disk("vdb", 1 << 30);
+        let changes = edit.changes();
+
+        let volume = |name: &str| DiskSource::Volume {
+            pool: "images".into(),
+            volume: format!("{name}-2.qcow2"),
+        };
+        let path = |name: &str, end: &str| format!("/images/{name}{end}");
+        let files = Renamed {
+            paths: [".qcow2", ".fd"]
+                .map(|end| (path("omega", end), path("sigma", end)))
+                .into(),
+            volumes: vec![(volume("omega"), volume("sigma"))],
+        };
+        let uuid = edit.original().uuid().unwrap().to_owned();
+        let mut renamed = RENAMED.lock().unwrap();
+        renamed.push(("another VM".into(), Renamed::default()));
+        renamed.push((uuid, files));
+        drop(renamed);
+
+        let saved = xml("sigma", "Sigma", "");
+        assert!(edit.follow_rename(&saved));
+        assert_eq!(edit.original().xml(), saved.xml());
+        let mut wanted = saved.clone();
+        set_serial(&mut wanted);
+        assert_eq!(edit.definition.xml(), wanted.xml());
+        assert_eq!(edit.changes(), changes);
+        edit.forget_old_disk_sizes();
+        assert!(
+            ["vda", "vdb"]
+                .iter()
+                .all(|disk| edit.new_disk_size(disk).is_some())
+        );
+        assert!(!edit.follow_rename(&saved));
+
+        // The app sets and forgets waiting names with an edit too.
+        let before = xml("omega", "Omega", waiting);
+        let mut edit = DomainEdit::new(before.clone());
+        let mut data = edit.definition.app_data();
+        set_pending(&mut data, None);
+        edit.definition.set_app_data(&data);
+        assert!(!edit.follow_rename(&before));
+        assert_eq!(edit.definition.app_data().pending_rename, None);
     }
 
     fn a_move(folder: &Path, from: &str, to: &str) -> Move {

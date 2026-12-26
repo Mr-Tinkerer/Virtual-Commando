@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_channel::{Receiver, Sender};
 
-use crate::job::{self, JobHandle, JobSpec};
+use crate::job::{self, JobContext, JobHandle, JobSpec};
 use crate::{
     AppMetadata, AuthBroker, Autostart, BoxFuture, Capabilities, Connection, ConsoleKind,
     ConsoleSource, DeletePlan, DeviceActivity, ErrorKind, GuestAddresses, HostInfo, ModelUpdate,
@@ -130,6 +130,8 @@ struct HostState {
     deleted: Vec<VmFile>,
     ignores_shut_down: bool,
     renames: Vec<Option<NewName>>,
+    /// The jobs that finish a rename, while a test holds them.
+    held_renames: Option<Vec<(VmId, JobContext)>>,
 }
 
 struct Host {
@@ -297,7 +299,7 @@ impl FakeConnection {
         *self.capabilities.lock().unwrap() = Arc::new(capabilities);
     }
 
-    /// Like a guest without ACPI.
+    /// Like a guest without ACPI. It does not restart either.
     pub fn ignore_shut_down(&self, ignore: bool) {
         self.host.lock().ignores_shut_down = ignore;
     }
@@ -305,6 +307,18 @@ impl FakeConnection {
     /// What `rename` was called with, oldest first.
     pub fn renames(&self) -> Vec<Option<NewName>> {
         self.host.lock().renames.clone()
+    }
+
+    /// Lets the jobs that finish a rename take until `release_renames`.
+    pub fn hold_renames(&self) {
+        self.host.lock().held_renames = Some(Vec::new());
+    }
+
+    pub fn release_renames(&self) {
+        let held = self.host.lock().held_renames.take();
+        for (id, job) in held.unwrap_or_default() {
+            job.finish(self.finish_rename_now(&id));
+        }
     }
 
     pub fn lose_connection(&self) {
@@ -326,7 +340,8 @@ impl FakeConnection {
             return Err(VcError::unsupported());
         }
         let vm = self.check_vm(id)?;
-        if action == PowerAction::ShutDown && self.host.lock().ignores_shut_down {
+        let is_request = matches!(action, PowerAction::ShutDown | PowerAction::Reboot);
+        if is_request && self.host.lock().ignores_shut_down {
             return Ok(());
         }
         let (allowed, state, saved) = match action {
@@ -352,6 +367,9 @@ impl FakeConnection {
             vm.state = state;
             vm.has_saved_state = saved;
         });
+        if matches!(action, PowerAction::Reboot | PowerAction::ForceReset) {
+            self.host.send(ModelUpdate::Rebooted(id.clone()));
+        }
         Ok(())
     }
 }
@@ -447,6 +465,11 @@ impl Connection for FakeConnection {
     }
 
     fn finish_rename(&self, vm: &VmSummary) -> JobHandle {
+        if let Some(held) = &mut self.host.lock().held_renames {
+            let (handle, context) = new_job("Renaming");
+            held.push((vm.id.clone(), context));
+            return handle;
+        }
         finished_job("Renaming", self.finish_rename_now(&vm.id))
     }
 
@@ -517,12 +540,16 @@ impl Connection for FakeConnection {
     }
 }
 
-fn finished_job(title: &str, result: Result<(), VcError>) -> JobHandle {
-    let (handle, context) = job::channel(JobSpec {
+fn new_job(title: &str) -> (JobHandle, JobContext) {
+    job::channel(JobSpec {
         title: title.into(),
         done: "Done".into(),
         can_cancel: false,
-    });
+    })
+}
+
+fn finished_job(title: &str, result: Result<(), VcError>) -> JobHandle {
+    let (handle, context) = new_job(title);
     context.finish(result);
     handle
 }

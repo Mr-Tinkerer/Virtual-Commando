@@ -8,6 +8,7 @@
 use std::cell::{Cell, RefCell};
 use std::os::fd::AsRawFd;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gdk_wayland::prelude::*;
 use gdk_wayland::{WaylandDevice, WaylandDisplay, WaylandSurface};
@@ -31,6 +32,11 @@ use x11rb::connection::Connection as _;
 use x11rb::protocol::xfixes::{BarrierDirections, ConnectionExt as _};
 use x11rb::protocol::xproto::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
+
+use crate::view::ConsoleView;
+
+/// How long GTK may need to give the console its place in a resized window.
+const LAYOUT_TIME: Duration = Duration::from_millis(100);
 
 type OnMotion = Rc<dyn Fn(f64, f64)>;
 
@@ -57,7 +63,7 @@ enum Backend {
     },
     X11 {
         motion: gtk::EventControllerMotion,
-        widget: glib::WeakRef<gtk::Widget>,
+        handlers: Vec<glib::SignalHandlerId>,
     },
     /// The X server removes the barriers when the connection ends.
     X11Barriers {
@@ -68,11 +74,11 @@ enum Backend {
 impl PointerLock {
     /// `on_motion` gets the distance that the mouse moved.
     pub fn new(
-        widget: &gtk::Widget,
+        view: &ConsoleView,
         kind: LockKind,
         on_motion: impl Fn(f64, f64) + 'static,
     ) -> Option<Self> {
-        let surface = widget.native()?.surface()?;
+        let surface = view.native()?.surface()?;
         let on_motion: OnMotion = Rc::new(on_motion);
         if let Some(surface) = surface.downcast_ref::<WaylandSurface>() {
             wayland_lock(surface, kind, on_motion).map(Self)
@@ -80,7 +86,7 @@ impl PointerLock {
             let surface = surface.downcast_ref::<X11Surface>()?;
             Some(Self(match kind {
                 LockKind::Confined(area) => x11_confine(surface, area),
-                LockKind::Locked => x11_lock(widget, surface, on_motion),
+                LockKind::Locked => x11_lock(view, surface, on_motion),
             }))
         }
     }
@@ -104,9 +110,9 @@ impl Drop for PointerLock {
                 }
                 let _ = connection.flush();
             }
-            Backend::X11 { motion, widget } => {
-                if let Some(widget) = widget.upgrade() {
-                    widget.remove_controller(motion);
+            Backend::X11 { motion, handlers } => {
+                for handler in handlers.drain(..) {
+                    motion.disconnect(handler);
                 }
             }
             Backend::X11Barriers { .. } => {}
@@ -369,8 +375,9 @@ fn x11_barriers(
     Ok(connection)
 }
 
-/// X11 has no lock. The pointer goes back to the middle before it gets out.
-fn x11_lock(widget: &gtk::Widget, surface: &X11Surface, on_motion: OnMotion) -> Backend {
+/// X11 has no lock. The pointer goes back to the middle of what can be seen of
+/// the console before it gets out.
+fn x11_lock(view: &ConsoleView, surface: &X11Surface, on_motion: OnMotion) -> Backend {
     let server: Rc<RefCell<Option<RustConnection>>> = Rc::default();
     let window = surface.xid() as u32;
     let connect = gio::spawn_blocking(|| x11rb::connect(None).map(|(connection, _)| connection));
@@ -389,70 +396,123 @@ fn x11_lock(widget: &gtk::Widget, surface: &X11Surface, on_motion: OnMotion) -> 
     ));
 
     let tracker = Rc::new(Cell::new(Warp::default()));
-    let motion = gtk::EventControllerMotion::new();
-    motion.connect_motion(move |motion, x, y| {
-        let Some(widget) = motion.widget() else {
+    let send_to = Rc::new(glib::clone!(
+        #[strong]
+        tracker,
+        move |view: &ConsoleView, target: (f64, f64)| {
+            let scale = view.pixel_scale();
+            let pixel = |at: f64| (at * scale).round() as i16;
+            let (x, y) = (pixel(target.0), pixel(target.1));
+            let is_sent = server.borrow().as_ref().is_some_and(|connection| {
+                connection
+                    .warp_pointer(x11rb::NONE, window, 0, 0, 0, 0, x, y)
+                    .is_ok_and(|_| connection.flush().is_ok())
+            });
+            let mut warp = tracker.get();
+            warp.sent_to = is_sent.then_some(target);
+            tracker.set(warp);
+        }
+    ));
+    // A new controller would not notice that a pointer which is there already
+    // leaves.
+    let motion = view.pointer_controller();
+    let moves = motion.connect_motion(glib::clone!(
+        #[strong]
+        send_to,
+        move |motion, x, y| {
+            let Some(view) = motion.widget().and_downcast::<ConsoleView>() else {
+                return;
+            };
+            let Some((at, area)) = in_window(&view, x, y).zip(view.visible_area()) else {
+                return;
+            };
+            let mut warp = tracker.get();
+            let (moved, target) = warp.motion(at, &area);
+            tracker.set(warp);
+            if let Some(target) = target {
+                send_to(&view, target);
+            }
+            if moved != (0.0, 0.0) {
+                on_motion(moved.0, moved.1);
+            }
+        }
+    ));
+    // A fast mouse can still get out, and the visible part can become smaller.
+    // There are no motions outside.
+    let leaves = motion.connect_leave(move |motion| {
+        let Some(view) = motion.widget().and_downcast::<ConsoleView>() else {
             return;
         };
-        let size = (f64::from(widget.width()), f64::from(widget.height()));
-        let mut warp = tracker.get();
-        let (moved, needs_warp) = warp.motion((x, y), size);
-        if needs_warp
-            && let Some(connection) = &*server.borrow()
-            && let Some((x, y)) = in_window(&widget, size.0 / 2.0, size.1 / 2.0)
-        {
-            let sent = connection
-                .warp_pointer(x11rb::NONE, window, 0, 0, 0, 0, x, y)
-                .is_ok_and(|_| connection.flush().is_ok());
-            warp.is_waiting = sent;
+        let middle = |view: &ConsoleView| view.visible_area().map(|area| middle_of(&area));
+        let old = middle(&view);
+        if let Some(target) = old {
+            send_to(&view, target);
         }
-        tracker.set(warp);
-        if moved != (0.0, 0.0) {
-            on_motion(moved.0, moved.1);
-        }
+        // If the window became smaller, GTK does not know the new middle yet.
+        glib::timeout_add_local_once(
+            LAYOUT_TIME,
+            glib::clone!(
+                #[weak]
+                view,
+                #[weak]
+                send_to,
+                move || {
+                    // This does not run if the lock ended meanwhile.
+                    if let Some(target) = middle(&view).filter(|new| Some(*new) != old) {
+                        send_to(&view, target);
+                    }
+                }
+            ),
+        );
     });
-    widget.add_controller(motion.clone());
     Backend::X11 {
         motion,
-        widget: widget.downgrade(),
+        handlers: vec![moves, leaves],
     }
 }
 
-/// A point of a widget in the pixels of its window.
-fn in_window(widget: &gtk::Widget, x: f64, y: f64) -> Option<(i16, i16)> {
-    let native = widget.native()?;
+/// A point of the console in the window's surface. Unlike in the console, it
+/// stays the same when the console is scrolled.
+fn in_window(view: &ConsoleView, x: f64, y: f64) -> Option<(f64, f64)> {
+    let native = view.native()?;
     let point = graphene::Point::new(x as f32, y as f32);
-    let point = widget.compute_point(&native, &point)?;
+    let point = view.compute_point(&native, &point)?;
     let (left, top) = native.surface_transform();
-    let scale = native.surface()?.scale();
-    let pixel = |at: f32, edge: f64| ((f64::from(at) + edge) * scale).round() as i16;
-    Some((pixel(point.x(), left), pixel(point.y(), top)))
+    Some((f64::from(point.x()) + left, f64::from(point.y()) + top))
+}
+
+fn middle_of(area: &graphene::Rect) -> (f64, f64) {
+    let middle = area.center();
+    (f64::from(middle.x()), f64::from(middle.y()))
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Warp {
     last: Option<(f64, f64)>,
-    /// The pointer was sent to the middle, but older events can come first.
-    is_waiting: bool,
+    /// The pointer was sent there, but older events can come first.
+    sent_to: Option<(f64, f64)>,
 }
 
 impl Warp {
-    /// Returns how far the mouse moved, and whether the pointer has to go back
-    /// to the middle.
-    fn motion(&mut self, at: (f64, f64), size: (f64, f64)) -> ((f64, f64), bool) {
-        let middle = (size.0 / 2.0, size.1 / 2.0);
+    /// Returns how far the mouse moved, and where the pointer has to go if it
+    /// comes close to the edge of `area`, the visible part of the console.
+    fn motion(
+        &mut self,
+        at: (f64, f64),
+        area: &graphene::Rect,
+    ) -> ((f64, f64), Option<(f64, f64)>) {
         let distance = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1);
         let last = self.last.unwrap_or(at);
-        let from = if self.is_waiting && distance(at, middle) < distance(at, last) {
-            self.is_waiting = false;
-            middle
-        } else {
-            last
-        };
+        let arrived = self
+            .sent_to
+            .take_if(|target| distance(at, *target) < distance(at, last));
+        let from = arrived.unwrap_or(last);
         self.last = Some(at);
-        let is_far =
-            (at.0 - middle.0).abs() > size.0 / 4.0 || (at.1 - middle.1).abs() > size.1 / 4.0;
-        ((at.0 - from.0, at.1 - from.1), is_far && !self.is_waiting)
+        let middle = middle_of(area);
+        let is_far = (at.0 - middle.0).abs() > f64::from(area.width()) / 4.0
+            || (at.1 - middle.1).abs() > f64::from(area.height()) / 4.0;
+        let target = (is_far && self.sent_to.is_none()).then_some(middle);
+        ((at.0 - from.0, at.1 - from.1), target)
     }
 }
 
@@ -462,16 +522,32 @@ mod tests {
 
     #[test]
     fn going_back_to_the_middle_is_not_a_motion() {
-        let size = (400.0, 400.0);
+        let area = graphene::Rect::new(0.0, 0.0, 400.0, 400.0);
+        let middle = Some((200.0, 200.0));
         let mut warp = Warp::default();
-        assert_eq!(warp.motion((200.0, 200.0), size), ((0.0, 0.0), false));
-        assert_eq!(warp.motion((210.0, 195.0), size), ((10.0, -5.0), false));
-        assert_eq!(warp.motion((350.0, 200.0), size), ((140.0, 5.0), true));
-        warp.is_waiting = true;
+        assert_eq!(warp.motion((200.0, 200.0), &area), ((0.0, 0.0), None));
+        assert_eq!(warp.motion((210.0, 195.0), &area), ((10.0, -5.0), None));
+        assert_eq!(warp.motion((350.0, 200.0), &area), ((140.0, 5.0), middle));
+        warp.sent_to = middle;
         // Still on its way.
-        assert_eq!(warp.motion((355.0, 200.0), size), ((5.0, 0.0), false));
+        assert_eq!(warp.motion((355.0, 200.0), &area), ((5.0, 0.0), None));
         // It arrived, and moved a bit since then.
-        assert_eq!(warp.motion((203.0, 200.0), size), ((3.0, 0.0), false));
-        assert_eq!(warp.motion((200.0, 200.0), size), ((-3.0, 0.0), false));
+        assert_eq!(warp.motion((203.0, 200.0), &area), ((3.0, 0.0), None));
+        assert_eq!(warp.motion((200.0, 200.0), &area), ((-3.0, 0.0), None));
+    }
+
+    #[test]
+    fn the_visible_part_can_change_while_the_pointer_goes_back() {
+        let area = graphene::Rect::new(100.0, 50.0, 400.0, 200.0);
+        let middle = Some((300.0, 150.0));
+        let mut warp = Warp::default();
+        assert_eq!(warp.motion((420.0, 150.0), &area), ((0.0, 0.0), middle));
+        warp.sent_to = middle;
+        let smaller = graphene::Rect::new(100.0, 50.0, 100.0, 100.0);
+        // It arrives at the old middle, which is too far out now.
+        let middle = Some((150.0, 100.0));
+        assert_eq!(warp.motion((301.0, 150.0), &smaller), ((1.0, 0.0), middle));
+        warp.sent_to = middle;
+        assert_eq!(warp.motion((150.0, 102.0), &smaller), ((0.0, 2.0), None));
     }
 }

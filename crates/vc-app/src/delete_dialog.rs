@@ -12,6 +12,7 @@ use gettextrs::{gettext, ngettext};
 use gtk::glib;
 use virtual_commando_core::{DeletePlan, KeepReason, PowerAction, VmFile, VmFileKind};
 
+use crate::guest_wait::TICK;
 use crate::library::{Status, VcVm, watch};
 use crate::logging::steps::{self, N_, Step};
 use crate::main_view::VcMainView;
@@ -45,6 +46,8 @@ fn ask_to_turn_off(view: &VcMainView, vm: &VcVm) {
     ));
     dialog.add_response("force-off", &gettext("_Force Off"));
     dialog.set_response_appearance("force-off", adw::ResponseAppearance::Destructive);
+    // The answer is only for the run that the user sees now.
+    let runs = vm.runs();
     let step = Step::new("vm.delete", N_("Question: force off before deleting?"));
     steps::on_answer(
         &dialog,
@@ -56,7 +59,7 @@ fn ask_to_turn_off(view: &VcMainView, vm: &VcVm) {
             vm,
             move |answer| {
                 if answer == "force-off" {
-                    steps::spawn(turn_off_and_ask(view.clone(), vm.clone()));
+                    steps::spawn(turn_off_and_ask(view.clone(), vm.clone(), runs));
                 }
             }
         ),
@@ -64,11 +67,21 @@ fn ask_to_turn_off(view: &VcMainView, vm: &VcVm) {
     dialog.present(Some(view));
 }
 
-async fn turn_off_and_ask(view: VcMainView, vm: VcVm) {
+async fn turn_off_and_ask(view: VcMainView, vm: VcVm, runs: u32) {
     let is_on = || vm.with(|vm| vm.state.is_active());
     // It may have turned off by itself meanwhile.
-    if is_on() && !vm_actions::power(&view, &vm, PowerAction::ForceOff).await {
-        return;
+    if is_on() {
+        let action = PowerAction::ForceOff;
+        if !vm_actions::can_power(&vm, action) {
+            return;
+        }
+        if vm.runs() != runs {
+            tracing::info!("the VM may have been started anew, so ask again");
+            return ask_to_turn_off(&view, &vm);
+        }
+        if !vm_actions::power(&view, &vm, action).await {
+            return;
+        }
     }
     // The host said yes, and its event is on the way.
     for _ in 0..50 {
@@ -91,7 +104,6 @@ fn ask_what(view: &VcMainView, vm: &VcVm) {
     dialog.set_response_enabled("delete", false);
     dialog.present(Some(view));
 
-    let plan = provider.delete_plan(&vm.id());
     steps::spawn(glib::clone!(
         #[weak]
         view,
@@ -100,7 +112,15 @@ fn ask_what(view: &VcMainView, vm: &VcVm) {
         #[weak]
         dialog,
         async move {
-            match plan.await {
+            // If a new name waited until the VM is off, a job renames its files
+            // now. It started together with the news that the VM is off.
+            while vm.busy().is_some() {
+                glib::timeout_future(TICK).await;
+                if dialog.parent().is_none() {
+                    return;
+                }
+            }
+            match provider.delete_plan(&vm.id()).await {
                 Ok(plan) => show_plan(&dialog, &view, &vm, &plan),
                 Err(error) => {
                     dialog.force_close();
@@ -125,7 +145,7 @@ fn show_plan(dialog: &adw::AlertDialog, view: &VcMainView, vm: &VcVm, plan: &Del
     let choices: Vec<(VmFile, gtk::CheckButton)> = plan
         .files
         .iter()
-        .map(|file| (file.clone(), add_row(&list, file)))
+        .map(|file| (file.clone(), add_row(&list, file, &plan.files)))
         .collect();
     let choices = Rc::new(choices);
 
@@ -137,8 +157,19 @@ fn show_plan(dialog: &adw::AlertDialog, view: &VcMainView, vm: &VcVm, plan: &Del
         #[strong]
         choices,
         move || {
+            // What an image that stays is based on has to stay too.
+            for (file, check) in choices.iter() {
+                let is_needed = choices.iter().any(|(other, check)| {
+                    other.backing.as_ref() == Some(&file.path) && !check.is_active()
+                });
+                check.set_sensitive(!is_needed);
+                if is_needed {
+                    check.set_active(false);
+                }
+            }
             let files = chosen(&choices);
-            let is_disk = |file: &&VmFile| matches!(file.kind, VmFileKind::Disk(_));
+            let is_disk =
+                |file: &&VmFile| matches!(file.kind, VmFileKind::Disk(_) | VmFileKind::Image(_));
             let disks = files.iter().filter(is_disk).count() as u32;
             dialog.set_response_label("delete", &button_label(disks));
             let size: u64 = files.iter().filter_map(|file| file.size).sum();
@@ -220,22 +251,28 @@ fn chosen(choices: &[(VmFile, gtk::CheckButton)]) -> Vec<VmFile> {
         .collect()
 }
 
-/// Returns its check box.
-fn add_row(list: &gtk::ListBox, file: &VmFile) -> gtk::CheckButton {
+/// Returns its check box. `all` are the files in the list.
+fn add_row(list: &gtk::ListBox, file: &VmFile, all: &[VmFile]) -> gtk::CheckButton {
     let check = gtk::CheckButton::builder()
         .active(file.keep.is_none())
         .valign(gtk::Align::Center)
         .build();
+    let file_name = |file: &VmFile| file.path.rsplit('/').next().unwrap_or_default().to_owned();
     let (title, kind) = match &file.kind {
         VmFileKind::Disk(target) => {
-            let name = file.path.rsplit('/').next().unwrap_or_default();
+            let name = file_name(file);
             let kind = gettext("Disk {target}").replace("{target}", target);
             if name.is_empty() {
                 (kind, None)
             } else {
-                (name.to_owned(), Some(kind))
+                (name, Some(kind))
             }
         }
+        VmFileKind::Image(target) => {
+            let kind = gettext("Another image of disk {target}").replace("{target}", target);
+            (file_name(file), Some(kind))
+        }
+        VmFileKind::SnapshotMemory => (file_name(file), Some(gettext("Memory of a snapshot"))),
         VmFileKind::Nvram => (gettext("UEFI settings"), None),
         VmFileKind::TpmState => (gettext("TPM state"), None),
     };
@@ -246,6 +283,17 @@ fn add_row(list: &gtk::ListBox, file: &VmFile) -> gtk::CheckButton {
     ];
     let facts: Vec<String> = facts.into_iter().flatten().collect();
     let mut lines = vec![facts.join(" · ")];
+    if file.path.ends_with('/') {
+        lines.push(gettext("The whole folder goes, with everything in it"));
+    }
+    // This also explains why it can't be ticked without the other one.
+    let mut overlays = all.iter();
+    let overlay = overlays.find(|other| other.backing.as_ref() == Some(&file.path));
+    if let Some(overlay) = overlay
+        && !matches!(file.keep, Some(KeepReason::BackingFileOf(_)))
+    {
+        lines.push(reason(&KeepReason::BackingFileOf(file_name(overlay))));
+    }
     lines.extend(file.keep.as_ref().map(reason));
     lines.retain(|line| !line.is_empty());
 
@@ -273,11 +321,22 @@ fn reason(keep: &KeepReason) -> String {
         KeepReason::BackingFileOf(file) => {
             gettext("“{file}” is based on it and breaks without it").replace("{file}", file)
         }
+        KeepReason::BaseImage => gettext("It is a base image that other VMs may need"),
+        KeepReason::RemovedDisk => {
+            gettext("The VM does not have this disk any more, only its snapshots do")
+        }
         KeepReason::Shareable => gettext("It is marked as shared with other VMs"),
         KeepReason::HostDisk => gettext("It is a disk or partition of the host"),
         KeepReason::Unchecked(vm) => {
             gettext("Can't tell whether “{vm}” needs it").replace("{vm}", vm)
         }
+        KeepReason::UncheckedFiles(place) => {
+            gettext("Can't tell whether a file in “{place}” needs it").replace("{place}", place)
+        }
+        KeepReason::OtherContents(Some(name)) => {
+            gettext("“{name}” is in it too").replace("{name}", name)
+        }
+        KeepReason::OtherContents(None) => gettext("Can't tell whether other files are in it"),
         KeepReason::Missing => gettext("It does not exist any more"),
         KeepReason::OutOfReach => gettext("It can't be deleted from here"),
     }

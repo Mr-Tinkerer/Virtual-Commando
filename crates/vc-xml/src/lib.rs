@@ -20,11 +20,11 @@ mod tree;
 mod value;
 
 pub use app_data::AppData;
-pub use character::{CharDevice, CharKind, SerialModel};
+pub use character::{CharDevice, CharKind, DEFAULT_DEBUG_IOBASE, FIRMWARE_IOBASE, SerialModel};
 pub use device::*;
 pub use diff::{
-    Change, Conflict, Item, ValueChange, diff, match_devices, merge, pending_changes, undo,
-    undo_all,
+    Change, Conflict, Item, ValueChange, diff, forget_host_choices, match_devices, merge,
+    pending_changes, undo, undo_all,
 };
 pub use domain::{
     BootClass, CpuModel, DeviceRef, DomainDef, Firmware, SectionError, Topology, USB3_PORTS,

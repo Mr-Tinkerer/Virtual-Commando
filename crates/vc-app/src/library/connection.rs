@@ -331,6 +331,11 @@ impl VcConnection {
             ModelUpdate::Added(vm) => self.add_vm(vm),
             ModelUpdate::Changed(vm) => self.change_vm(vm),
             ModelUpdate::Removed(id) => self.remove_vm(&id),
+            ModelUpdate::Rebooted(id) => {
+                if let Some(vm) = self.vm(&id) {
+                    vm.count_reboot();
+                }
+            }
             ModelUpdate::ObjectsChanged(kind) => {
                 if matches!(kind, ObjectKind::Network | ObjectKind::StoragePool) {
                     self.read_host();
@@ -346,6 +351,7 @@ impl VcConnection {
                 self.read_host();
             }
             ModelUpdate::ConnectionLost(error) => {
+                items::<VcVm>(self.vms()).iter().for_each(VcVm::count_run);
                 if self.state() == ConnectionState::Connected {
                     let text = gettext("Lost the connection to {host}");
                     self.log(

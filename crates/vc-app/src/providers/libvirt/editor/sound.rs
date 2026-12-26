@@ -6,8 +6,8 @@
 use std::rc::Rc;
 
 use gettextrs::gettext;
-use virtual_commando_libvirt::DomainEdit;
-use virtual_commando_xml::{Audio, AudioKind, DeviceRef, Sound, SoundCodec, SoundModel};
+use virtual_commando_libvirt::{DomainEdit, pulse_socket};
+use virtual_commando_xml::{Audio, AudioKind, DeviceRef, Element, Sound, SoundCodec, SoundModel};
 
 use super::super::devices;
 use super::form::{self, Form, Key, get, non_empty, set, set_to};
@@ -210,6 +210,18 @@ fn number(
     )
 }
 
+/// `socket` is the PulseAudio of the user, if the VM can use it.
+fn choose_kind(audio: &mut Element, kind: &AudioKind, socket: Option<&str>) {
+    let mut audio = Audio(audio);
+    if audio.kind().as_ref() == Some(kind) {
+        return;
+    }
+    audio.set_kind(kind);
+    if *kind == AudioKind::PulseAudio {
+        audio.element_mut().set("@serverName", socket);
+    }
+}
+
 pub fn output(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
     form.group("", "");
     let key = |paths| Key::Device(place.clone(), paths);
@@ -218,6 +230,8 @@ pub fn output(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
         let kind = kind();
         move |edit: &DomainEdit| kind(edit).is_some_and(|kind| wanted.contains(&kind))
     };
+    let connection = editor.vm().connection();
+    let socket = connection.and_then(|connection| pulse_socket(connection.uri()));
     let row = form.choice(
         &gettext("Plays through"),
         help::audio,
@@ -225,9 +239,9 @@ pub fn output(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
         AudioKind::KNOWN.iter().cloned().map(Some).collect(),
         |kind| kind.as_ref().map_or_else(String::new, devices::audio_name),
         kind(),
-        set_to(place, |audio, kind: &Option<AudioKind>| {
+        set_to(place, move |audio, kind: &Option<AudioKind>| {
             if let Some(kind) = kind {
-                Audio(audio).set_kind(kind);
+                choose_kind(audio, kind, socket.as_deref());
             }
         }),
     );
@@ -260,7 +274,7 @@ pub fn output(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
     let server = text(
         form,
         place,
-        &gettext("Server (empty for the default)"),
+        &gettext("Server, or the path of its socket"),
         &["@serverName"],
         form::anything,
     );
@@ -470,8 +484,29 @@ fn side_group(form: &Rc<Form>, place: &DeviceRef, side: &'static Side) {
 }
 
 /// libvirt only takes one when it is fixed.
-fn forget_format(audio: &mut virtual_commando_xml::Element, side: &Side) {
+fn forget_format(audio: &mut Element, side: &Side) {
     if let Some(element) = audio.find_mut(side.settings) {
         element.remove("settings");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pulseaudio_starts_with_the_socket_of_the_user() {
+        let mut audio = Element::parse("<audio id='1' type='spice'/>").unwrap();
+        let socket = Some("/run/user/1000/pulse/native");
+        choose_kind(&mut audio, &AudioKind::PulseAudio, socket);
+        assert_eq!(audio.get("@serverName"), socket);
+        // What the user entered stays.
+        audio.set("@serverName", Some("host.example"));
+        choose_kind(&mut audio, &AudioKind::PulseAudio, socket);
+        assert_eq!(audio.get("@serverName"), Some("host.example"));
+        choose_kind(&mut audio, &AudioKind::PipeWire, socket);
+        assert_eq!(audio.to_string(), "<audio id='1' type='pipewire'/>");
+        choose_kind(&mut audio, &AudioKind::PulseAudio, None);
+        assert_eq!(audio.get("@serverName"), None);
     }
 }

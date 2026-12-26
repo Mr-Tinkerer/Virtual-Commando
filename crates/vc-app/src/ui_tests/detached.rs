@@ -4,6 +4,8 @@
 //! Tabs in windows of their own. Drags can't be made up here, so the tests
 //! call what libadwaita calls after one.
 
+use std::cell::Cell;
+
 use super::*;
 use crate::tab::VcTab;
 
@@ -175,6 +177,74 @@ fn the_main_window_takes_the_others_along() {
     assert!(window.application().is_none());
     // They come back next time.
     assert_eq!(saved_tabs(), [app.vm(&mail).key(), app.vm(&web).key()]);
+}
+
+/// Like the settings of a VM with changes. Counts how often it had to ask.
+fn dialog_with_changes(view: &VcMainView) -> (adw::Dialog, Rc<Cell<u32>>) {
+    let dialog = adw::Dialog::builder().can_close(false).build();
+    let asked = Rc::new(Cell::new(0));
+    let count = Rc::clone(&asked);
+    dialog.connect_close_attempt(move |dialog| {
+        count.set(count.get() + 1);
+        adw::AlertDialog::new(Some("Apply Changes?"), None).present(Some(dialog));
+    });
+    dialog.present(Some(view));
+    settle();
+    (dialog, asked)
+}
+
+#[gtk::test]
+fn the_main_window_waits_for_changes_in_the_others() {
+    let (app, ..) = app_with_vms();
+    choose(&app.view, "web", "tab.detach");
+    let [view] = detached(&app).try_into().unwrap();
+    let window = view.window().unwrap();
+    let is_open = || app.window.application().is_some() && window.application().is_some();
+    let (dialog, asked) = dialog_with_changes(&view);
+
+    app.window.close();
+    settle();
+    assert!(is_open());
+    assert_eq!(asked.get(), 1);
+    // The question is still there.
+    for window in [&app.window, &window] {
+        window.close();
+        settle();
+    }
+    assert!(is_open());
+    assert_eq!(asked.get(), 1);
+
+    // Nothing gets lost any more.
+    dialog.force_close();
+    settle();
+    let own_window = window.downcast_ref::<adw::ApplicationWindow>().unwrap();
+    let question = own_window.visible_dialog();
+    question.into_iter().for_each(|dialog| dialog.force_close());
+    app.window.close();
+    settle();
+    assert!(app.window.application().is_none() && window.application().is_none());
+}
+
+#[gtk::test]
+fn quit_anyway_is_only_about_the_jobs() {
+    let (app, ..) = app_with_vms();
+    choose(&app.view, "web", "tab.detach");
+    let [view] = detached(&app).try_into().unwrap();
+    let (handle, _context) = job::channel(JobSpec {
+        title: "Copying mail".into(),
+        done: String::new(),
+        can_cancel: true,
+    });
+    app.library.jobs().add(handle, None);
+    app.window.close();
+    settle();
+    let question = app.dialog().and_downcast::<adw::AlertDialog>().unwrap();
+    // The other window can still be used.
+    let (_dialog, asked) = dialog_with_changes(&view);
+    question.emit_by_name::<()>("response", &[&"quit"]);
+    settle();
+    assert_eq!(asked.get(), 1);
+    assert!(app.window.application().is_some());
 }
 
 #[gtk::test]

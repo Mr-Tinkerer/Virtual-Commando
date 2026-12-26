@@ -18,6 +18,7 @@ gdk-x11.workspace = true
 glib-unix.workspace = true
 gettext-rs.workspace = true
 gtk.workspace = true
+libc.workspace = true
 spice-client-glib.workspace = true
 tracing.workspace = true
 virtual-commando-core.workspace = true

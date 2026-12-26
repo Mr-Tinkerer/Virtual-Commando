@@ -15,12 +15,16 @@ pub struct DeletePlan {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VmFile {
     pub kind: VmFileKind,
-    /// Its path on the host. Empty when only the provider knows it.
+    /// Its path on the host. Empty when only the provider knows it. With a `/`
+    /// at the end, it is a folder that goes with everything in it.
     pub path: String,
     /// The space it takes up, in bytes, if the host can tell.
     pub size: Option<u64>,
     /// Why it is better to keep it.
     pub keep: Option<KeepReason>,
+    /// The path of another file in the plan that this one only stores the
+    /// differences to. That one must stay as long as this one does.
+    pub backing: Option<String>,
 }
 
 impl VmFile {
@@ -37,6 +41,11 @@ impl VmFile {
 pub enum VmFileKind {
     /// With its name in the VM, such as `vda`.
     Disk(String),
+    /// Another image of the disk with this name: one below it, or one of a
+    /// snapshot.
+    Image(String),
+    /// What was in the memory when a snapshot was taken.
+    SnapshotMemory,
     /// The settings of the UEFI firmware.
     Nvram,
     TpmState,
@@ -48,12 +57,25 @@ pub enum KeepReason {
     UsedBy(String),
     /// This file only stores the differences to it, and breaks without it.
     BackingFileOf(String),
+    /// The VM's own images are based on it, but nothing says that it was made
+    /// for this VM alone.
+    BaseImage,
+    /// It belongs to a disk that only the snapshots still have. The user may
+    /// have removed it from the VM to keep it.
+    RemovedDisk,
     /// It is marked as shared with other VMs.
     Shareable,
     /// It is a disk or partition of the host, and not a file.
     HostDisk,
-    /// The provider could not find out whether the VM with this name needs it.
+    /// The provider could not find out whether the VM with this name, or the
+    /// file with this path, needs it.
     Unchecked(String),
+    /// The provider could not find out whether a file in this storage pool or
+    /// folder needs it.
+    UncheckedFiles(String),
+    /// It is a folder with this in it, which is something else. `None` if the
+    /// provider could not find out what is in it.
+    OtherContents(Option<String>),
     /// It is not there any more.
     Missing,
     /// The provider cannot delete it, such as a network disk.

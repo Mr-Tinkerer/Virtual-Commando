@@ -133,12 +133,21 @@ fn last_steps(step: u64) -> Vec<String> {
     steps.into_iter().map(line).collect()
 }
 
+/// For the log: what the user reads, so that a wrong explanation can be seen
+/// there, and what the provider said.
+fn shown_text(error: &VcError) -> String {
+    let fix = error.fix().map(|fix| fix.text.clone());
+    let detail = error.detail().map(|_| error.log_text());
+    let lines = [Some(error.summary().to_owned()), fix, detail];
+    lines.into_iter().flatten().collect::<Vec<_>>().join("\n")
+}
+
 fn show_dialog(parent: &gtk::Widget, heading: &str, error: &VcError, vm: Option<&VcVm>) {
     if error.kind() == ErrorKind::Cancelled {
         return;
     }
     // This makes the step a failed one.
-    tracing::error!(heading, "error shown\n{}", error.log_text());
+    tracing::error!(heading, "error shown\n{}", shown_text(error));
     let mut body = error.summary().to_owned();
     if let Some(fix) = error.fix() {
         body = format!("{body}\n\n{}", fix.text);

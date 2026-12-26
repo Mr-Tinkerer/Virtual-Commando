@@ -10,8 +10,11 @@ use virt::sys;
 use virtual_commando_core::{
     Autostart, ConsoleKind, PowerAction, ProviderData, VcError, VmId, VmState, VmSummary,
 };
-use virtual_commando_xml::{Change, DomainDef, Firmware, Item, pending_changes, undo};
+use virtual_commando_xml::{
+    Change, DomainDef, Firmware, Item, forget_host_choices, pending_changes, undo,
+};
 
+use crate::apply::is_metadata;
 use crate::error::{detail, from_virt, invalid_state};
 use crate::host::console_kind;
 use crate::{raw, start_error};
@@ -32,9 +35,10 @@ pub struct DomainState {
     pub live: Option<DomainDef>,
     /// The definition it starts with next time, unless it is transient.
     pub inactive: Option<DomainDef>,
-    /// `live` with the processor that it started with. While a VM runs,
-    /// libvirt lists every feature there. Compare this one with a definition
-    /// to see what is different.
+    /// `live` with the settings that it started with. While a VM runs, libvirt
+    /// lists every feature of the processor there, and fills in what the host
+    /// or a virtual network decides. Compare this one with a definition to see
+    /// what is different.
     pub running: Option<DomainDef>,
     /// What only changes after it shuts down.
     pub pending: Vec<Change>,
@@ -65,13 +69,15 @@ impl DomainState {
             None
         };
         let running = match (&live, &inactive) {
-            (Some(live), Some(inactive)) => Some(with_original_cpu(domain, live, inactive)),
+            (Some(live), Some(inactive)) => Some(with_original_settings(domain, live, inactive)),
             _ => live.clone(),
         };
-        let pending = match (&running, &inactive) {
+        let mut pending = match (&running, &inactive) {
             (Some(running), Some(inactive)) => pending_changes(running, inactive),
             _ => Vec::new(),
         };
+        // The app shows the stored ones already.
+        pending.retain(|change| !is_metadata(&change.item));
         Ok(Self {
             id: VmId::new(domain.uuid_string()?),
             name: domain.name()?,
@@ -97,20 +103,28 @@ impl DomainState {
         self.live.as_ref().or(self.inactive.as_ref())
     }
 
+    /// The definition with the title, the description and the metadata to show:
+    /// the stored one if there is one. A VM that was restored runs with those
+    /// from before it was saved.
+    pub(crate) fn described(&self) -> Option<&DomainDef> {
+        self.inactive.as_ref().or(self.live.as_ref())
+    }
+
     pub fn summary(self: &Arc<Self>) -> VmSummary {
         let definition = self.definition();
-        let app_data = definition.map(DomainDef::app_data).unwrap_or_default();
+        let described = self.described();
+        let app_data = described.map(DomainDef::app_data).unwrap_or_default();
         let text = |text: Option<&str>| text.map(str::to_owned);
         VmSummary {
             id: self.id.clone(),
             name: self.name.clone(),
-            title: text(definition.and_then(DomainDef::title)),
+            title: text(described.and_then(DomainDef::title)),
             state: self.state,
             run: self
                 .running
                 .as_ref()
                 .and_then(|running| text(running.element().get("@id"))),
-            os: text(definition.and_then(DomainDef::os_id)),
+            os: text(described.and_then(DomainDef::os_id)),
             persistent: self.persistent,
             autostart: self.autostart,
             has_saved_state: self.has_managed_save,
@@ -126,7 +140,7 @@ impl DomainState {
             memory: definition.and_then(DomainDef::memory),
             icon: app_data.icon,
             folder: app_data.folder.filter(|folder| !folder.is_empty()),
-            notes: text(definition.and_then(DomainDef::description)).or(app_data.notes),
+            notes: text(described.and_then(DomainDef::description)).or(app_data.notes),
             data: ProviderData::new(Arc::clone(self)),
         }
     }
@@ -165,31 +179,32 @@ pub fn definition(domain: &Domain, flags: sys::virDomainXMLFlags) -> Result<Doma
 
 /// What of a running VM changes when it next starts.
 pub fn pending(domain: &Domain, live: &DomainDef, inactive: &DomainDef) -> Vec<Change> {
-    pending_changes(&with_original_cpu(domain, live, inactive), inactive)
+    pending_changes(&with_original_settings(domain, live, inactive), inactive)
 }
 
-/// `live` with the setting for the processor that it started with.
-fn with_original_cpu(domain: &Domain, live: &DomainDef, inactive: &DomainDef) -> DomainDef {
+/// `live` with the settings that it started with, where libvirt has replaced
+/// them or filled something in.
+fn with_original_settings(domain: &Domain, live: &DomainDef, inactive: &DomainDef) -> DomainDef {
     let cpu_changed = |live: &DomainDef| {
         pending_changes(live, inactive)
             .into_iter()
             .find(|change| change.item == Item::Setting("cpu".into()))
     };
     let mut running = live.clone();
-    let Some(change) = cpu_changed(live) else {
-        return running;
-    };
-    // The form for migration still has it.
+    // The form for migration still has them.
     match definition(domain, sys::VIR_DOMAIN_XML_MIGRATABLE) {
         Ok(original) => {
-            let source = match cpu_changed(&original) {
-                Some(_) => &original,
-                None => inactive,
-            };
-            undo(source, &mut running, &change, None);
+            forget_host_choices(&mut running, &original);
+            if let Some(change) = cpu_changed(live) {
+                let source = match cpu_changed(&original) {
+                    Some(_) => &original,
+                    None => inactive,
+                };
+                undo(source, &mut running, &change, None);
+            }
         }
         // Other drivers than QEMU do not have it.
-        Err(_) => tracing::debug!("Cannot read the processor that a VM started with"),
+        Err(_) => tracing::debug!("Cannot read the settings that a VM started with"),
     }
     running
 }
@@ -197,19 +212,22 @@ fn with_original_cpu(domain: &Domain, live: &DomainDef, inactive: &DomainDef) ->
 /// The state, and the reason for it.
 fn state(domain: &Domain) -> Result<(VmState, String), Error> {
     let (state, reason) = domain.state()?;
+    let reason = reason_name(&format!("{reason:?}"));
     let state = match state.known() {
         Some(State::Running | State::Blocked) => VmState::Running,
         Some(State::Paused) => VmState::Paused,
         Some(State::PMSuspended) => VmState::Asleep,
         Some(State::Shutdown) => VmState::ShuttingDown,
+        Some(State::Shutoff) if reason == "crashed" => VmState::Crashed,
         Some(State::Shutoff) => VmState::Off,
-        Some(State::Crashed) => VmState::Crashed,
+        // Only with "preserve" as the action for a crash. QEMU still runs.
+        Some(State::Crashed) => VmState::Preserved,
         Some(State::NoState) => VmState::Unknown,
         // virt 0.5.0 hides failures of this call. The state then stays at -1.
         None if state.to_raw() == u32::MAX => return Err(Error::last_error()),
         None => VmState::Unknown,
     };
-    Ok((state, reason_name(&format!("{reason:?}"))))
+    Ok((state, reason))
 }
 
 /// `Known(Shutoff(Known(Crashed)))` is "crashed".

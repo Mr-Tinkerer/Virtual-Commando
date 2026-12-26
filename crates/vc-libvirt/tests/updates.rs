@@ -87,6 +87,28 @@ fn changes_by_another_program_arrive_without_polling() {
     model.wait_for("the removal", |model, _| !model.vms.contains_key(&id));
 }
 
+/// libvirt has no event for this one.
+#[test]
+fn a_saved_state_that_another_program_discards_goes_away() {
+    let connection = connect("test:///default");
+    let mut model = Model::new(&connection);
+    model.sync();
+    let virsh = other_program();
+    let (domain, id) = define(&virsh, "saved-outside");
+    for _ in 0..2 {
+        domain.create().unwrap();
+        domain.managed_save(0).unwrap();
+        model.wait_for("the saved state", |model, _| {
+            let vm = model.vms.get(&id);
+            vm.is_some_and(|vm| vm.state == VmState::Off && vm.has_saved_state)
+        });
+        domain.managed_save_remove(0).unwrap();
+        model.wait_for("no saved state", |model, _| !model.vms[&id].has_saved_state);
+        assert_eq!(model.vms[&id].state, VmState::Off);
+    }
+    domain.undefine().unwrap();
+}
+
 #[test]
 fn a_burst_of_events_causes_few_updates() {
     let connection = connect("test:///default");

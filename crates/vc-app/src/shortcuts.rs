@@ -114,12 +114,12 @@ pub fn keys_of(action: &str) -> String {
     shortcut.map_or_else(String::new, |shortcut| label(shortcut.keys[0]))
 }
 
-/// Whether the app itself uses these keys.
-pub fn is_used(combo: &KeyCombo) -> bool {
+/// Whether the app itself uses keys that `is_combo` returns true for.
+pub fn is_used(is_combo: impl Fn(KeyCombo) -> bool) -> bool {
     let groups = groups();
     let shortcuts = groups.iter().flat_map(|(_, shortcuts)| shortcuts);
     let mut keys = shortcuts.flat_map(|shortcut| shortcut.keys);
-    keys.any(|keys| KeyCombo::parse(keys) == Some(*combo))
+    keys.any(|keys| KeyCombo::parse(keys).is_some_and(&is_combo))
 }
 
 /// How the keys are written on this keyboard, such as "Ctrl+N".

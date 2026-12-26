@@ -102,9 +102,16 @@ pub fn new_internal_name(vm: &VcVm, display_name: &str) -> String {
     free_internal_name(display_name, |name| taken.contains(name))
 }
 
+/// The internal name and the files only change while a VM is off. A temporary
+/// one is gone then.
+fn is_temporary(vm: &VcVm) -> bool {
+    vm.with(|vm| !vm.persistent)
+}
+
 /// Whether that would change anything.
 pub fn is_new(vm: &VcVm, display_name: &str) -> bool {
-    vm.display_name() != display_name || !names_match(display_name, &internal_name_of(vm))
+    vm.display_name() != display_name
+        || (!is_temporary(vm) && !names_match(display_name, &internal_name_of(vm)))
 }
 
 /// A name that did not match the display name before.
@@ -133,6 +140,16 @@ pub fn rename(view: &VcMainView, vm: &VcVm, display_name: &str) {
         #[strong]
         vm,
         async move {
+            if is_temporary(&vm) {
+                tracing::info!(display_name, "renaming, without the internal name");
+                let busy = vm.mark_busy(gettext("Renaming…"));
+                let result = provider.rename(&vm.id(), &display_name, None).await;
+                drop(busy);
+                if let Err(error) = result {
+                    errors::show_with_heading(&view, &failed, &error);
+                }
+                return;
+            }
             let busy = vm.mark_busy(gettext("Renaming…"));
             let files = provider.rename_plan(&vm.id(), &new).await;
             drop(busy);
@@ -171,7 +188,11 @@ pub fn rename(view: &VcMainView, vm: &VcVm, display_name: &str) {
             };
             let name = new_names(in_step, old, new, others, &chosen);
             let rename = async {
-                tracing::info!(display_name, ?name, "renaming");
+                // A report has to know the names, even if this fails.
+                let new = name.as_ref();
+                let internal_name = new.map(|new| new.name.as_str());
+                let file_name = new.map(|new| new.file_name.as_str());
+                tracing::info!(display_name, internal_name, file_name, ?name, "renaming");
                 let busy = vm.mark_busy(gettext("Renaming…"));
                 let result = provider.rename(&vm.id(), &display_name, name).await;
                 drop(busy);
@@ -422,6 +443,9 @@ impl VcRenameDialog {
         let imp = self.imp();
         let vm = self.vm();
         let waits = match vm.status() {
+            _ if is_temporary(vm) => Some(gettext(
+                "“{vm}” is temporary, and gone once it shuts down. Only the display name changes, not the internal name and the files.",
+            )),
             Status::Off | Status::Crashed => None,
             Status::Suspended => Some(gettext(
                 "“{vm}” has a saved state. The new name shows right away, but the internal name and the files only change after you restore the VM and shut it down.",
@@ -447,7 +471,7 @@ impl VcRenameDialog {
         }
         imp.hint.set_label(&problem.map_or_else(
             || {
-                let internal = if is_in_step(vm) && is_new(vm, &name) {
+                let internal = if !is_temporary(vm) && is_in_step(vm) && is_new(vm, &name) {
                     new_internal_name(vm, &name)
                 } else {
                     internal_name_of(vm)

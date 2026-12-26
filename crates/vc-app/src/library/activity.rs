@@ -106,7 +106,9 @@ impl ActivityLog {
 
     pub(super) fn status_changed(&self, uri: &str, vm: &str, old: Status, new: Status) {
         let (icon, text) = match new {
-            Status::Running if matches!(old, Status::Paused | Status::Asleep) => {
+            Status::Running
+                if matches!(old, Status::Paused | Status::Asleep | Status::Preserved) =>
+            {
                 ("media-playback-start-symbolic", gettext("{vm} resumed"))
             }
             Status::Running if old == Status::Suspended => {
@@ -124,7 +126,9 @@ impl ActivityLog {
                 gettext("Saved state of {vm} discarded"),
             ),
             Status::Off => ("system-shutdown-symbolic", gettext("{vm} shut off")),
-            Status::Crashed => ("dialog-warning-symbolic", gettext("{vm} crashed")),
+            Status::Crashed | Status::Preserved => {
+                ("dialog-warning-symbolic", gettext("{vm} crashed"))
+            }
             // The end of it is worth telling, not the start.
             Status::ShuttingDown | Status::Unknown => return,
         };

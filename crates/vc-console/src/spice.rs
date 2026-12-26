@@ -5,8 +5,9 @@
 //! and everything that the user sees is done here.
 
 use std::cell::{Cell, RefCell};
-use std::os::fd::{AsRawFd, BorrowedFd, IntoRawFd, OwnedFd};
+use std::os::fd::IntoRawFd;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gettextrs::gettext;
@@ -15,13 +16,17 @@ use gtk::subclass::prelude::*;
 use gtk::{gdk, gio, glib, graphene};
 use spice_client_glib as spice;
 use spice_client_glib::prelude::ChannelExt;
-use virtual_commando_core::{ConsoleKind, ConsoleSource, ErrorDetail, ErrorKind, OpenFd, VcError};
+use virtual_commando_core::{
+    ConsoleKind, ConsoleLogin, ConsoleSource, ErrorDetail, ErrorKind, OpenFd, VcError,
+};
 
 use crate::Scaling;
 use crate::frames::{Frames, PixelFormat, Surface};
-use crate::graphics_card::{Buffer, GraphicsCard};
+use crate::graphics_card::GraphicsCard;
 use crate::keys;
+use crate::layout::whole_pixels;
 use crate::pointer_lock::{LockKind, PointerLock};
+use crate::scanout::{self, Buffer, Layout};
 use crate::view::{ConsoleFeatures, ConsoleState, ConsoleView, ConsoleViewImpl};
 
 /// While the user still drags the window, the guest does not have to follow.
@@ -30,8 +35,6 @@ const RESIZE_AFTER: Duration = Duration::from_millis(250);
 const SMALLEST_GUEST: (i32, i32) = (320, 200);
 /// How far a touchpad scrolls for one step of a mouse wheel.
 const SCROLL_STEP: f64 = 40.0;
-/// The compositor and the driver agree on the rest. SPICE does not tell.
-const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
 
 mod imp {
     use super::*;
@@ -62,6 +65,8 @@ mod imp {
     #[derive(Default)]
     pub struct SpiceConsole {
         pub(super) channels: RefCell<Channels>,
+        /// For the next connection.
+        pub(super) login: RefCell<Option<ConsoleLogin>>,
         /// Tells the signals of an old connection from those of this one.
         pub(super) generation: Cell<u32>,
         pub(super) frames: RefCell<Frames>,
@@ -78,6 +83,8 @@ mod imp {
         /// Tells the picture that is wanted from older ones.
         pub(super) reading: Cell<u32>,
         pub(super) scanout_is_logged: Cell<bool>,
+        /// GTK is known to show pictures of this kind.
+        pub(super) shown_layout: RefCell<Option<Layout>>,
         /// The part of the picture that the first monitor shows.
         pub(super) monitor: Cell<Option<(u32, u32, u32, u32)>>,
         pub(super) pointer: RefCell<Option<Pointer>>,
@@ -387,9 +394,9 @@ mod imp {
                 return;
             }
             let scale = view.pixel_scale();
-            let pixels = |size: i32| (f64::from(size) * scale).round() as i32;
-            let width = pixels(view.width()).max(SMALLEST_GUEST.0);
-            let height = pixels(view.height()).max(SMALLEST_GUEST.1);
+            // One pixel too many, and the picture would be made smaller.
+            let width = whole_pixels(view.width(), scale).max(SMALLEST_GUEST.0);
+            let height = whole_pixels(view.height(), scale).max(SMALLEST_GUEST.1);
             // A guest that rounds it must not be asked again and again.
             if self.asked_size.replace((width, height)) == (width, height) {
                 return;
@@ -405,11 +412,15 @@ mod imp {
 
         /// Ends the connection and tells why.
         pub(super) fn finish(&self, error: Option<VcError>) {
+            self.finish_with(ConsoleState::Disconnected(error));
+        }
+
+        pub(super) fn finish_with(&self, state: ConsoleState) {
             self.close();
             let view = self.obj();
             let view = view.upcast_ref::<ConsoleView>();
             view.set_features(ConsoleFeatures::default());
-            view.set_state(ConsoleState::Disconnected(error));
+            view.set_state(state);
         }
     }
 
@@ -434,6 +445,7 @@ mod imp {
             self.stop_reading();
             self.graphics_card.take();
             self.scanout_is_logged.set(false);
+            self.shown_layout.take();
             self.draw_is_pending.set(false);
             self.buttons.set(0);
             self.asked_size.set((0, 0));
@@ -461,6 +473,15 @@ mod imp {
             if keys::moves_windows(&key) {
                 self.update_lock();
             }
+        }
+
+        fn has_caps_lock(&self) -> bool {
+            // What the guest shows with the light of the keyboard.
+            self.inputs().is_some_and(|inputs| {
+                let locks =
+                    spice::KeyboardModifiersFlags::from_bits_truncate(inputs.key_modifiers());
+                locks.contains(spice::KeyboardModifiersFlags::CAPS)
+            })
         }
 
         fn grab_changed(&self) {
@@ -565,6 +586,11 @@ impl SpiceConsole {
         self.queue_draw();
     }
 
+    /// The password for the next `open`, if the display has one.
+    pub fn set_login(&self, login: Option<ConsoleLogin>) {
+        self.imp().login.replace(login);
+    }
+
     fn open_session(&self, open: OpenFd, graphics_card: Option<PathBuf>) {
         let graphics_card = graphics_card.map(GraphicsCard::new);
         self.imp().graphics_card.replace(graphics_card);
@@ -572,6 +598,10 @@ impl SpiceConsole {
         session.set_enable_audio(false);
         session.set_enable_usbredir(false);
         session.set_enable_smartcard(false);
+        if let Some(login) = &*self.imp().login.borrow() {
+            session.set_username(login.user_name.as_deref());
+            session.set_password(Some(login.password.reveal()));
+        }
         let view = self;
         session.connect_channel_new(current!(view, |_, channel| {
             view.add_channel(channel, &open);
@@ -664,7 +694,12 @@ impl SpiceConsole {
                     tracing::warn!("SPICE channel {name} failed: {event:?}");
                     return;
                 }
-                let message = channel.error().map(|error| error.message().to_string());
+                let error = channel.error();
+                if let Some(user_name) = error.as_ref().and_then(asks_for_user) {
+                    let state = ConsoleState::NeedsPassword { user_name };
+                    return self.imp().finish_with(state);
+                }
+                let message = error.map(|error| error.message().to_string());
                 let detail = ErrorDetail {
                     message: message.unwrap_or_else(|| format!("{event:?}")),
                     source: format!("SPICE {name}"),
@@ -735,19 +770,18 @@ impl SpiceConsole {
             imp.draw_done();
             return;
         }
-        let Some(scanout) = display.gl_scanout() else {
-            imp.draw_done();
-            return;
+        let (buffer, is_flipped) = match scanout::of(display) {
+            Some(Ok(scanout)) => scanout,
+            Some(Err(error)) => return self.cannot_show("", error.to_string()),
+            None => return imp.draw_done(),
         };
+        if !imp.scanout_is_logged.replace(true) {
+            log_first(&buffer.layout);
+        }
+        let buffer = Arc::new(buffer);
         let Some(card) = imp.graphics_card.borrow().clone() else {
-            self.show_directly(&scanout);
-            return;
+            return self.show_directly(&buffer, is_flipped, None);
         };
-        let buffer = match buffer_of(&scanout) {
-            Ok(buffer) => buffer,
-            Err(detail) => return self.cannot_show(detail),
-        };
-        let is_flipped = !scanout.y0_top();
         imp.stop_reading();
         imp.is_reading.set(true);
         let reading = imp.reading.get();
@@ -758,7 +792,12 @@ impl SpiceConsole {
             display,
             async move {
                 let node = card.node().display().to_string();
-                let read = gio::spawn_blocking(move || card.read(&buffer)).await;
+                let read = gio::spawn_blocking(glib::clone!(
+                    #[strong]
+                    buffer,
+                    move || card.read(&buffer)
+                ))
+                .await;
                 let imp = view.imp();
                 if imp.reading.get() != reading {
                     return;
@@ -766,18 +805,26 @@ impl SpiceConsole {
                 imp.is_reading.set(false);
                 match read {
                     Ok(Ok(texture)) => {
-                        view.log_scanout(&scanout, &node);
+                        view.log_shown(&buffer.layout, &node);
                         view.show_scanout(texture, is_flipped);
                     }
                     failed => {
-                        let error = match failed {
-                            Ok(Err(error)) => error.to_string(),
-                            _ => "the thread stopped".into(),
+                        let (step, error) = match failed {
+                            Ok(Err(failed)) => (failed.step, failed.error.to_string()),
+                            _ => ("thread", "it stopped".into()),
                         };
-                        tracing::warn!(node, error, "Could not read the picture");
+                        tracing::warn!(
+                            node,
+                            step,
+                            error,
+                            mesa = scanout::mesa_version(),
+                            "Could not read the picture"
+                        );
                         // GTK may still be able to show it.
                         imp.graphics_card.take();
-                        view.show_directly(&scanout);
+                        imp.shown_layout.take();
+                        let before = format!("{node}: {step}: {error}");
+                        view.show_directly(&buffer, is_flipped, Some(before));
                     }
                 }
                 if view.is_mapped() && imp.scanout_is_old.take() {
@@ -787,12 +834,35 @@ impl SpiceConsole {
         ));
     }
 
-    /// Without a copy. That only works if GTK draws on the same graphics card.
-    fn show_directly(&self, scanout: &spice::GlScanout) {
-        self.log_scanout(scanout, "");
-        match scanout_texture(&self.display(), scanout) {
-            Ok(texture) => self.show_scanout(texture, !scanout.y0_top()),
-            Err(detail) => self.cannot_show(detail),
+    /// Without a copy. That only works if GTK can use the memory of the graphics
+    /// card that the VM draws on. `before` is why the copy failed.
+    fn show_directly(&self, buffer: &Arc<Buffer>, is_flipped: bool, before: Option<String>) {
+        let imp = self.imp();
+        let layout = &buffer.layout;
+        let shown = scanout::texture(&self.display(), buffer).and_then(|texture| {
+            // This takes a while, so not for every picture.
+            let is_known = imp.shown_layout.borrow().as_ref() == Some(layout);
+            if is_known || scanout::is_readable(&texture) {
+                Ok(texture)
+            } else {
+                Err("cannot read the picture".into())
+            }
+        });
+        match shown {
+            Ok(texture) => {
+                self.log_shown(layout, "");
+                self.show_scanout(texture, is_flipped);
+            }
+            Err(error) => {
+                tracing::warn!(
+                    error,
+                    mesa = scanout::mesa_version(),
+                    "GTK could not show the picture"
+                );
+                let mut message = before.map_or_else(String::new, |before| before + "\n");
+                message += &format!("GTK: {error}\n{layout}");
+                self.cannot_show(&layout.format_name(), message);
+            }
         }
     }
 
@@ -809,7 +879,7 @@ impl SpiceConsole {
         }
     }
 
-    fn cannot_show(&self, detail: ErrorDetail) {
+    fn cannot_show(&self, format: &str, message: String) {
         let imp = self.imp();
         imp.draw_done();
         imp.finish(Some(
@@ -819,19 +889,25 @@ impl SpiceConsole {
                     "This computer’s graphics card cannot show the picture of this virtual machine. Turn off OpenGL in its display settings.",
                 ),
             )
-            .with_detail(detail),
+            .with_detail(ErrorDetail {
+                message,
+                source: "dmabuf".into(),
+                code: format.into(),
+            }),
         ));
     }
 
-    /// Only the first picture of a connection.
-    fn log_scanout(&self, scanout: &spice::GlScanout, node: &str) {
-        if !self.imp().scanout_is_logged.replace(true) {
+    /// Only the first picture of its kind. `node` is empty if it was not copied.
+    fn log_shown(&self, layout: &Layout, node: &str) {
+        let is_new = self.imp().shown_layout.borrow().as_ref() != Some(layout);
+        if is_new {
+            self.imp().shown_layout.replace(Some(layout.clone()));
             tracing::info!(
                 copied_from = node,
-                format = %format_name(scanout.format()),
-                width = scanout.width(),
-                height = scanout.height(),
-                "The guest draws with OpenGL"
+                width = layout.width,
+                height = layout.height,
+                mesa = scanout::mesa_version(),
+                "The picture from the graphics card is shown"
             );
         }
     }
@@ -915,12 +991,13 @@ impl SpiceConsole {
         else {
             return;
         };
+        let mut caps_lock = keyboard.is_caps_locked();
+        if self.sets_caps_lock_later(caps_lock) {
+            caps_lock = self.imp().has_caps_lock();
+        }
         let mut locks = spice::KeyboardModifiersFlags::empty();
         for (is_on, lock) in [
-            (
-                keyboard.is_caps_locked(),
-                spice::KeyboardModifiersFlags::CAPS,
-            ),
+            (caps_lock, spice::KeyboardModifiersFlags::CAPS),
             (keyboard.is_num_locked(), spice::KeyboardModifiersFlags::NUM),
             (
                 keyboard.is_scroll_locked(),
@@ -1046,6 +1123,17 @@ impl SpiceConsole {
     }
 }
 
+/// Whether the display also wants the name of a user, if `error` is that it
+/// wants a password.
+fn asks_for_user(error: &glib::Error) -> Option<bool> {
+    match error.kind::<spice::ClientError>()? {
+        spice::ClientError::AuthNeedsPassword => Some(false),
+        spice::ClientError::AuthNeedsUsername
+        | spice::ClientError::AuthNeedsPasswordAndUsername => Some(true),
+        _ => None,
+    }
+}
+
 fn connection_failed(detail: Option<ErrorDetail>) -> VcError {
     let error = VcError::new(
         ErrorKind::ConnectionFailed,
@@ -1115,60 +1203,17 @@ fn pointer_of(shape: &spice::CursorShape) -> Option<imp::Pointer> {
     })
 }
 
-fn scanout_texture(
-    display: &gdk::Display,
-    scanout: &spice::GlScanout,
-) -> Result<gdk::Texture, ErrorDetail> {
-    let Buffer { fd, .. } = buffer_of(scanout)?;
-    let builder = gdk::DmabufTextureBuilder::new()
-        .set_display(display)
-        .set_width(scanout.width())
-        .set_height(scanout.height())
-        .set_fourcc(scanout.format())
-        .set_modifier(DRM_FORMAT_MOD_INVALID)
-        .set_premultiplied(true)
-        .set_n_planes(1)
-        .set_offset(0, 0)
-        .set_stride(0, scanout.stride());
-    // SAFETY: the descriptor is a copy that lives as long as the texture,
-    // because the release function owns it.
-    #[allow(unsafe_code)]
-    unsafe {
-        builder
-            .set_fd(0, fd.as_raw_fd())
-            .build_with_release_func(move || drop(fd))
-            .map_err(|error| scanout_error(scanout, error.message().to_string()))
-    }
-}
-
-/// A copy, which stays valid when the guest draws its next picture elsewhere.
-fn buffer_of(scanout: &spice::GlScanout) -> Result<Buffer, ErrorDetail> {
-    if scanout.fd() < 0 {
-        return Err(scanout_error(scanout, "no buffer".into()));
-    }
-    // SAFETY: `scanout` keeps its descriptor open while it is borrowed.
-    #[allow(unsafe_code)]
-    let fd: OwnedFd = unsafe { BorrowedFd::borrow_raw(scanout.fd()) }
-        .try_clone_to_owned()
-        .map_err(|error| scanout_error(scanout, error.to_string()))?;
-    Ok(Buffer {
-        fd,
-        width: scanout.width(),
-        height: scanout.height(),
-        stride: scanout.stride(),
-        format: scanout.format(),
-    })
-}
-
-fn scanout_error(scanout: &spice::GlScanout, message: String) -> ErrorDetail {
-    ErrorDetail {
-        message,
-        source: "dmabuf".into(),
-        code: format_name(scanout.format()),
-    }
-}
-
-/// Such as `XB24`.
-fn format_name(fourcc: u32) -> String {
-    String::from_utf8_lossy(&fourcc.to_le_bytes()).into_owned()
+/// Before anything is done with it, because the driver could crash on it.
+fn log_first(layout: &Layout) {
+    tracing::info!(
+        format = %layout.format_name(),
+        modifier = %layout.modifier_name(),
+        width = layout.width,
+        height = layout.height,
+        planes = layout.planes.len(),
+        strides = ?layout.planes.iter().map(|plane| plane.stride).collect::<Vec<_>>(),
+        offsets = ?layout.planes.iter().map(|plane| plane.offset).collect::<Vec<_>>(),
+        spice_gtk = spice::version().as_deref(),
+        "The guest draws with OpenGL"
+    );
 }

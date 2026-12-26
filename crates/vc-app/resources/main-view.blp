@@ -96,5 +96,14 @@ template $VcMainView: Adw.Bin {
         split_view.collapsed: true;
       }
     }
+
+    // Only one of them applies at a time, the last one that fits.
+    Adw.Breakpoint tight {
+      condition ("max-width: 450sp")
+
+      setters {
+        split_view.collapsed: true;
+      }
+    }
   };
 }

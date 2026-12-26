@@ -16,8 +16,8 @@ use gettextrs::gettext;
 use gtk::{CompositeTemplate, gio, glib};
 
 use crate::library::{
-    ConnectionState, Library, Status, VcActivity, VcConnection, VcVm, items, replace_items,
-    sort_vms, watch,
+    ConnectionState, Library, Status, VcActivity, VcConnection, VcVm, folder_key, items,
+    replace_items, sort_vms, watch,
 };
 use crate::logging::steps::{self, N_, Step};
 use crate::widgets::{VcActionTile, VcHostCard, VcVmCard};
@@ -459,7 +459,7 @@ impl VcLibraryPage {
         let mut folders: Vec<Option<String>> = vms.iter().map(folder_of).collect();
         // VMs without a folder come last.
         folders.sort_by_cached_key(|folder| {
-            let name = folder.as_deref().map(str::to_lowercase);
+            let name = folder.as_deref().map(folder_key);
             (folder.is_none(), name)
         });
         folders.dedup();

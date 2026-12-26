@@ -4,27 +4,28 @@
 //! Picks a disk image or ISO that is already there (doc 03, section 3.7).
 
 use std::cell::{Cell, RefCell};
+use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::{gio, glib};
-use virtual_commando_core::VcError;
+use virtual_commando_core::{ErrorKind, VcError};
 use virtual_commando_libvirt::{DomainState, PoolOption};
 use virtual_commando_xml::{DiskFormat, DiskSource, VolumeDef, VolumeType};
 
 use super::super::devices;
 use super::VcHardwareEditor;
-use crate::format;
 use crate::library::items;
-use crate::logging::steps;
+use crate::logging::steps::{self, N_, Step};
+use crate::{errors, format};
 
 /// What the user picked.
 pub struct Image {
     pub source: DiskSource,
-    /// `None` when nobody looked inside.
-    pub format: Option<DiskFormat>,
+    /// Never missing, because libvirt would read the image as raw then.
+    pub format: DiskFormat,
 }
 
 /// Which VMs use this file, apart from the one in the editor.
@@ -60,6 +61,70 @@ const PAUSE: Duration = Duration::from_secs(3);
 /// Reading a slow pool may take up at most one part in this many of the time.
 const SHARE: u32 = 10;
 
+/// The format that the name of an image promises. `None` for an ending that
+/// says nothing certain, such as `.img`.
+fn format_of_name(source: &DiskSource) -> Option<DiskFormat> {
+    let (DiskSource::File(path) | DiskSource::Block(path)) = source else {
+        return None;
+    };
+    let ending = Path::new(path).extension()?.to_str()?.to_lowercase();
+    match ending.as_str() {
+        "iso" | "raw" => Some(DiskFormat::Raw),
+        // QEMU and libvirt call it by the name of the program it is from.
+        "vhd" | "vpc" => Some(DiskFormat::Vpc),
+        "qcow2" | "qcow" | "qed" | "vmdk" | "vdi" | "vhdx" => Some(DiskFormat::from(&*ending)),
+        _ => None,
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Verdict {
+    Certain(DiskFormat),
+    /// The user has to choose between what the name and the content say.
+    /// `is_read` is `false` if nobody could look into the image.
+    Ask {
+        named: DiskFormat,
+        other: DiskFormat,
+        is_read: bool,
+    },
+    /// libvirt does not know it, so no VM can run from it.
+    Unsupported,
+}
+
+/// `found` is what the content looks like, if it could be read. It never wins
+/// by itself over a name that says something else: a guest can write the header
+/// of another format into a raw image, and one that names a file of the host as
+/// its base would then show that file to the guest.
+fn judge(named: Option<DiskFormat>, found: Option<DiskFormat>, media: bool) -> Verdict {
+    let is_vhdx = |format: &DiskFormat| format.as_str() == "vhdx";
+    if found.as_ref().is_some_and(is_vhdx)
+        || (named.as_ref().is_some_and(is_vhdx) && matches!(found, None | Some(DiskFormat::Raw)))
+    {
+        return Verdict::Unsupported;
+    }
+    match (named, found) {
+        (Some(named), Some(found)) if named != found => Verdict::Ask {
+            named,
+            other: found,
+            is_read: true,
+        },
+        (Some(named), _) => Verdict::Certain(named),
+        (None, Some(DiskFormat::Raw)) => Verdict::Certain(DiskFormat::Raw),
+        (None, Some(found)) => Verdict::Ask {
+            named: DiskFormat::Raw,
+            other: found,
+            is_read: true,
+        },
+        // CDs and floppies are raw, as good as always.
+        (None, None) if media => Verdict::Certain(DiskFormat::Raw),
+        (None, None) => Verdict::Ask {
+            named: DiskFormat::Raw,
+            other: DiskFormat::Qcow2,
+            is_read: false,
+        },
+    }
+}
+
 type Picked = Box<dyn Fn(&VcHardwareEditor, Image)>;
 
 /// The images in all storage pools, which stays up to date while it is open.
@@ -75,6 +140,8 @@ pub struct List {
     current: Option<DiskSource>,
     picked: Picked,
     is_closed: Cell<bool>,
+    /// While it finds out the format of an image.
+    is_checking: Cell<bool>,
 }
 
 struct Pool {
@@ -145,6 +212,7 @@ pub fn choose(
         current,
         picked: Box::new(picked),
         is_closed: Cell::default(),
+        is_checking: Cell::default(),
     });
     // Files of another computer are not in the file chooser.
     let is_local = editor
@@ -204,8 +272,8 @@ impl List {
                 let Some(editor) = list.editor.upgrade() else {
                     return;
                 };
-                if let Some(image) = browse_files(&editor, list.media).await {
-                    list.pick(image);
+                if let Some(source) = browse_files(&editor, list.media).await {
+                    list.check_and_pick(source, None).await;
                 }
             });
         });
@@ -218,6 +286,56 @@ impl List {
             && self.current.as_ref() != Some(&image.source)
         {
             (self.picked)(&editor, image);
+        }
+    }
+
+    /// Picks an image once its format is clear. `reported` is what libvirt says
+    /// that it is, if it knows the image.
+    pub async fn check_and_pick(&self, source: DiskSource, reported: Option<DiskFormat>) {
+        if self.is_checking.replace(true) {
+            return;
+        }
+        if let Some(format) = self.find_format(&source, reported).await
+            // Another image can be picked while this one is slow.
+            && !self.is_closed.get()
+        {
+            self.pick(Image { source, format });
+        }
+        self.is_checking.set(false);
+    }
+
+    /// `None` if the image can't be used, or the user does not want it.
+    async fn find_format(
+        &self,
+        source: &DiskSource,
+        reported: Option<DiskFormat>,
+    ) -> Option<DiskFormat> {
+        let editor = self.editor.upgrade()?;
+        let found = editor.image_format(source).await.or(reported);
+        let verdict = judge(format_of_name(source), found.clone(), self.media);
+        tracing::info!(
+            found = found.as_ref().map(DiskFormat::as_str),
+            ?verdict,
+            "checked the format of the image"
+        );
+        match verdict {
+            Verdict::Certain(format) => Some(format),
+            Verdict::Ask {
+                named,
+                other,
+                is_read,
+            } if !self.is_closed.get() => ask_format(&editor, named, other, is_read).await,
+            Verdict::Ask { .. } => None,
+            Verdict::Unsupported => {
+                let error = VcError::new(
+                    ErrorKind::Unsupported,
+                    gettext(
+                        "Virtual machines cannot run from a VHDX image. Convert it to another format first, such as qcow2.",
+                    ),
+                );
+                errors::show_with_heading(&editor, &gettext("This Image Cannot Be Used"), &error);
+                None
+            }
         }
     }
 
@@ -412,11 +530,19 @@ impl List {
             let volume = Rc::clone(&volume);
             move |_| {
                 if let Some(list) = weak.upgrade() {
-                    let image = image(&volume.borrow());
                     if is_current {
                         list.dialog.close();
-                    } else {
-                        list.pick(image);
+                        return;
+                    }
+                    match image(&volume.borrow()) {
+                        (source, Some(format)) => list.pick(Image { source, format }),
+                        (source, None) => {
+                            let reported = volume.borrow().format();
+                            steps::spawn(async move {
+                                list.check_and_pick(source, reported.and(Some(DiskFormat::Raw)))
+                                    .await;
+                            });
+                        }
                     }
                 }
             }
@@ -425,21 +551,81 @@ impl List {
     }
 }
 
-fn image(volume: &VolumeDef) -> Image {
+/// Without a format when the one that libvirt found is not certain. The list
+/// shows the others, so the user knows them.
+fn image(volume: &VolumeDef) -> (DiskSource, Option<DiskFormat>) {
     let path = volume.path().unwrap_or_default().to_owned();
-    let source = if volume.kind() == Some(VolumeType::Block) {
-        DiskSource::Block(path)
-    } else {
-        DiskSource::File(path)
-    };
-    // libvirt calls the format of an ISO file "iso", but reads it as raw.
-    let format = volume
-        .format()
-        .filter(|format| !matches!(format, DiskFormat::Other(_)));
-    Image { source, format }
+    if volume.kind() == Some(VolumeType::Block) {
+        // Here, it can be the type of a partition.
+        let format = volume
+            .format()
+            .filter(|format| !matches!(format, DiskFormat::Other(_)));
+        let format = format.unwrap_or(DiskFormat::Raw);
+        return (DiskSource::Block(path), Some(format));
+    }
+    // libvirt says "raw" for everything that it does not recognise, such as a
+    // VHD with a fixed size, and "iso" for an ISO file.
+    let format = volume.format().filter(|format| match format {
+        DiskFormat::Raw => false,
+        DiskFormat::Other(other) => other == "qcow",
+        _ => true,
+    });
+    (DiskSource::File(path), format)
 }
 
-async fn browse_files(editor: &VcHardwareEditor, media: bool) -> Option<Image> {
+/// Asks how to read an image when its name and its content do not agree, or
+/// when neither says it.
+async fn ask_format(
+    editor: &VcHardwareEditor,
+    named: DiskFormat,
+    other: DiskFormat,
+    is_read: bool,
+) -> Option<DiskFormat> {
+    let warning = gettext(
+        "With the wrong format, the virtual machine cannot start from the image, and writing to it can destroy its data.",
+    );
+    let body = if !is_read {
+        let text = gettext(
+            "Its name does not say it, and Virtual Commando has no permission to look into the image. If it is neither {named} nor {other}, choose the right “Image format” under Advanced afterwards.",
+        );
+        format!("{text}\n\n{warning}")
+    } else if other == DiskFormat::Raw {
+        // For example, libvirt does not recognise a VHD with a fixed size.
+        gettext(
+            "The name of this image says {named}, but its content was not recognised as that. If you are not sure, read it as {named}. If that is wrong, the virtual machine does not start, but the image is not damaged. Reading it as {other} by mistake can destroy its data.",
+        )
+    } else {
+        let text = gettext(
+            "The content of this image looks like {other}, but its name does not say so. If a virtual machine used it as {named} until now, stay with {named}, because the guest can have written what looks like {other}.",
+        );
+        format!("{text}\n\n{warning}")
+    };
+    let fill = |text: String| {
+        text.replace("{named}", named.as_str())
+            .replace("{other}", other.as_str())
+    };
+    let dialog = adw::AlertDialog::builder()
+        .heading(gettext("Which Format Does the Image Have?"))
+        .body(fill(body))
+        .close_response("cancel")
+        .default_response("cancel")
+        .build();
+    dialog.add_response("cancel", &gettext("_Cancel"));
+    dialog.add_response("named", &fill(gettext("Read as {named}")));
+    dialog.add_response("other", &fill(gettext("Read as {other}")));
+    let answer = dialog.choose_future(Some(editor)).await;
+    let chosen = match answer.as_str() {
+        "named" => Some(named),
+        "other" => Some(other),
+        _ => None,
+    };
+    let step = Step::new("vm.choose-format", N_("Question: which image format?"));
+    let shown = chosen.as_ref().map_or("cancel", DiskFormat::as_str);
+    step.vm(editor.vm()).answer(shown).start();
+    chosen
+}
+
+async fn browse_files(editor: &VcHardwareEditor, media: bool) -> Option<DiskSource> {
     let dialog = gtk::FileDialog::builder()
         .title(if media {
             gettext("Insert Media")
@@ -468,19 +654,7 @@ async fn browse_files(editor: &VcHardwareEditor, media: bool) -> Option<Image> {
     let window = editor.root().and_downcast::<gtk::Window>();
     let file = dialog.open_future(window.as_ref()).await.ok()?;
     let path = file.path()?;
-    let source = path.to_str()?.to_owned();
-    let format = path
-        .extension()
-        .and_then(|ending| ending.to_str())
-        .map(|ending| match ending.to_lowercase().as_str() {
-            "iso" | "img" | "raw" => DiskFormat::Raw,
-            other => DiskFormat::from(other),
-        })
-        .filter(|format| !matches!(format, DiskFormat::Other(_)));
-    Some(Image {
-        source: DiskSource::File(source),
-        format,
-    })
+    Some(DiskSource::File(path.to_str()?.to_owned()))
 }
 
 #[cfg(test)]
@@ -515,5 +689,52 @@ impl List {
             )
         };
         rows.iter().map(name).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wrong_format_is_never_taken_silently() {
+        let check = |name: &str, found: Option<&str>| {
+            let source = DiskSource::File(format!("/images/{name}"));
+            match judge(format_of_name(&source), found.map(DiskFormat::from), false) {
+                Verdict::Certain(format) => format.to_string(),
+                Verdict::Ask { named, other, .. } => format!("{named} or {other}?"),
+                Verdict::Unsupported => "no".into(),
+            }
+        };
+        assert_eq!(check("a.vhd", Some("vpc")), "vpc");
+        assert_eq!(check("A.VHD", None), "vpc");
+        // libvirt says this about a VHD with a fixed size.
+        assert_eq!(check("a.vhd", Some("raw")), "vpc or raw?");
+        assert_eq!(check("a.img", Some("raw")), "raw");
+        assert_eq!(check("a", Some("raw")), "raw");
+        // A guest can write such a header.
+        assert_eq!(check("a.img", Some("qcow2")), "raw or qcow2?");
+        assert_eq!(check("a.raw", Some("qcow2")), "raw or qcow2?");
+        assert_eq!(check("a.img", None), "raw or qcow2?");
+        assert_eq!(check("a.qcow2", None), "qcow2");
+        assert_eq!(check("a.vhdx", Some("vhdx")), "no");
+        assert_eq!(check("a.vhdx", None), "no");
+        assert_eq!(check("a.img", Some("vhdx")), "no");
+        // No questions for a floppy.
+        assert_eq!(judge(None, None, true), Verdict::Certain(DiskFormat::Raw));
+    }
+
+    #[test]
+    fn formats_of_a_pool_that_are_not_certain_are_checked() {
+        let format = |kind: VolumeType, format: &str| {
+            let mut volume = VolumeDef::new("a", 1, &DiskFormat::from(format));
+            volume.set_kind(Some(kind));
+            image(&volume).1.map(|format| format.to_string())
+        };
+        assert_eq!(format(VolumeType::File, "vpc").as_deref(), Some("vpc"));
+        assert_eq!(format(VolumeType::File, "qcow").as_deref(), Some("qcow"));
+        assert_eq!(format(VolumeType::File, "raw"), None);
+        assert_eq!(format(VolumeType::File, "iso"), None);
+        assert_eq!(format(VolumeType::Block, "linux").as_deref(), Some("raw"));
     }
 }

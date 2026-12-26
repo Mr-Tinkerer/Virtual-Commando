@@ -192,11 +192,11 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 **Done 2026-12-22.** What later milestones need to know:
 
 - **Actions on a VM** are the `vm.…` group in `vm_actions.rs`. The header, its menus, the shortcuts and the context menu all use it, so a new action needs its code there, a line in `menu()`, and maybe one in `shortcuts.rs`.
-- **Jobs:** `job::spawn` runs the work on its own thread, and `JobStore::add` shows it. While a job for a VM runs, the VM is busy and nothing else can be done with it. `errors.rs` and `main_view.rs` tell how it ended.
+- **Jobs:** `job::spawn` runs the work on its own thread, and `JobStore::add` shows it. While a job for a VM runs, the VM is busy and nothing else can be done with it. The one exception is a restart, during which it can be forced off or reset (`Work` in `library/vm.rs`). `errors.rs` and `main_view.rs` tell how it ended.
 - **Move to Folder** came with the context menu. Dragging VMs onto folders, and the context menu of folders, have no milestone yet.
 - **Greyed-out menu entries have no tooltip,** because GTK menus can't show one. Only the first power button names the provider.
 - **The power menu has no icons,** unlike mockup 02b, because GTK menus don't show them next to text.
-- **Checked on a real libvirt** with software emulation: every power action, renaming with a saved state, and deleting disks, UEFI settings and TPM state. The owner checked it on KVM, on KDE Plasma: the power actions with a Linux guest, IP addresses from the guest agent, renaming and deleting. **Not tested yet:** IP addresses from DHCP and ARP, a guest that ignores Shut Down, and `autostartOnce` over a real reboot.
+- **Checked on a real libvirt** with software emulation: every power action, renaming with a saved state, and deleting disks, UEFI settings and TPM state. The owner checked it on KVM, on KDE Plasma: the power actions with a Linux guest, IP addresses from the guest agent, renaming and deleting. **Not tested yet:** IP addresses from DHCP and ARP, and `autostartOnce` over a real reboot.
 - **Display names can be anything.** `internal_name` in `vc-core` makes a libvirt name and file names from them, and `free_internal_name` one that is not taken. The wizard (M9) and cloning (M11) need the same.
 - **GTK can log "Duplicate call to gdk_frame_timings_presented()".** It comes from GTK, and other GTK apps have it too.
 
@@ -252,7 +252,7 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 - Send Keys menu (Ctrl+Alt+Del, Ctrl+Alt+Fn, custom combo recorder). "Paste Clipboard as Keystrokes" is included because it needs no agent.
 - Fullscreen (Ctrl+Alt+Enter, F11) with the OSD hover toolbar, 2 s auto-hide, pin option.
 - Status bar: capture hint, guest resolution, device activity icons, agent indicator.
-- Off and suspended overlays: last frame dimmed, Start or Restore pill, Start Paused link (needs the matching libvirt flag, and is hidden if the host can't do it).
+- Off and suspended overlays: black when off, last frame dimmed when suspended or crashed, Start or Restore pill, Start Paused link (needs the matching libvirt flag, and is hidden if the host can't do it).
 - Connection lost: the console freezes on its last frame under the Reconnect banner.
 - USB menu in the header: for local connections it lists host USB devices and hot-plugs them as `<hostdev>` (the P1 passthrough row in doc 02 §6.6, which doc 01 notes covers the local "Connect USB device" use). SPICE usbredir is P2.
 - Headless VMs (no graphics) show a status page saying the serial console arrives in P2.
@@ -269,12 +269,12 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 
 - **The editor** is in `vc-app/src/providers/libvirt/editor/`. Each kind of device has a form there, and a form only reads and changes the `DomainEdit` that all pages share. A new device needs a form, a line in `add.rs`, and a name in `devices.rs`.
 - **The XML view** is the widget `VcXmlView`, which knows nothing about VMs, so that M8 and M10 can use it. It checks the schema with `xmllint`, which is optional: without it, the view says that the XML was not checked, and libvirt still refuses what it can't read.
-- **Apply & Reboot** is `restart.rs`. It works for any provider, and waits for a pending rename before it starts the VM again.
+- **Apply & Reboot** is `restart.rs`. It works for any provider, and waits for a pending rename before it starts the VM again. `guest_wait.rs` waits for the guest, also after a plain Shut Down or Reboot.
 - **Name** has a Rename… button that opens M5's dialog, because a rename has its own rules and is not part of Apply.
 - **The operating system list** is a short one of our own (`os::KNOWN`) until M9 brings libosinfo. **Change Icon** is a dialog and not a popover, and has generic icons but no OS logos.
 - **Only what the host offers is listed,** such as disk buses, CPU models and TPM types. Without an answer from libvirt, everything is.
 - **In a narrow window** the Settings / XML switch, Revert and Apply & Reboot move to a bar at the bottom.
-- **Checked on a real QEMU** with software emulation: the hot-plug matrix in `crates/vc-libvirt/tests/qemu.rs`, and Apply & Reboot with a guest that ignores the request. **Checked inside a Linux guest,** also with software emulation: every form of the editor, on Q35 and i440FX, with BIOS, UEFI and Secure Boot. Disks, media, network cards, random numbers, memory and the size of a disk change while the guest runs. A Q35 VM has only a few spare PCI ports. When they run out, further PCI devices wait for the VM to shut down. **Not tested yet:** vCPUs that are added to a running guest (Linux did not take them there), the sound servers, the TPM and serial ports of the host, a graphics card of the host, USB passthrough of a real device, and undoing a rename that needed the administrator's password. The owner checked renaming, also of a disk with the administrator's password, the diff, Apply, and Apply & Reboot with its notification on KVM, on KDE Plasma.
+- **Checked on a real QEMU** with software emulation: the hot-plug matrix in `crates/vc-libvirt/tests/qemu.rs`, and Apply & Reboot with a guest that ignores the request. **Checked inside a Linux guest,** also with software emulation: every form of the editor, on Q35 and i440FX, with BIOS, UEFI and Secure Boot. Disks, media, network cards, random numbers, memory and the size of a disk change while the guest runs. A Q35 VM has only a few spare PCI ports. When they run out, further PCI devices wait for the VM to shut down. **Not tested yet:** vCPUs that are added to a running guest (Linux left them switched off there, and the Processor page has a hint about that), the sound servers, the TPM and serial ports of the host, a graphics card of the host, USB passthrough of a real device, and undoing a rename that needed the administrator's password. The owner checked renaming, also of a disk with the administrator's password, the diff, Apply, and Apply & Reboot with its notification on KVM, on KDE Plasma.
 
 **Builds:** the libvirt `ProviderUi` settings editor (doc 03 §3.7, doc 04 §3.6) on M3's accessors and apply engine. Mockups: 06, 06b, 06c (row only; the switch itself lands in M12), 06d.
 
@@ -290,7 +290,7 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
   - Display: the Console type row (doc 01 requirement), present but only offering SPICE until M12.
 - "Advanced" expander rows for the rest of each device's libvirt options that have accessors; anything without a form stays editable in the XML view.
 - **XML view** (GtkSourceView 5): per device and for the whole VM, Edit and Diff modes, schema validation against libvirt's RelaxNG before Apply. The same GtkSourceView component is reused in M8 and M10 for networks, pools, volumes and snapshots (doc 02 §17).
-- Apply / Revert batching; the one-line amber banner with Review popover (old → new per change, undo per row, Undo All, Go to); "Shut Down Now"; **Apply & Reboot** as a job with the 2-minute Force Off prompt; "Pending changes" pill in Details.
+- Apply / Revert batching; the one-line amber banner with Review popover (old → new per change, undo per row, Undo All, Go to); "Shut Down Now"; **Apply & Reboot** as a job with the Force Off prompt after 30 seconds; "Pending changes" pill in Details.
 - Details becomes editable where doc 03 §3.4 says so (Notes in place, Change Icon popover with bundled generic icons and "Choose Image…").
 
 **Tests:** apply decisions unit-tested on M3; form ↔ XML sync tests (edit in one, check the other); hot-plug matrix on the KVM suite.
@@ -336,6 +336,7 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 - Tree widget (custom `GtkSnapshot` drawing): left-to-right cards linked by curves, accent path from root to "You are here", grey branches, dashed "You are here" node, pan, Ctrl+scroll zoom, Fit; keyboard navigation (arrows, Enter reverts after confirmation). List view toggle as the accessible alternative.
 - Side panel: screenshot, name, date, size, pills, description (read-only; editing is P2), Revert and Delete…. Clone to New VM and Export are P2 and hidden.
 - **Branching and switching:** revert to any snapshot, the next snapshot becomes a child of it; the unsaved-state guard ("Take a snapshot of the current state first?") on every revert and branch switch.
+- **Two reverts within a second:** for an external snapshot, libvirt creates a new file for every disk and names it after the current second (`<disk>.<seconds since 1970>`). A second revert in the same second fails with `VIR_ERR_CONFIG_UNSUPPORTED` ("external snapshot file for disk … already exists"), and leaves the VM as it was. The snapshots that the app creates are internal, which don't have this problem, but a VM can have external ones from other tools. So `SnapshotOps` has to leave more than a second between two reverts of the same VM, as a wait on the worker thread and not as an error for the user (issue #50).
 - "Snapshot deleted · Undo" toast: the delete is deferred 5 s (doc 03 §5).
 - XML view for snapshots (doc 02 §17).
 - Details identity column: current snapshot row with Manage.

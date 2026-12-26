@@ -129,6 +129,20 @@ fn changes_on_the_host_reach_the_sidebar() {
 }
 
 #[test]
+fn folders_in_another_case_stay_apart() {
+    with_fake(FakeProvider::full_capabilities(), |test| {
+        for (vm, folder) in [("a", "work"), ("b", "Work"), ("c", "work")] {
+            let id = test.host.add_vm(vm, VmState::Off);
+            test.host
+                .change_vm(&id, |vm| vm.folder = Some(folder.into()));
+        }
+        test.open();
+        let folders = ["  [Work]", "    b", "  [work]", "    a", "    c"];
+        assert_eq!(test.rows()[2..7], folders);
+    });
+}
+
+#[test]
 fn rows_the_host_cannot_fill_are_hidden() {
     with_fake(Capabilities::default(), |test| {
         test.open();

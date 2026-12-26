@@ -14,6 +14,7 @@ use adw::subclass::prelude::*;
 use gettextrs::gettext;
 use gtk::{gdk, gio, glib};
 
+use crate::library::{VcVm, items};
 use crate::logging::steps::{N_, Step};
 use crate::main_view::VcMainView;
 use crate::tab::VcTab;
@@ -23,6 +24,37 @@ use crate::window;
 const NARROW: f64 = 700.0;
 /// How long a drop on the desktop may take.
 const DROP_TIME: Duration = Duration::from_secs(1);
+
+/// Where to talk to the user about something that takes a while. The window that
+/// it was started in can be gone by then, and this does not keep its view.
+pub struct Place {
+    view: glib::WeakRef<VcMainView>,
+    main: glib::WeakRef<VcMainView>,
+}
+
+impl Place {
+    pub fn new(view: &VcMainView) -> Self {
+        Self {
+            view: view.downgrade(),
+            main: view.main().downgrade(),
+        }
+    }
+
+    /// The same view as long as its window is open, then the one with the tab
+    /// of `vm`, or else the main one. There is none when the app closes.
+    pub fn view(&self, vm: &VcVm) -> Option<VcMainView> {
+        let main = self.main.upgrade()?;
+        let views = main.views();
+        let started_in = self.view.upgrade().filter(|view| views.contains(view));
+        let has_tab = |view: &VcMainView| {
+            let tabs = view.tabs();
+            tabs.iter().any(|(_, tab)| tab.vm().as_ref() == Some(vm))
+        };
+        started_in
+            .or_else(|| views.into_iter().find(has_tab))
+            .or(Some(main))
+    }
+}
 
 impl VcMainView {
     /// For the window of a tab. It has no tabs yet.
@@ -41,7 +73,6 @@ impl VcMainView {
                 adw::LengthUnit::Sp,
             )));
         imp.tab_bar.set_autohide(true);
-        imp.attach_button.set_visible(true);
         view.set_up();
         for property in ["n-pages", "is-transferring-page"] {
             imp.tab_view.connect_notify_local(
@@ -129,6 +160,32 @@ impl VcMainView {
             self.imp().tab_view.transfer_page(page, tab_view, end);
             main.present();
         });
+    }
+
+    /// Whether closing the main window, and all others with it, would lose
+    /// changes that are not applied, such as in the VM settings. Then their
+    /// dialog asks about them. For a single window, libadwaita does that.
+    pub fn asks_about_changes(&self) -> bool {
+        self.views().iter().any(Self::asks_about_own_changes)
+    }
+
+    fn asks_about_own_changes(&self) -> bool {
+        let Some(window) = self.window().and_downcast::<adw::ApplicationWindow>() else {
+            return false;
+        };
+        let dialogs = items::<adw::Dialog>(&window.dialogs());
+        let Some(dialog) = dialogs.iter().find(|dialog| !dialog.can_close()) else {
+            return false;
+        };
+        tracing::info!("the window stays open, because of changes that are not applied");
+        // It can be asking already.
+        let is_asking = |dialog: adw::Dialog| dialog.is::<adw::AlertDialog>();
+        if !window.visible_dialog().is_some_and(is_asking) {
+            dialog.close();
+        }
+        // The user can be in another window.
+        window.present();
+        true
     }
 
     /// Its tabs close with it. Their VMs keep running.

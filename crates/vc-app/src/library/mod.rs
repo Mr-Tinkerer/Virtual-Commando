@@ -27,8 +27,8 @@ pub use connection::{ConnectionState, VcConnection};
 pub use job::{JobStore, StepState, VcJob};
 pub use search::Query;
 pub use status::Status;
-pub use tree::{LibraryTree, Node, VcTreeItem, sort_key, sort_vms};
-pub use vm::VcVm;
+pub use tree::{LibraryTree, Node, VcTreeItem, folder_key, sort_key, sort_vms};
+pub use vm::{BusyGuard, VcVm, Work};
 
 /// Everything the app shows, shared by its windows.
 pub struct Library {

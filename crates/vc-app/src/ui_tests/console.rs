@@ -141,6 +141,28 @@ fn a_suspended_vm_keeps_its_picture_after_a_restart() {
 }
 
 #[gtk::test]
+fn a_saved_state_that_is_gone_takes_its_picture_along() {
+    let (app, vm, id) = open_vm(VmState::Running);
+    let console = draw(&app, &vm);
+    app.host.change_vm(&id, |vm| {
+        vm.state = VmState::Off;
+        vm.run = None;
+        vm.has_saved_state = true;
+    });
+    settle();
+    assert_eq!(console.screen().guest_size(), (64, 48));
+    assert!(app.vm_action("discard-saved-state").is_enabled());
+
+    // Another program discards it.
+    app.host.change_vm(&id, |vm| vm.has_saved_state = false);
+    settle();
+    assert_eq!(console.screen().guest_size(), (0, 0));
+    assert!(vm.last_picture().is_none());
+    assert!(!app.vm_action("discard-saved-state").is_enabled());
+    assert!(has_text(&console, "Start") && !has_text(&console, "Restore"));
+}
+
+#[gtk::test]
 fn the_last_picture_outlives_its_tab() {
     let (app, vm, id) = open_vm(VmState::Running);
     let run = |vm: &VcVm| vm.with(|vm| vm.run.clone());
@@ -169,6 +191,62 @@ fn the_last_picture_outlives_its_tab() {
     });
     settle();
     assert!(vm.last_picture().is_none());
+}
+
+/// Shows a picture on its screen, as if the VM had drawn it in this run.
+fn draw(app: &App, vm: &VcVm) -> VcConsolePage {
+    let console = console(app);
+    console.imp().run.replace(vm.with(|vm| vm.run.clone()));
+    console.screen().show_picture(&picture());
+    console
+}
+
+#[gtk::test]
+fn the_screen_of_a_vm_that_is_off_is_black() {
+    let (app, vm, id) = open_vm(VmState::Running);
+    let start = |run: &str| {
+        app.host.change_vm(&id, |vm| {
+            vm.state = VmState::Running;
+            vm.run = Some(run.into());
+        });
+        settle();
+    };
+    let stop = |state: VmState| {
+        app.host.change_vm(&id, |vm| {
+            vm.state = state;
+            vm.run = None;
+        });
+        settle();
+    };
+    let size = |console: &VcConsolePage| console.screen().guest_size();
+
+    let page = draw(&app, &vm);
+    stop(VmState::Off);
+    assert_eq!(size(&page), (0, 0));
+    assert!(vm.last_picture().is_none());
+
+    // The VM turns off after its tab is closed.
+    start("2");
+    draw(&app, &vm);
+    app.run("win.close-tab");
+    settle();
+    assert!(vm.last_picture().is_some());
+    stop(VmState::Off);
+    assert!(vm.last_picture().is_none());
+    app.view.open(Node::Vm(vm.clone()), true);
+    settle();
+    assert_eq!(size(&console(&app)), (0, 0));
+
+    // The picture of a crash can show what went wrong.
+    start("3");
+    let page = draw(&app, &vm);
+    stop(VmState::Crashed);
+    assert_eq!(size(&page), (64, 48));
+    app.run("win.close-tab");
+    settle();
+    app.view.open(Node::Vm(vm.clone()), true);
+    settle();
+    assert_eq!(size(&console(&app)), (64, 48));
 }
 
 #[gtk::test]
@@ -353,4 +431,22 @@ fn starting_paused_needs_a_host_that_can_do_it() {
     settle();
     assert!(has_text(&console(&app), "Start"));
     assert!(!has_text(&console(&app), "Start Paused"));
+}
+
+/// GTK crashes if a label that the pointer goes to is removed on the way, and
+/// both signals can come then.
+#[gtk::test]
+fn the_hint_stays_until_gtk_is_done_with_the_pointer() {
+    let (app, _, _) = open_vm(VmState::Running);
+    let console = console(&app);
+    for signal in ["notify::has-focus", "grab-changed"] {
+        let old = console.imp().hint.last_child().expect("a label");
+        match signal.strip_prefix("notify::") {
+            Some(property) => console.screen().notify(property),
+            None => console.screen().emit_by_name::<()>(signal, &[]),
+        }
+        assert!(old.parent().is_some(), "{signal} removed it at once");
+        settle();
+        assert!(old.parent().is_none(), "{signal} did not update the hint");
+    }
 }

@@ -4,6 +4,7 @@
 //! Logs what the app asks libvirt for: what, for which VM, how long it took
 //! and how it ended (planning/07-logging.md, section 2.2).
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Mutex, PoisonError};
@@ -37,6 +38,15 @@ pub struct Call {
 /// The polls that failed the last time.
 type Failing = HashSet<(&'static str, Option<String>)>;
 static FAILING: Mutex<Option<Failing>> = Mutex::new(None);
+
+thread_local! {
+    static IS_POLLING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether this thread is in a poll, so that what libvirt says repeats too.
+pub fn is_polling() -> bool {
+    IS_POLLING.get()
+}
 
 impl Call {
     pub fn change(name: &'static str) -> Self {
@@ -81,9 +91,11 @@ impl Call {
             tracing::debug!(name, vm, id, "call");
         }
         let start = Instant::now();
+        let was_polling = IS_POLLING.replace(self.kind == Kind::Poll);
         // The virt crate panics in some places, such as when freeing fails.
         let result = catch_unwind(AssertUnwindSafe(work))
             .unwrap_or_else(|_| Err(VcError::internal(format!("the call {name} panicked"))));
+        IS_POLLING.set(was_polling);
         let time = start.elapsed();
         let ms = time.as_millis() as u64;
         if time > SLOW && !self.asks_user {
@@ -150,5 +162,15 @@ mod tests {
     fn a_panic_is_an_error() {
         let result = Call::read("broken").run::<()>(|| panic!("on purpose"));
         assert_eq!(result.unwrap_err().kind(), ErrorKind::Failed);
+    }
+
+    #[test]
+    fn only_a_poll_is_polling() {
+        for (call, expected) in [(Call::poll("a"), true), (Call::read("b"), false)] {
+            assert_eq!(call.run(|| Ok(is_polling())).unwrap(), expected);
+            assert!(!is_polling());
+        }
+        let _ = Call::poll("broken").run::<()>(|| panic!("on purpose"));
+        assert!(!is_polling(), "after a panic");
     }
 }

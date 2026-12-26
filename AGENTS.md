@@ -18,6 +18,7 @@ The planning docs are the source of truth. Read the ones your task touches:
 | [04 · Architecture](planning/04-architecture.md) | writing any code |
 | [05 · License](planning/05-license.md) | adding a dependency, artwork or copied code |
 | [07 · Logging](planning/07-logging.md) | adding or changing a feature, because all of them are logged |
+| [08 · Bug log](planning/08-bug-log.md) | fixing a bug, to see if something like it was fixed before |
 
 If the code has to differ from a doc, update the doc in the same commit. If that would change a decision the doc marks as decided, ask the owner first.
 
@@ -66,6 +67,8 @@ Commit often, and keep commits small.
 If you're unsure between two levels, pick the higher one. If a severity label doesn't exist in the repo yet, create it.
 
 When you fix a bug, add a test that fails without the fix if it can be tested. Give each fix its own commit.
+
+**Log every fixed bug in [the bug log](planning/08-bug-log.md),** in the same commit as the fix: what the issue was, what caused it, how you fixed it, and how you checked it. Say what still has to be tested by a person, such as on real KVM. An issue that is closed without a fix gets an entry with the reason.
 
 ### Bug squash marathons
 
@@ -137,12 +140,12 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-The widget tests in `crates/vc-app/src/ui_tests.rs` need a display and `blueprint-compiler`. Without a display, or to keep test windows off your screen, use `xvfb-run -a cargo test --workspace`.
+The widget tests in `crates/vc-app/src/ui_tests.rs` need a display and `blueprint-compiler`, and one test in `crates/vc-console/src/scanout.rs` needs a display. Without a display, or to keep test windows off your screen, use `xvfb-run -a cargo test --workspace`.
 
 The [README](README.md#building) has the steps to build and run the app. CI also runs `cargo deny check`, `cargo audit` and `reuse lint`, and builds and opens the app from each distro's package. Check that CI passes after you push.
 
 - Integration tests use libvirt's built-in `test:///default` driver, which needs no QEMU, root access or daemon.
-- With libvirt and QEMU installed, `cargo test -p virtual-commando-libvirt --test qemu -- --ignored --test-threads=1` checks the real thing on `qemu:///session`, using a small VM of its own. It needs the UEFI images, `swtpm`, `virtiofsd` and `passt` too. One of its tests waits for you to restart libvirt.
+- With libvirt and QEMU installed, `cargo test -p virtual-commando-libvirt --test qemu -- --ignored --test-threads=1` checks the real thing on `qemu:///session`, using a small VM of its own. It needs the UEFI images, `swtpm`, `virtiofsd`, `passt` and `openssl` too. One of its tests waits for you to restart libvirt.
 - `VC_XML_CORPUS=<folder> cargo test -p virtual-commando-xml --test golden` checks that every XML file in a folder, such as libvirt's source code, survives being read and written.
 - After changing unsafe code, run `build-aux/check-memory.sh asan` and `build-aux/check-memory.sh miri`. A nightly CI job runs them too.
 - `test:///` can't cover consoles, hot-plug or snapshots with memory. Add those checks to the manual KVM checklist, and say so if you couldn't run them.

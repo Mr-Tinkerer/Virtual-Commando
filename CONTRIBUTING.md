@@ -38,7 +38,7 @@ Each bug gets a severity, which decides when it's fixed. If you can't set labels
 | `severity: medium` | A feature misbehaves, but there's a workaround | Later |
 | `severity: low` | Cosmetic, or a rare edge case | Later |
 
-Give each fix its own commit, with a test that fails without it where that's practical.
+Give each fix its own commit, with a test that fails without it where that's practical. Add an entry to the [bug log](planning/08-bug-log.md) that says what was wrong and how you fixed it.
 
 ## Code
 

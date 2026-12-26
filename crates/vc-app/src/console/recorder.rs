@@ -38,6 +38,17 @@ impl Recorded {
             .then(|| KeyCombo::new(self.modifiers(), key))
     }
 
+    /// Whether these keys run a shortcut, also one from another layout.
+    pub fn is_pressing(&self, combo: KeyCombo) -> bool {
+        let Some(display) = gdk::Display::default() else {
+            return false;
+        };
+        let modifiers = self.modifiers();
+        self.keys
+            .iter()
+            .any(|(code, key)| combo.is_pressed_in_any_layout(&display, *key, *code, modifiers))
+    }
+
     fn modifiers(&self) -> gdk::ModifierType {
         let modifiers = self
             .keys

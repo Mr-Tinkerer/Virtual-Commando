@@ -38,7 +38,10 @@ pub enum VmState {
     Asleep,
     ShuttingDown,
     Off,
+    /// It is off, because it crashed.
     Crashed,
+    /// The guest crashed, but the VM is kept on so that somebody can look at it.
+    Preserved,
     /// The provider reported something this version does not know.
     Unknown,
 }
@@ -48,7 +51,7 @@ impl VmState {
     pub fn is_active(self) -> bool {
         matches!(
             self,
-            Self::Running | Self::Paused | Self::Asleep | Self::ShuttingDown
+            Self::Running | Self::Paused | Self::Asleep | Self::ShuttingDown | Self::Preserved
         )
     }
 }
@@ -167,7 +170,8 @@ pub struct VmSummary {
     /// The free-text title, when the VM has one.
     pub title: Option<String>,
     pub state: VmState,
-    /// Is different each time that the VM starts. `None` while it is off.
+    /// Is different each time that the VM starts, until libvirt itself restarts:
+    /// then the numbers can repeat. `None` while it is off.
     pub run: Option<String>,
     /// The libosinfo ID of the guest OS, such as `http://fedoraproject.org/fedora/44`.
     pub os: Option<String>,
@@ -274,6 +278,9 @@ pub enum ModelUpdate {
     Added(VmSummary),
     Changed(VmSummary),
     Removed(VmId),
+    /// The guest restarted, or somebody reset the VM. It was on all the time, so
+    /// nothing else tells. Some hosts can't report it.
+    Rebooted(VmId),
     /// Something about these objects changed, so pages showing them should
     /// read them again.
     ObjectsChanged(ObjectKind),

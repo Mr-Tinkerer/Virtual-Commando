@@ -4,24 +4,34 @@
 //! Reads pictures that a VM drew on a graphics card. GTK can only show them
 //! itself if it draws on the same card, and it cannot tell whether that worked.
 
+use std::fmt;
 use std::fs::File;
 use std::io;
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use gbm::{BufferObjectFlags, Format};
+use gbm::{BufferObject, BufferObjectFlags, Format, Modifier};
 use gtk::{gdk, glib};
 
-/// A picture in the memory of a graphics card.
-pub struct Buffer {
-    pub fd: OwnedFd,
-    pub width: u32,
-    pub height: u32,
-    /// How many bytes a line has.
-    pub stride: u32,
-    /// As in `drm_fourcc.h`.
-    pub format: u32,
+use crate::scanout::Buffer;
+
+/// Why a picture could not be read. The drivers give the same number for
+/// everything, so the step says more.
+#[derive(Debug)]
+pub struct ReadError {
+    pub step: &'static str,
+    pub error: io::Error,
+}
+
+impl fmt::Display for ReadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.step, self.error)
+    }
+}
+
+fn failed(step: &'static str) -> impl Fn(io::Error) -> ReadError {
+    move |error| ReadError { step, error }
 }
 
 /// The card that a VM draws on.
@@ -47,38 +57,73 @@ impl GraphicsCard {
 
     /// Copies a picture into normal memory. This waits for the card, so it must
     /// not run on the main thread.
-    pub fn read(&self, buffer: &Buffer) -> io::Result<gdk::Texture> {
-        let (format, memory_format) = format_of(buffer.format)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "unknown format"))?;
+    pub fn read(&self, buffer: &Buffer) -> Result<gdk::Texture, ReadError> {
+        let layout = &buffer.layout;
+        let (format, memory_format) = format_of(layout.format)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "unknown format"))
+            .map_err(failed("format"))?;
         let mut device = self.device.lock().unwrap_or_else(PoisonError::into_inner);
         let device = match &mut *device {
             Some(device) => device,
             none => {
-                let file = File::options().read(true).write(true).open(&self.node)?;
-                none.insert(gbm::Device::new(file)?)
+                let file = File::options()
+                    .read(true)
+                    .write(true)
+                    .open(&self.node)
+                    .map_err(failed("open"))?;
+                none.insert(gbm::Device::new(file).map_err(failed("device"))?)
             }
         };
-        let (width, height) = (buffer.width, buffer.height);
-        let picture = device.import_buffer_object_from_dma_buf::<()>(
-            buffer.fd.as_fd(),
-            width,
-            height,
-            buffer.stride,
-            format,
-            BufferObjectFlags::empty(),
-        )?;
+        let picture = import(device, buffer, format).map_err(failed("import"))?;
+        let (width, height) = (layout.width, layout.height);
         // The driver undoes the order that the card keeps the pixels in.
-        let bytes = picture.map(0, 0, width, height, |picture| {
-            lines(picture.buffer(), picture.stride() as usize, width as usize)
-        })?;
+        let bytes = picture
+            .map(0, 0, width, height, |picture| {
+                lines(picture.buffer(), picture.stride() as usize, width as usize)
+            })
+            // The driver does not set `errno`, so what is there is from before.
+            .map_err(|_| failed("map")(io::Error::other("the driver gave no reason")))?;
         let stride = width as usize * 4;
         if bytes.len() != stride * height as usize {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "too small"));
+            let error = io::Error::new(io::ErrorKind::InvalidData, "too small");
+            return Err(failed("size")(error));
         }
         let bytes = glib::Bytes::from_owned(bytes);
         let (width, height) = (width as i32, height as i32);
         Ok(gdk::MemoryTexture::new(width, height, memory_format, &bytes, stride).into())
     }
+}
+
+fn import(
+    device: &gbm::Device<File>,
+    buffer: &Buffer,
+    format: Format,
+) -> io::Result<BufferObject<()>> {
+    let layout = &buffer.layout;
+    let usage = BufferObjectFlags::empty();
+    if let ([fd], Some(stride)) = (&buffer.fds[..], layout.only_stride()) {
+        // The driver has to find out the modifier.
+        return device.import_buffer_object_from_dma_buf(
+            fd.as_fd(),
+            layout.width,
+            layout.height,
+            stride,
+            format,
+            usage,
+        );
+    }
+    let plane = |index: usize| layout.planes.get(index).copied().unwrap_or_default();
+    device.import_buffer_object_from_dma_buf_with_modifiers(
+        buffer.fds.len() as u32,
+        std::array::from_fn(|index| buffer.fds.get(index).map(AsFd::as_fd)),
+        layout.width,
+        layout.height,
+        format,
+        usage,
+        std::array::from_fn(|index| plane(index).stride as i32),
+        std::array::from_fn(|index| plane(index).offset as i32),
+        Modifier::from(layout.modifier),
+    )
 }
 
 /// The guest's screen is never transparent, whatever the format says.
@@ -108,6 +153,7 @@ fn lines(bytes: &[u8], stride: usize, width: usize) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scanout::{Layout, Plane};
 
     #[test]
     fn lines_lose_their_padding() {
@@ -130,14 +176,21 @@ mod tests {
     #[test]
     fn a_missing_card_is_an_error() {
         let buffer = Buffer {
-            fd: File::open("/dev/null").unwrap().into(),
-            width: 1,
-            height: 1,
-            stride: 4,
-            format: u32::from_le_bytes(*b"XR24"),
+            layout: Layout {
+                width: 1,
+                height: 1,
+                format: u32::from_le_bytes(*b"XR24"),
+                modifier: 0,
+                planes: vec![Plane {
+                    offset: 0,
+                    stride: 4,
+                }],
+            },
+            fds: vec![File::open("/dev/null").unwrap().into()],
         };
         let card = GraphicsCard::new("/does/not/exist".into());
-        let error = card.read(&buffer).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        let failed = card.read(&buffer).unwrap_err();
+        assert_eq!(failed.step, "open");
+        assert_eq!(failed.error.kind(), io::ErrorKind::NotFound);
     }
 }

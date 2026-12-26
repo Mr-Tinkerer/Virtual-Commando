@@ -36,7 +36,10 @@ pub fn new(app: &gtk::Application, view: &VcMainView) -> gtk::Window {
         view,
         #[upgrade_or]
         glib::Propagation::Proceed,
-        move |window| view.ask_before_closing(window.upcast_ref()).into()
+        move |window| {
+            let asks = view.asks_about_changes() || view.ask_before_closing(window.upcast_ref());
+            asks.into()
+        }
     ));
     window.upcast()
 }

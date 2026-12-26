@@ -109,6 +109,8 @@ pub struct Form {
     is_syncing: Cell<bool>,
     /// The rows whose text cannot be used.
     errors: RefCell<HashSet<usize>>,
+    /// Looks at such a row again. The number is the one in `errors`.
+    rechecks: RefCell<Vec<(usize, Update)>>,
 }
 
 impl Form {
@@ -122,6 +124,7 @@ impl Form {
             updates: RefCell::default(),
             is_syncing: Cell::default(),
             errors: RefCell::default(),
+            rechecks: RefCell::default(),
         })
     }
 
@@ -146,6 +149,20 @@ impl Form {
             update(editor);
         }
         self.is_syncing.set(false);
+        // Only now it is clear which rows are hidden.
+        for (id, recheck) in &*self.rechecks.borrow() {
+            if self.errors.borrow().contains(id) {
+                recheck(editor);
+            }
+        }
+    }
+
+    /// Whether the settings have this row now. It can still be inside of a
+    /// closed "Advanced" row.
+    fn has_row(&self, row: &impl IsA<gtk::Widget>) -> bool {
+        std::iter::successors(Some(row.clone().upcast()), gtk::Widget::parent)
+            .take_while(|widget| widget != self.page.upcast_ref::<gtk::Widget>())
+            .all(|widget| widget.get_visible())
     }
 
     /// The following rows go into a new group.
@@ -520,6 +537,10 @@ impl Form {
         set: impl Fn(&mut DomainEdit, &str) + 'static,
     ) -> adw::EntryRow {
         let id = self.updates.borrow().len();
+        // What was stored for the text that the user typed. That can be a bit
+        // different, such as without a space at the end.
+        let typed = Rc::new(RefCell::new(None::<String>));
+        let get = Rc::new(get);
         let dot = dot();
         row.add_prefix(&dot);
         let problem = gtk::Image::builder()
@@ -529,16 +550,44 @@ impl Form {
         row.add_suffix(&problem);
         let weak = row.downgrade();
         let form = Rc::downgrade(self);
+        let (stored, read) = (typed.clone(), get.clone());
         self.on_update(move |editor| {
             let (Some(row), Some(form)) = (weak.upgrade(), form.upgrade()) else {
                 return;
             };
             set_dot(&dot, editor.mark(&key));
-            let value = editor.read(&get).unwrap_or_default();
+            let value = editor.read(&*read).unwrap_or_default();
+            // Another text would move the cursor while the user types.
+            if stored.borrow().as_ref() == Some(&value) {
+                return;
+            }
+            stored.take();
             if !form.errors.borrow().contains(&id) && row.text() != value {
                 row.set_text(&value);
             }
         });
+        let weak = row.downgrade();
+        let form = Rc::downgrade(self);
+        let (stored, read, icon) = (typed.clone(), get.clone(), problem.clone());
+        let recheck = move |editor: &VcHardwareEditor| {
+            let (Some(row), Some(form)) = (weak.upgrade(), form.upgrade()) else {
+                return;
+            };
+            if form.has_row(&row) {
+                // Another setting can decide what is wrong.
+                row.emit_by_name::<()>("changed", &[]);
+                return;
+            }
+            // Nobody could correct it there.
+            form.errors.borrow_mut().remove(&id);
+            show_problem(&row, &icon, None);
+            stored.take();
+            form.is_syncing.set(true);
+            row.set_text(&editor.read(&*read).unwrap_or_default());
+            form.is_syncing.set(false);
+            editor.update_buttons();
+        };
+        self.rechecks.borrow_mut().push((id, Box::new(recheck)));
         let form = Rc::downgrade(self);
         row.connect_changed(move |row| {
             let Some(form) = form.upgrade() else { return };
@@ -550,19 +599,16 @@ impl Form {
             }
             let text = row.text();
             let wrong = editor.read(|edit| check(edit, &text)).flatten();
-            problem.set_visible(wrong.is_some());
-            problem.set_tooltip_text(wrong.as_deref());
-            let description = wrong.clone().unwrap_or_default();
-            row.upcast_ref::<gtk::Widget>()
-                .update_property(&[gtk::accessible::Property::Description(&description)]);
+            show_problem(row, &problem, wrong.as_deref());
             if wrong.is_some() {
-                row.add_css_class("error");
                 form.errors.borrow_mut().insert(id);
                 editor.update_buttons();
             } else {
-                row.remove_css_class("error");
                 form.errors.borrow_mut().remove(&id);
-                form.change(|edit| set(edit, &text));
+                form.change(|edit| {
+                    set(edit, &text);
+                    typed.replace(Some(get(edit)));
+                });
             }
         });
         self.add(&row);
@@ -621,6 +667,20 @@ impl Form {
             row.add_suffix(&button);
         }
         button
+    }
+}
+
+/// Shows what is wrong with the text of `row`, if anything.
+fn show_problem(row: &adw::EntryRow, icon: &gtk::Image, wrong: Option<&str>) {
+    icon.set_visible(wrong.is_some());
+    icon.set_tooltip_text(wrong);
+    let description = wrong.unwrap_or_default();
+    row.upcast_ref::<gtk::Widget>()
+        .update_property(&[gtk::accessible::Property::Description(description)]);
+    if wrong.is_some() {
+        row.add_css_class("error");
+    } else {
+        row.remove_css_class("error");
     }
 }
 

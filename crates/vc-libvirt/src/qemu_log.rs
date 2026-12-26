@@ -9,6 +9,7 @@
 //! has the text for all placeholders at once.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -26,6 +27,9 @@ const LINES: usize = 50;
 /// How far our clock and that of the log can be apart, in milliseconds. The
 /// host's events also take a moment.
 const TOLERANCE: i64 = 2_000;
+/// When QEMU started longer than this before a start, in milliseconds, then it
+/// was not for that start. The host's event can come late.
+const OTHER_START: i64 = 60_000;
 
 const SCRIPT: &str = include_str!("read_qemu_log.sh");
 
@@ -46,6 +50,34 @@ pub fn note(connect: &Connect, domain: &Domain, from: Option<Time>, to: Time) {
             target: "virtual_commando::qemu", vm, file, from, to = %to, "log locked"
         );
     }
+}
+
+/// A VM also starts when QEMU cannot open its sound output. Only QEMU's log
+/// says so.
+pub fn check_sound(connect: &Connect, domain: &Domain, from: Time) {
+    let is_session = connect.uri().is_ok_and(|uri| uri == "qemu:///session");
+    let Ok(vm) = domain.name() else { return };
+    let path = session_folder().join(format!("{vm}.log"));
+    let Some(text) = is_session.then(|| std::fs::read(path).ok()).flatten() else {
+        return;
+    };
+    let lines = part(&String::from_utf8_lossy(&text), Some(from), Time::now());
+    if has_no_sound(&lines.unwrap_or_default()) {
+        tracing::warn!(
+            target: "virtual_commando::qemu", vm,
+            "the VM runs, but QEMU could not open its sound output"
+        );
+    }
+}
+
+fn has_no_sound(lines: &[String]) -> bool {
+    let signs = [
+        "Could not create a backend for voice",
+        "SDL_OpenAudioDevice failed",
+    ];
+    lines
+        .iter()
+        .any(|line| signs.iter().any(|sign| line.contains(sign)))
 }
 
 fn session_folder() -> PathBuf {
@@ -88,7 +120,8 @@ fn time_of(line: &str) -> Option<(Time, &str)> {
 
 /// The lines of the run of QEMU between `from` and `to`, or `None` if the log
 /// does not have them any more. libvirt writes a line when QEMU starts, and
-/// one when it ends.
+/// one when it ends. If a start fails before QEMU runs, there is only the
+/// second one.
 pub fn part(log: &str, from: Option<Time>, to: Time) -> Option<Vec<String>> {
     struct Run<'a> {
         start: Option<Time>,
@@ -99,7 +132,17 @@ pub fn part(log: &str, from: Option<Time>, to: Time) -> Option<Vec<String>> {
     for line in log.lines() {
         let time = time_of(line);
         let start = time.filter(|(_, text)| text.starts_with("starting up"));
-        if start.is_some() || runs.is_empty() {
+        let end = time.filter(|(_, text)| text.starts_with("shutting down"));
+        let has_failed_before_qemu = end.is_some_and(|(_, text)| {
+            runs.last().is_some_and(|run| {
+                // The end of the last run is missing if the host lost power.
+                let is_older = |(from, start): (Time, Time)| start.0 < from.0 - OTHER_START;
+                run.end.is_some()
+                    || text.contains("reason=failed") && from.zip(run.start).is_some_and(is_older)
+            })
+        });
+        if start.is_some() || has_failed_before_qemu || runs.is_empty() {
+            let start = start.or(end.filter(|_| has_failed_before_qemu));
             runs.push(Run {
                 start: start.map(|(time, _)| time),
                 end: None,
@@ -108,9 +151,7 @@ pub fn part(log: &str, from: Option<Time>, to: Time) -> Option<Vec<String>> {
         }
         let run = runs.last_mut().expect("just added");
         run.lines.push(line);
-        if let Some((time, text)) = time
-            && text.starts_with("shutting down")
-        {
+        if let Some((time, _)) = end {
             run.end = Some(time);
         }
     }
@@ -127,7 +168,119 @@ pub fn part(log: &str, from: Option<Time>, to: Time) -> Option<Vec<String>> {
     while lines.last().is_some_and(|line| line.trim().is_empty()) {
         lines.pop();
     }
-    (!lines.is_empty()).then_some(lines)
+    (!lines.is_empty()).then(|| without_secrets(&lines))
+}
+
+/// Leaves out what can have passwords for the guest: the arguments of the
+/// kernel, and texts for its firmware and system. They can have line breaks.
+/// The same goes for arguments and variables that the user passes to QEMU.
+pub fn without_secrets(lines: &[String]) -> Vec<String> {
+    let mut result = Vec::new();
+    let passed = passed_arguments(lines);
+    let mut lines = lines.iter().enumerate();
+    while let Some((at, line)) = lines.next() {
+        let has_oem = line.starts_with("-smbios ") && line.contains("type=11,");
+        let end = if passed.contains(&at) {
+            value_of_argument(line)
+        } else if at < passed.start && unknown_variable(line).is_some() {
+            unknown_variable(line)
+        } else if line.starts_with("-append ") {
+            Some("-append ".len())
+        } else if has_oem {
+            line.find("type=11,").map(|at| at + "type=11,".len())
+        } else if line.starts_with("-fw_cfg ") {
+            line.find("string=").map(|at| at + "string=".len())
+        } else {
+            None
+        };
+        let Some(end) = end else {
+            result.push(line.clone());
+            continue;
+        };
+        let mut last = line;
+        let mut is_quoted = ends_quoted(line, false);
+        while is_quoted {
+            let Some((_, line)) = lines.next() else { break };
+            is_quoted = ends_quoted(line, true);
+            last = line;
+        }
+        let quote = if line[..end].contains('\'') { "'" } else { "" };
+        // The last argument has no backslash.
+        let more = if last.ends_with('\\') { " \\" } else { "" };
+        result.push(format!("{}(left out){quote}{more}", &line[..end]));
+    }
+    result
+}
+
+/// The lines that can have arguments of the user. The log does not say which
+/// ones they are, only that there are some, or variables. They come after
+/// those for the machine, the processor and the memory.
+fn passed_arguments(lines: &[String]) -> Range<usize> {
+    let is_taint = |line: &String| {
+        time_of(line).is_some_and(|(_, text)| {
+            text.starts_with("Domain id=") && text.contains(" is tainted: ")
+        })
+    };
+    if !lines
+        .iter()
+        .any(|line| is_taint(line) && line.ends_with(": custom-argv"))
+    {
+        return 0..0;
+    }
+    // Older versions of the app cut off the start.
+    let start = lines.iter().position(|line| line == "-nodefaults \\");
+    let end = lines.iter().position(is_taint).unwrap_or(lines.len());
+    start.map_or(0, |start| start + 1)..end
+}
+
+/// Where the value of an argument starts, if it has one.
+fn value_of_argument(line: &str) -> Option<usize> {
+    if !line.starts_with('-') {
+        return Some(0);
+    }
+    let at = line.find(' ')? + 1;
+    (&line[at..] != "\\").then_some(at)
+}
+
+/// Where the value of a variable starts that libvirt does not set by itself.
+fn unknown_variable(line: &str) -> Option<usize> {
+    let known = [
+        "DISPLAY",
+        "HOME",
+        "LC_ALL",
+        "LD_LIBRARY_PATH",
+        "LD_PRELOAD",
+        "LOGNAME",
+        "PATH",
+        "QEMU_AUDIO_DRV",
+        "SDL_AUDIODRIVER",
+        "SDL_VIDEODRIVER",
+        "TMPDIR",
+        "USER",
+        "XAUTHORITY",
+        "XDG_CACHE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_RUNTIME_DIR",
+    ];
+    let (name, _) = line.split_once('=')?;
+    let is_name = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    (is_name && !known.contains(&name)).then_some(name.len() + 1)
+}
+
+/// Whether the shell's quotes are still open after `line`.
+fn ends_quoted(line: &str, mut is_quoted: bool) -> bool {
+    let mut chars = line.chars();
+    while let Some(char) = chars.next() {
+        match char {
+            '\'' => is_quoted = !is_quoted,
+            '\\' if !is_quoted => {
+                chars.next();
+            }
+            _ => {}
+        }
+    }
+    is_quoted
 }
 
 /// Where Meson installs the script. There is no other way to run it, because a
@@ -259,6 +412,118 @@ third
         );
         let lines = part(LOG, None, time("13:30:00")).unwrap();
         assert_eq!(lines.len(), 2, "without empty lines at the end");
+    }
+
+    #[test]
+    fn a_start_that_failed_before_qemu_has_no_lines_of_an_earlier_run() {
+        let failed = |time| format!("2026-12-24 {time}.000+0000: shutting down, reason=failed");
+        let check = |log: &str| {
+            let log = format!("{log}{}\n{}\n", failed("14:00:00"), failed("14:00:05"));
+            for (from, to) in [("13:59:59", "14:00:00"), ("14:00:04", "14:00:05")] {
+                let lines = part(&log, Some(time(from)), time(to));
+                assert_eq!(lines, Some(vec![failed(to)]));
+            }
+        };
+        check(&LOG.replace(
+            "third",
+            "2026-12-24 13:30:00.000+0000: shutting down, reason=crashed",
+        ));
+        // The host lost power.
+        check(LOG);
+        check("");
+        // The earlier one is still found.
+        let log = format!("{LOG}{}", failed("14:00:00"));
+        let lines = part(&log, Some(time("12:00:00")), time("12:00:01")).unwrap();
+        assert!(lines.contains(&"second".to_owned()));
+    }
+
+    #[test]
+    fn secrets_for_the_guest_are_left_out() {
+        let log = r"2026-12-24 12:00:00.000+0000: starting up libvirt version: 12.0.0
+-kernel /boot/vmlinuz \
+-append 'root=/dev/vda pass=it'\''s
+second=line
+third' \
+-append quiet \
+-smbios type=1,serial=X \
+-smbios 'type=11,value=a b,value=c' \
+-fw_cfg name=opt/x,string=abc \
+-fw_cfg name=opt/x,file=/x \
+qemu-system-x86_64: it's gone";
+        let lines = part(log, None, time("12:00:01")).unwrap();
+        let expected = [
+            r"-kernel /boot/vmlinuz \",
+            r"-append (left out) \",
+            r"-append (left out) \",
+            r"-smbios type=1,serial=X \",
+            r"-smbios 'type=11,(left out)' \",
+            r"-fw_cfg name=opt/x,string=(left out) \",
+            r"-fw_cfg name=opt/x,file=/x \",
+            "qemu-system-x86_64: it's gone",
+        ];
+        assert_eq!(lines[1..], expected);
+        // A report does it again, for the logs of older versions.
+        assert_eq!(without_secrets(&lines), lines);
+    }
+
+    #[test]
+    fn what_the_user_passes_to_qemu_is_left_out() {
+        let log = r#"2026-12-24 12:00:00.000+0000: starting up libvirt version: 12.0.0
+LC_ALL=C \
+PW='se'\''cret 1
+secret=two' \
+KEY=secret \
+EMPTY='' \
+/usr/bin/qemu-system-x86_64 \
+-name guest=t,debug-threads=on \
+-S \
+-m size=65536k \
+-nodefaults \
+-no-shutdown \
+-device '{"driver":"virtio-balloon-pci","id":"balloon0"}' \
+-object 'secret,id=s,data=a
+secret b' \
+'-odd secret' \
+-msg timestamp=on
+2026-12-24 12:00:00.000+0000: Domain id=1 is tainted: custom-argv
+A=b is wrong"#;
+        let lines = part(log, None, time("12:00:01")).unwrap();
+        let expected = [
+            r"LC_ALL=C \",
+            r"PW=(left out) \",
+            r"KEY=(left out) \",
+            r"EMPTY=(left out) \",
+            r"/usr/bin/qemu-system-x86_64 \",
+            r"-name guest=t,debug-threads=on \",
+            r"-S \",
+            r"-m size=65536k \",
+            r"-nodefaults \",
+            r"-no-shutdown \",
+            r"-device (left out) \",
+            r"-object (left out) \",
+            r"(left out) \",
+            r"-msg (left out)",
+            "2026-12-24 12:00:00.000+0000: Domain id=1 is tainted: custom-argv",
+            "A=b is wrong",
+        ];
+        assert_eq!(lines[1..], expected);
+        assert_eq!(without_secrets(&lines), lines);
+        // Older versions only copied the end.
+        assert_eq!(without_secrets(&lines[11..]), lines[11..]);
+        // Other VMs keep theirs.
+        let log = log.replace("custom-argv", "high-privileges");
+        let lines = part(&log, None, time("12:00:01")).unwrap();
+        assert!(lines.contains(&"-msg timestamp=on".to_owned()));
+    }
+
+    #[test]
+    fn a_silent_sound_output_is_noticed() {
+        let check = |line: &str| has_no_sound(&["first".into(), line.into()]);
+        assert!(check("audio: Could not create a backend for voice `dac'"));
+        assert!(check("sdl: SDL_OpenAudioDevice failed"));
+        assert!(!check(
+            "-audiodev '{\"id\":\"audio1\",\"driver\":\"alsa\"}'"
+        ));
     }
 
     #[test]

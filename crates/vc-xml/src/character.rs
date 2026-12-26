@@ -41,6 +41,12 @@ values! {
     }
 }
 
+/// Where SeaBIOS and OVMF write their messages, if they are built with them.
+pub const FIRMWARE_IOBASE: &str = "0x402";
+/// Where QEMU puts a port for messages without an address. Firmware does not
+/// write there, but some programs in the guest do.
+pub const DEFAULT_DEBUG_IOBASE: &str = "0xe9";
+
 element! {
     CharDevice at "domain/devices/serial" also "@type";
     path / set_path: str "source@path";
@@ -55,6 +61,8 @@ element! {
     log_append / set_log_append: on_off "log@append";
     port / set_port: [u32] "target@port";
     serial_model / set_target_type: [SerialModel] "target@type";
+    /// The I/O port of an ISA device.
+    iobase / set_iobase_text: str "address@iobase";
 }
 
 impl<E: Borrow<Element>> CharDevice<E> {
@@ -100,6 +108,14 @@ impl<E: BorrowMut<Element>> CharDevice<E> {
             target.remove("model");
         }
         self.set_target_type(Some(model.clone()));
+        if *model == SerialModel::Debug {
+            self.set_iobase(FIRMWARE_IOBASE);
+        }
+    }
+
+    pub fn set_iobase(&mut self, iobase: &str) {
+        self.element_mut().set("address@type", Some("isa"));
+        self.set_iobase_text(Some(iobase));
     }
 }
 
@@ -146,5 +162,15 @@ mod tests {
             serial.element().to_string(),
             "<serial type='pty'><target type='usb-serial' port='0'/></serial>"
         );
+    }
+
+    #[test]
+    fn firmware_messages_come_from_the_port_of_the_firmware() {
+        let mut serial = CharDevice::new("serial", &CharKind::Pty);
+        serial.set_serial_model(&SerialModel::Debug);
+        assert_eq!(serial.element().get("address@type"), Some("isa"));
+        assert_eq!(serial.iobase(), Some("0x402"));
+        serial.set_serial_model(&SerialModel::Isa);
+        assert_eq!(serial.iobase(), None);
     }
 }

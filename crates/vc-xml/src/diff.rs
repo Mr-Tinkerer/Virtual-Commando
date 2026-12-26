@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use crate::device::DEVICE_ORDER;
+use crate::device::{Controller, DEVICE_ORDER};
 use crate::domain::{DOMAIN_ORDER, DeviceRef, DomainDef};
 use crate::tree::Element;
 use crate::value::read_size;
@@ -120,9 +120,11 @@ pub fn diff(old: &DomainDef, new: &DomainDef) -> Vec<Change> {
 
 /// The settings of a running VM that will be different when it next starts.
 ///
-/// `live` and `inactive` are what libvirt returns for them. What libvirt only
-/// fills in while the VM runs does not count.
+/// `live` and `inactive` are what libvirt returns for them, after
+/// `forget_host_choices` for `live`. What libvirt only fills in while the VM
+/// runs does not count.
 pub fn pending_changes(live: &DomainDef, inactive: &DomainDef) -> Vec<Change> {
+    let running = live;
     let mut changes = diff(live, inactive);
     changes.retain_mut(|change| {
         match &change.item {
@@ -147,14 +149,54 @@ pub fn pending_changes(live: &DomainDef, inactive: &DomainDef) -> Vec<Change> {
                 }) {
                     return false;
                 }
-                if let (Some(live), Some(_)) = (&live, &inactive) {
-                    change.values.retain(|value| !is_runtime_value(live, value));
+                if let (Some(device), Some(inactive)) = (&live, &inactive) {
+                    change
+                        .values
+                        .retain(|value| !is_runtime_value(device, value));
+                    if inactive.find("idmap").is_none() && has_automatic_idmap(running, device) {
+                        change.values.retain(|value| !value.is_under("idmap"));
+                    }
                 }
             }
         }
         !change.values.is_empty()
     });
     changes
+}
+
+/// Takes out of a running VM what comes from the settings of the host or of a
+/// virtual network: the address that a display listens on, and the VLAN and
+/// port profile of a network card. The values do not tell whether the user
+/// chose them, but `original` does, which is the form for migration.
+pub fn forget_host_choices(live: &mut DomainDef, original: &DomainDef) {
+    for pair in match_devices(live, original) {
+        let (Some(place), Some(place_in_original)) = pair else {
+            continue;
+        };
+        let (Some(device), Some(original)) =
+            (live.device_mut(&place), original.device(&place_in_original))
+        else {
+            continue;
+        };
+        match device.name() {
+            "graphics" => {
+                for path in ["@listen", "listen@address"] {
+                    if original.get(path).is_none() {
+                        device.set(path, None);
+                    }
+                }
+            }
+            "interface" if original.attribute("type") == Some("network") => {
+                for name in ["vlan", "virtualport"] {
+                    device.remove(name);
+                    if let Some(own) = original.find(name) {
+                        device.push(own.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 fn is_runtime_setting(name: &str, value: &ValueChange) -> bool {
@@ -169,8 +211,9 @@ fn is_runtime_setting(name: &str, value: &ValueChange) -> bool {
 
 fn is_runtime_value(live: &Element, value: &ValueChange) -> bool {
     let path = value.path.as_str();
-    // Hot-plugging picks the address separately from the definition.
-    if is_under(path, "address") {
+    // Hot-plugging picks the address separately from the definition. libvirt
+    // never picks an I/O port.
+    if is_under(path, "address") && path != "address@iobase" {
         return true;
     }
     if path == "alias@name" {
@@ -190,6 +233,37 @@ fn is_runtime_value(live: &Element, value: &ValueChange) -> bool {
         // libvirt leaves the format out for an empty drive.
         return live.name() == "disk" && path == "driver@type" && live.find("source").is_none();
     }
+    // The user can set these too, but what libvirt picks looks different.
+    let old = value.old.as_deref().unwrap_or_default();
+    let is_of_libvirt = |path: &str| path.contains("/libvirt/qemu/");
+    match (live.name(), path) {
+        // libvirt does not store names like these. The name of a vhost-user
+        // card comes from Open vSwitch.
+        ("interface", "target@dev") => {
+            return live.attribute("type") == Some("vhostuser")
+                || ["vnet", "macvtap", "macvlan"]
+                    .iter()
+                    .any(|prefix| old.starts_with(prefix));
+        }
+        ("channel", "source@path" | "source@mode") => {
+            return live.attribute("type") == Some("pty")
+                || live.get("source@path").is_none_or(is_of_libvirt);
+        }
+        ("graphics", "@socket" | "listen@socket") => return is_of_libvirt(old),
+        // The address of the virtual network that the display listens on.
+        ("graphics", "@listen" | "listen@address") => {
+            return live.get("listen@type") == Some("network");
+        }
+        // The packages of distributions have it in different places. Only what
+        // is certainly not from a package is the user's.
+        ("filesystem", "binary@path") => {
+            return old.ends_with("/virtiofsd")
+                && !["/usr/local/", "/opt/", "/home/", "/root/"]
+                    .iter()
+                    .any(|folder| old.starts_with(folder));
+        }
+        _ => {}
+    }
     let paths: &[&str] = match live.name() {
         "disk" => &["source@index", "backingStore", "mirror", "target@tray"],
         "interface" => match live.attribute("type") {
@@ -198,25 +272,56 @@ fn is_runtime_value(live: &Element, value: &ValueChange) -> bool {
                 "source@bridge",
                 "source@dev",
                 "source@mode",
-                "target@dev",
-                "virtualport",
-                "vlan",
-                "mtu",
             ],
-            _ => &["target@dev", "mtu"],
+            _ => &[],
         },
         // Everywhere else, the user has chosen the path.
         "serial" | "parallel" | "console" if live.attribute("type") == Some("pty") => {
             &["@tty", "source@path"]
         }
-        "channel" => &["source@path", "source@mode", "target@state"],
-        "graphics" => &["@listen", "listen@address", "listen@socket"],
-        "tpm" => &["backend/profile"],
-        "hostdev" if live.attribute("type") == Some("usb") => &["source/address"],
-        "filesystem" => &["binary@path"],
+        "channel" => &["target@state"],
+        "tpm" => &["backend/profile@name"],
+        // Without the IDs, the address is what the user has chosen.
+        "hostdev"
+            if live.attribute("type") == Some("usb") && live.get("source/vendor@id").is_some() =>
+        {
+            &["source/address"]
+        }
         _ => &[],
     };
     paths.iter().any(|runtime| is_under(path, runtime))
+}
+
+/// Whether libvirt may have added the `<idmap>` of a virtiofs folder itself.
+///
+/// It does so when a VM without one starts and libvirt does not run as root.
+/// The first ID in the VM is then the user, and the others are the subordinate
+/// IDs of the user, if there are any. A user can write the same by hand, and
+/// nothing in the XML tells who did it.
+fn has_automatic_idmap(domain: &DomainDef, device: &Element) -> bool {
+    let root = domain.element();
+    // Only libvirt as root gives a VM a user of its own.
+    let runs_as_root = root
+        .all("seclabel")
+        .any(|label| label.attribute("model") == Some("dac"));
+    let Some(idmap) = device.find("idmap") else {
+        return false;
+    };
+    let is_automatic = |name| {
+        let mut entries = idmap.all(name);
+        let user = entries.next().is_some_and(|entry| {
+            entry.attribute("start") == Some("0") && entry.attribute("count") == Some("1")
+        });
+        let others = entries
+            .next()
+            .is_none_or(|entry| entry.attribute("start") == Some("1"));
+        user && others && entries.next().is_none()
+    };
+    device.name() == "filesystem"
+        && root.attribute("id").is_some()
+        && !runs_as_root
+        && is_automatic("uid")
+        && is_automatic("gid")
 }
 
 /// Two people changed the same thing. Has what the other one changed.
@@ -323,15 +428,25 @@ pub fn undo(old: &DomainDef, current: &mut DomainDef, change: &Change, paths: Op
         .collect();
     match &change.item {
         Item::Setting(name) => {
-            let single = |domain: &DomainDef| domain.element().all(name).count() == 1;
             let simple = values.iter().all(|value| !value.path.contains('['));
-            if !name.starts_with('@') && single(old) && single(current) && simple {
-                if let Some(element) = current.element_mut().find_mut(name) {
-                    let old = old.element().find(name);
-                    let old = old.expect("there is exactly one");
-                    values
-                        .iter()
-                        .for_each(|value| put_back(old, element, value));
+            if (paths.is_some() || simple) && has_parts(old, current, name) {
+                let empty = Element::new(name);
+                let old = old.element().find(name);
+                let root = current.element_mut();
+                let is_new = root.find(name).is_none();
+                if is_new {
+                    root.insert_in_order(empty.clone(), DOMAIN_ORDER);
+                }
+                let element = root.find_or_add(name);
+                for value in &values {
+                    match old {
+                        Some(old) if !is_new => put_back(old, element, value),
+                        // Half of a `vcpupin` would not be valid.
+                        _ => put_back_child(old.unwrap_or(&empty), element, &value.path),
+                    }
+                }
+                if old.is_none() && element.is_empty() {
+                    root.remove(name);
                 }
             } else {
                 copy_setting(old, current, name);
@@ -351,7 +466,11 @@ pub fn undo(old: &DomainDef, current: &mut DomainDef, change: &Change, paths: Op
             new: None,
         } => {
             if let Some(device) = old.device(device) {
-                current.add_device(without_runtime_parts(device));
+                let mut wanted = without_runtime_parts(device);
+                if has_automatic_idmap(old, device) {
+                    wanted.remove("idmap");
+                }
+                current.add_device(wanted);
             }
         }
         Item::Device {
@@ -359,12 +478,23 @@ pub fn undo(old: &DomainDef, current: &mut DomainDef, change: &Change, paths: Op
             new: Some(new),
         } => {
             if let (Some(old), Some(element)) = (old.device(old_device), current.device_mut(new)) {
+                if values
+                    .iter()
+                    .any(|value| needs_other_address(old, element, &value.path))
+                {
+                    // libvirt picks a new one.
+                    element.remove("address");
+                }
                 values
                     .iter()
                     .for_each(|value| put_back(old, element, value));
-                if values.iter().any(|value| value.path == "target@bus") {
-                    // It is for the other bus. libvirt picks a new one.
-                    element.remove("address");
+                let is_usb = Controller(&*element).is_usb();
+                if is_usb
+                    && values
+                        .iter()
+                        .any(|v| v.path == "@model" || v.path == "@ports")
+                {
+                    current.free_usb_ports(new);
                 }
             }
         }
@@ -395,34 +525,124 @@ pub fn undo_all(
     }
 }
 
+/// Whether the address of `current` may be wrong once the value at `path` is
+/// that of `old` again. An ISA serial port cannot have a PCI address, and most
+/// sound cards cannot be on a USB bus. The forms forget the address with the
+/// same values.
+fn needs_other_address(old: &Element, current: &Element, path: &str) -> bool {
+    match path {
+        "@model" | "target@bus" | "target@type" => true,
+        // Another place would give the network card a new name in the guest.
+        "model@type" if old.name() == "interface" => {
+            old.get("address@type") != current.get("address@type")
+        }
+        "model@type" => true,
+        _ => false,
+    }
+}
+
+/// Whether single values of a setting can go back. If one side does not have
+/// it, that only works for an element that just holds others, such as
+/// `features`. Others need their attributes or text to be valid.
+fn has_parts(old: &DomainDef, current: &DomainDef, name: &str) -> bool {
+    let list = |domain: &DomainDef| domain.element().all(name).cloned().collect::<Vec<_>>();
+    match (list(old).as_slice(), list(current).as_slice()) {
+        ([_], [_]) => true,
+        ([only], []) | ([], [only]) => {
+            only.attributes().next().is_none() && only.text().trim().is_empty()
+        }
+        _ => false,
+    }
+}
+
 fn put_back(old: &Element, current: &mut Element, value: &ValueChange) {
     let path = value.path.as_str();
+    if put_back_by_key(old, current, path) {
+        return;
+    }
     let is_text = !path.is_empty() && !path.contains('@');
     // Elements that come in numbers or have no value go back as a whole.
     if path.contains('[') || (is_text && current.get(path).or(old.get(path)).is_none()) {
-        let name = &path[..path.find(['/', '@', '[']).unwrap_or(path.len())];
-        current.remove_all(|child| child.name() == name);
-        for child in old.all(name) {
-            current.push(child.clone());
-        }
+        put_back_child(old, current, path);
     } else if matches!(old.name(), "memory" | "currentMemory") && path.is_empty() {
         // The text only makes sense with its unit.
         current.put(old.clone());
     } else {
+        if path == "address@iobase" && value.old.is_some() {
+            // The rest of the address may be gone or for another bus.
+            current.set("address@type", old.get("address@type"));
+        }
         current.set(path, value.old.as_deref());
     }
 }
 
-/// What to define so that a running VM gets this device again.
-fn without_runtime_parts(device: &Element) -> Element {
-    let mut result = device.clone();
-    let values: Vec<_> = flatten(device)
+/// Puts back everything in the direct children that `path` starts with.
+fn put_back_child(old: &Element, current: &mut Element, path: &str) {
+    let name = &path[..path.find(['/', '@', '[']).unwrap_or(path.len())];
+    current.remove_all(|child| child.name() == name);
+    for child in old.all(name) {
+        current.push(child.clone());
+    }
+}
+
+/// Puts back the one element that a path such as `feature[acpi]@policy` is
+/// about, and leaves the others of its name alone. Returns whether the path has
+/// a key like that.
+fn put_back_by_key(old: &Element, current: &mut Element, path: &str) -> bool {
+    let Some((start, (key, _))) = path
+        .split_once('[')
+        .and_then(|(start, rest)| Some((start, rest.split_once(']')?)))
+    else {
+        return false;
+    };
+    let (parent, name) = start.rsplit_once('/').unwrap_or(("", start));
+    let is_it = |child: &Element| child.name() == name && element_key(child) == Some(key);
+    let old_parent = old.find(parent);
+    let wanted: Vec<_> = old_parent
+        .into_iter()
+        .flat_map(Element::elements)
+        .filter(|child| is_it(child))
+        .cloned()
+        .collect();
+    let is_there = |parent: &Element| parent.elements().any(is_it);
+    if wanted.is_empty() && !current.find(parent).is_some_and(is_there) {
+        // Already gone, or the number of an element without a key.
+        return matches!(name, "feature" | "timer");
+    }
+    let element = current.find_or_add(parent);
+    element.remove_all(is_it);
+    for child in wanted {
+        element.push(child);
+    }
+    if old_parent.is_none() && element.is_empty() {
+        current.remove_options([parent]);
+    }
+    true
+}
+
+/// The values of a device, each as if it was only in the running VM.
+fn as_removed(device: &Element) -> impl Iterator<Item = ValueChange> {
+    flatten(device)
         .into_iter()
         .map(|(path, value)| ValueChange {
             path,
             old: Some(value),
             new: None,
         })
+}
+
+/// The values of a device that do not come from libvirt while the VM runs.
+/// They are the same in the running VM and in its definition.
+fn lasting_values(device: &Element) -> Vec<ValueChange> {
+    as_removed(device)
+        .filter(|value| !is_runtime_value(device, value))
+        .collect()
+}
+
+/// What to define so that a running VM gets this device again.
+fn without_runtime_parts(device: &Element) -> Element {
+    let mut result = device.clone();
+    let values: Vec<_> = as_removed(device)
         .filter(|value| is_runtime_value(device, value) && !is_under(&value.path, "address"))
         .collect();
     for value in &values {
@@ -433,7 +653,7 @@ fn without_runtime_parts(device: &Element) -> Element {
             result.remove(&value.path);
         }
     }
-    for name in ["alias", "backingStore", "mirror", "virtualport"] {
+    for name in ["alias", "backingStore", "mirror"] {
         if values.iter().any(|value| is_under(&value.path, name)) {
             result.remove(name);
         }
@@ -531,6 +751,15 @@ fn flatten(element: &Element) -> Values {
     values
 }
 
+/// What tells an element from others of the same name.
+fn element_key(element: &Element) -> Option<&str> {
+    match element.name() {
+        "feature" | "timer" => element.attribute("name"),
+        "cell" => element.attribute("id"),
+        _ => None,
+    }
+}
+
 fn flatten_into(element: &Element, path: &str, values: &mut Values) {
     let before = values.len();
     let size = matches!(element.name(), "memory" | "currentMemory" | "maxMemory")
@@ -549,12 +778,7 @@ fn flatten_into(element: &Element, path: &str, values: &mut Values) {
     let mut counts: HashMap<String, usize> = HashMap::new();
     for child in element.elements() {
         let mut step = child.name().to_owned();
-        let key = match child.name() {
-            "feature" | "timer" => child.attribute("name"),
-            "cell" => child.attribute("id"),
-            _ => None,
-        };
-        if let Some(key) = key {
+        if let Some(key) = element_key(child) {
             step += &format!("[{key}]");
         }
         let count = counts.entry(step.clone()).or_insert(0);
@@ -600,9 +824,23 @@ fn match_tag(old: &DomainDef, new: &DomainDef, tag: &str) -> Vec<Pair> {
     let mut matches: Vec<Option<usize>> = vec![None; old.len()];
     let mut taken = vec![false; new.len()];
     // From the surest sign to the weakest.
-    let signs: [fn(&Element) -> Option<String>; 3] = [device_key, second_key, |device| {
-        Some(format!("{:?}", flatten(device)))
-    }];
+    let signs: [fn(&Element) -> Option<String>; 6] = [
+        // Several devices can have the same key.
+        |device| {
+            let place = device.get("source/address@device")?;
+            let bus = device.get("source/address@bus")?;
+            Some(format!("{} {bus} {place}", device_key(device)?))
+        },
+        |device| {
+            let address = device.find("address").map(flatten);
+            let values = lasting_values(device);
+            Some(format!("{} {address:?} {values:?}", device_key(device)?))
+        },
+        device_key,
+        second_key,
+        |device| Some(format!("{:?}", flatten(device))),
+        |device| Some(format!("{:?}", lasting_values(device))),
+    ];
     for sign in signs {
         for (old, place) in old.iter().zip(&mut matches) {
             let (None, Some(key)) = (&place, sign(old)) else {
@@ -679,6 +917,13 @@ fn device_key(device: &Element) -> Option<String> {
             Some(format!("{} {} {part}", get("@type")?, get("@index")?))
         }
         "serial" | "parallel" | "console" => get("target@port"),
+        // It has no bus, and a VM often has a keyboard and a mouse of this type.
+        "input" if device.attribute("type") == Some("evdev") => {
+            Some(format!("evdev {}", get("source@dev")?))
+        }
+        "input" if device.attribute("type") == Some("passthrough") => {
+            Some(format!("passthrough {}", get("source@evdev")?))
+        }
         "input" => Some(format!("{} {}", get("@type")?, get("@bus")?)),
         "hostdev" => {
             let source = device.find("source")?;
@@ -722,6 +967,14 @@ mod tests {
 
     fn inactive() -> DomainDef {
         DomainDef::parse(INACTIVE).unwrap()
+    }
+
+    /// Two forms of a VM that runs since a moment ago, as the provider
+    /// compares them. The form for migration is like the saved one there.
+    fn running(live: &str, inactive: &str) -> [DomainDef; 2] {
+        let [mut live, inactive] = [live, inactive].map(|xml| DomainDef::parse(xml).unwrap());
+        forget_host_choices(&mut live, &inactive);
+        [live, inactive]
     }
 
     /// `item: path old → new` for every value.
@@ -828,7 +1081,7 @@ mod tests {
             ),
         ];
         for (live, inactive) in pairs {
-            let [live, inactive] = [live, inactive].map(|xml| DomainDef::parse(xml).unwrap());
+            let [live, inactive] = running(live, inactive);
             let mut changes = pending_changes(&live, &inactive);
             // The provider asks libvirt for the processor in another way.
             changes.retain(|change| change.item != Item::Setting("cpu".into()));
@@ -838,8 +1091,7 @@ mod tests {
 
     #[test]
     fn real_changes_are_pending() {
-        let live = DomainDef::parse(LIVE).unwrap();
-        let mut inactive = inactive();
+        let [live, mut inactive] = running(LIVE, INACTIVE);
         inactive.set_cpu(&crate::CpuModel::HostPassthrough);
         let nic = Interface::new(&NicSource::Bridge("br0".into()), NicModel::Virtio);
         inactive.add_device(nic.0);
@@ -870,6 +1122,229 @@ mod tests {
         assert_eq!(pending_changes(&off, &none), []);
         assert_eq!(pending_changes(&on, &none).len(), 1);
         assert_eq!(pending_changes(&off, &on).len(), 1);
+    }
+
+    /// The definition of `devices`, and what a VM that runs with them has.
+    fn started(devices: &[&str]) -> [DomainDef; 2] {
+        let running = devices.iter().enumerate().map(|(index, device)| {
+            let end = device.rfind("</").unwrap();
+            let (start, end) = device.split_at(end);
+            format!("{start}<alias name='x{index}'/>{end}")
+        });
+        [running.collect(), devices.concat()].map(|devices: String| {
+            DomainDef::parse(format!("<domain><devices>{devices}</devices></domain>")).unwrap()
+        })
+    }
+
+    #[test]
+    fn devices_without_a_key_find_their_partner() {
+        let evdev = |name: &str| {
+            format!("<input type='evdev'><source dev='/dev/input/by-id/{name}'/></input>")
+        };
+        let forward = |ip: &str| {
+            format!(
+                "<channel type='null'><target type='guestfwd' address='{ip}' port='4600'/></channel>"
+            )
+        };
+        let iscsi = |lun: u8| {
+            format!(
+                "<hostdev mode='subsystem' type='scsi'><source protocol='iscsi' name='iqn/{lun}'>\
+                 <host name='example.org' port='3260'/></source></hostdev>"
+            )
+        };
+        let epc = "<memory model='sgx-epc'><target><size unit='KiB'>16384</size></target></memory>";
+        let pairs = [
+            [evdev("keyboard"), evdev("mouse")],
+            [forward("10.0.2.1"), forward("10.0.2.5")],
+            [iscsi(1), iscsi(2)],
+            [epc.into(), epc.into()],
+            ["sb16", "pcspk"].map(|model| format!("<sound model='{model}'></sound>")),
+        ];
+        for [first, second] in &pairs {
+            let [live, inactive] = started(&[first, second]);
+            assert_eq!(describe(&pending_changes(&live, &inactive)), [""; 0]);
+            // Only the one that is gone waits.
+            let [_, inactive] = started(&[second]);
+            let changes = pending_changes(&live, &inactive);
+            assert_eq!(changes.len(), 1, "{:#?}", describe(&changes));
+            assert!(changes[0].is_removed_device());
+        }
+
+        // The running VM also knows where the memory is.
+        let dimm = |slot: u8, base: &str| {
+            format!(
+                "<memory model='dimm'><target><size unit='KiB'>131072</size></target>\
+                 <address type='dimm' slot='{slot}'{base}/></memory>"
+            )
+        };
+        let (first, second) = (dimm(0, " base='0x1'"), dimm(1, " base='0x2'"));
+        let [live, _] = started(&[&first, &second]);
+        let [_, inactive] = started(&[&dimm(0, ""), &dimm(1, "")]);
+        assert_eq!(describe(&pending_changes(&live, &inactive)), [""; 0]);
+
+        // A socket of libvirt's own.
+        let [live, _] = started(&["<channel type='unix'><source mode='bind' \
+                                   path='/run/libvirt/qemu/channel/1-vm/x'/>\
+                                   <target type='virtio' state='disconnected'/></channel>"]);
+        let [_, inactive] = started(&["<channel type='unix'><target type='virtio'/></channel>"]);
+        assert_eq!(describe(&pending_changes(&live, &inactive)), [""; 0]);
+    }
+
+    #[test]
+    fn a_change_to_a_host_input_device_is_not_a_new_one() {
+        let evdev = |name: &str, more: &str| {
+            format!("<input type='evdev'><source dev='/dev/input/{name}'{more}/></input>")
+        };
+        let [live, _] = started(&[&evdev("event1", ""), &evdev("event2", "")]);
+        let [_, inactive] = started(&[&evdev("event1", ""), &evdev("event2", " grab='all'")]);
+        assert_eq!(
+            describe(&pending_changes(&live, &inactive)),
+            ["input 1: source@grab - → all"]
+        );
+        let [_, inactive] = started(&[&evdev("event1", ""), &evdev("event3", "")]);
+        let changes = pending_changes(&live, &inactive);
+        assert_eq!(changes.len(), 2, "{:#?}", describe(&changes));
+        assert!(changes[0].is_removed_device() && changes[1].is_added_device());
+    }
+
+    #[test]
+    fn removing_one_of_two_similar_devices_removes_that_one() {
+        let input = |name: &str| {
+            format!(
+                "<input type='passthrough' bus='virtio'><source evdev='/dev/input/{name}'/></input>"
+            )
+        };
+        let usb = |source: &str, more: &str| {
+            format!(
+                "<hostdev mode='subsystem' type='usb'><source><vendor id='0x1234'/>\
+                 <product id='0x5678'/>{source}</source>{more}</hostdev>"
+            )
+        };
+        let at = |device: u8| format!("<address bus='1' device='{device}'/>");
+        let tablet = |port: u8| {
+            format!(
+                "<input type='tablet' bus='usb'><address type='usb' bus='0' port='{port}'/></input>"
+            )
+        };
+        let pairs = [
+            [input("event1"), input("event2")],
+            [usb(&at(2), ""), usb(&at(3), "")],
+            [tablet(1), tablet(2)],
+        ];
+        for [first, second] in &pairs {
+            let [live, both] = started(&[first, second]);
+            assert_eq!(describe(&pending_changes(&live, &both)), [""; 0]);
+            for (gone, stays) in [(0, second), (1, first)] {
+                let [_, inactive] = started(&[stays]);
+                for changes in [diff(&both, &inactive), pending_changes(&live, &inactive)] {
+                    assert_eq!(changes.len(), 1, "{:#?}", describe(&changes));
+                    assert!(changes[0].is_removed_device());
+                    let Item::Device { old: Some(old), .. } = &changes[0].item else {
+                        panic!("{changes:?}");
+                    };
+                    assert_eq!(old.index, gone);
+                }
+            }
+        }
+
+        // The one that stays can change at the same time.
+        let [live, _] = started(&[&usb(&at(2), ""), &usb(&at(3), "")]);
+        let [_, inactive] = started(&[&usb(&at(3), "<boot order='1'/>")]);
+        assert_eq!(
+            match_devices(&live, &inactive)[0].1,
+            None,
+            "the first one is gone"
+        );
+
+        // libvirt adds the address to a device that is saved without it.
+        let [live, _] = started(&[&usb(&at(2), "")]);
+        let [_, inactive] = started(&[&usb("", "")]);
+        assert_eq!(describe(&pending_changes(&live, &inactive)), [""; 0]);
+    }
+
+    /// A VM with a virtiofs folder. It runs if it has `root`.
+    fn with_folder(root: &str, idmap: &str) -> DomainDef {
+        let id = if root.is_empty() { "" } else { " id='1'" };
+        DomainDef::parse(format!(
+            "<domain{id}><devices><filesystem type='mount'><driver type='virtiofs'/>\
+             <source dir='/srv'/>{idmap}<target dir='share'/></filesystem></devices>{root}</domain>"
+        ))
+        .unwrap()
+    }
+
+    /// From libvirt 12.0, as a normal user and as root.
+    const AS_USER: &str = "<!-- no label -->";
+    const AS_ROOT: &str = "<seclabel type='dynamic' model='dac' relabel='yes'/>";
+    const IDMAP: &str = "<idmap><uid start='0' target='1000' count='1'/>\
+                         <uid start='1' target='100000' count='65536'/>\
+                         <gid start='0' target='1000' count='1'/>\
+                         <gid start='1' target='100000' count='65536'/></idmap>";
+
+    #[test]
+    fn the_idmap_that_libvirt_adds_is_not_pending() {
+        let saved = with_folder("", "");
+        let alone = "<idmap><uid start='0' target='1000' count='1'/>\
+                     <gid start='0' target='1000' count='1'/></idmap>";
+        for idmap in [IDMAP, alone] {
+            let live = with_folder(AS_USER, idmap);
+            assert_eq!(describe(&pending_changes(&live, &saved)), [""; 0]);
+
+            // Undoing the removal of the folder does not store it either.
+            let mut edited = saved.clone();
+            edited.remove_device(&DeviceRef::new("filesystem", 0));
+            undo_all(&live, &mut edited, |edited| pending_changes(&live, edited));
+            assert_eq!(describe(&diff(&saved, &edited)), [""; 0]);
+        }
+        // Other changes to the folder still count.
+        let live = with_folder(AS_USER, IDMAP);
+        let mut edited = saved.clone();
+        let folder = edited.device_mut(&DeviceRef::new("filesystem", 0)).unwrap();
+        folder.set("source@dir", Some("/new"));
+        assert_eq!(
+            describe(&pending_changes(&live, &edited)),
+            ["filesystem 0: source@dir /srv → /new"]
+        );
+    }
+
+    #[test]
+    fn an_idmap_of_the_user_is_pending() {
+        let saved = with_folder("", "");
+        // libvirt adds none as root, and never one like the second.
+        let own = "<idmap><uid start='0' target='100000' count='65536'/>\
+                   <gid start='0' target='100000' count='65536'/></idmap>";
+        for live in [with_folder(AS_ROOT, IDMAP), with_folder(AS_USER, own)] {
+            let changes = pending_changes(&live, &saved);
+            assert!(!changes.is_empty());
+            assert!(changes[0].only_touches(&["idmap"]));
+        }
+
+        let live = with_folder(AS_USER, IDMAP);
+        assert_eq!(
+            pending_changes(&live, &with_folder("", IDMAP)),
+            [],
+            "the user has set the same"
+        );
+        let mut edited = with_folder("", &IDMAP.replace("target='1000'", "target='1001'"));
+        assert_eq!(
+            describe(&pending_changes(&live, &edited)),
+            [
+                "filesystem 0: idmap/uid@target 1000 → 1001",
+                "filesystem 0: idmap/gid@target 1000 → 1001",
+            ]
+        );
+        undo_all(&live, &mut edited, |edited| pending_changes(&live, edited));
+        assert_eq!(diff(&with_folder("", IDMAP), &edited), []);
+
+        // The second range is gone.
+        let edited = with_folder("", own);
+        assert!(!pending_changes(&live, &edited).is_empty());
+
+        // The saved settings are not a running VM. Undoing gives all back.
+        let old = with_folder("", IDMAP);
+        let mut edited = old.clone();
+        edited.remove_device(&DeviceRef::new("filesystem", 0));
+        undo_all(&old, &mut edited, |edited| diff(&old, edited));
+        assert_eq!(diff(&old, &edited), []);
     }
 
     #[test]
@@ -919,14 +1394,214 @@ mod tests {
         assert_eq!(old.disks().count(), new.disks().count());
     }
 
+    /// Undoes only `paths` of the setting `name`, and returns what is left.
+    fn undo_part(old: &str, new: &str, name: &str, paths: &[&str]) -> Vec<String> {
+        let vm = |content| DomainDef::parse(format!("<domain>{content}</domain>")).unwrap();
+        let (old, mut new) = (vm(old), vm(new));
+        let changes = diff(&old, &new);
+        let is_it = |change: &&Change| change.item == Item::Setting(name.into());
+        let change = changes.iter().find(is_it).unwrap();
+        undo(&old, &mut new, change, Some(paths));
+        // Libvirt would see an empty element that is left over.
+        assert!(!new.to_string().contains("<firmware/>"), "{new}");
+        describe(&diff(&old, &new))
+    }
+
+    #[test]
+    fn undoing_the_firmware_leaves_the_rest_of_os_alone() {
+        let bios = "<os><type machine='q35'>hvm</type><boot dev='hd'/></os>";
+        let uefi = "<os firmware='efi'><type machine='pc'>hvm</type>\
+                    <firmware><feature enabled='yes' name='enrolled-keys'/>\
+                    <feature enabled='yes' name='secure-boot'/></firmware>\
+                    <loader secure='yes'/><bootmenu enable='yes'/></os>";
+        let paths = ["@firmware", "firmware", "loader", "nvram"];
+        assert_eq!(
+            undo_part(bios, uefi, "os", &paths),
+            [
+                "os: type@machine q35 → pc",
+                "os: boot@dev hd → -",
+                "os: bootmenu@enable - → yes",
+            ]
+        );
+        assert_eq!(
+            undo_part(uefi, bios, "os", &paths),
+            [
+                "os: type@machine pc → q35",
+                "os: bootmenu@enable yes → -",
+                "os: boot@dev - → hd",
+            ]
+        );
+    }
+
+    #[test]
+    fn undoing_one_feature_leaves_the_others_alone() {
+        let old = "<cpu mode='custom'><model>Nehalem</model>\
+                   <feature policy='require' name='a'/><feature policy='require' name='b'/></cpu>";
+        let new = "<cpu mode='custom'><model>Haswell</model>\
+                   <feature policy='disable' name='a'/><feature policy='require' name='c'/></cpu>";
+        let all = [
+            "cpu: model Nehalem → Haswell",
+            "cpu: feature[a]@policy require → disable",
+            "cpu: feature[b]@policy require → -",
+            "cpu: feature[b]@name b → -",
+            "cpu: feature[c]@policy - → require",
+            "cpu: feature[c]@name - → c",
+        ];
+        for (path, gone) in [
+            ("feature[a]@policy", 1..2),
+            ("feature[b]@policy", 2..4),
+            ("feature[c]@name", 4..6),
+        ] {
+            let mut left = all.to_vec();
+            left.drain(gone);
+            assert_eq!(undo_part(old, new, "cpu", &[path]), left, "{path}");
+        }
+        let left = undo_part(old, new, "cpu", &["feature"]);
+        assert_eq!(left, ["cpu: model Nehalem → Haswell"]);
+
+        let cells = |first: u8, second: u8| {
+            format!(
+                "<cpu><numa><cell id='0' memory='{first}'/>\
+                 <cell id='1' memory='{second}'/></numa></cpu>"
+            )
+        };
+        assert_eq!(
+            undo_part(&cells(1, 2), &cells(3, 4), "cpu", &["numa/cell[1]@memory"]),
+            ["cpu: numa/cell[0]@memory 1 → 3"]
+        );
+    }
+
+    #[test]
+    fn a_part_of_a_new_setting_can_be_undone() {
+        let features = "<features><acpi/><smm state='on'/></features>";
+        let left = undo_part("", features, "features", &["smm"]);
+        assert_eq!(left, ["features: acpi - → "]);
+        let left = undo_part(features, "", "features", &["smm"]);
+        assert_eq!(left, ["features: acpi  → -"]);
+        let smm = "<features><smm state='on'/></features>";
+        assert_eq!(undo_part("", smm, "features", &["smm"]), [""; 0]);
+        // Libvirt refuses a pin without its CPUs.
+        let tune = "<cputune><shares>9</shares><vcpupin vcpu='0' cpuset='1'/></cputune>";
+        for (old, new, left) in [("", tune, "- → 9"), (tune, "", "9 → -")] {
+            assert_eq!(
+                undo_part(old, new, "cputune", &["vcpupin@cpuset"]),
+                [format!("cputune: shares {left}")]
+            );
+        }
+        // Without its type, libvirt would refuse the rest.
+        let sysinfo = "<sysinfo type='smbios'><oemStrings><entry>a</entry></oemStrings></sysinfo>";
+        for (old, new) in [("", sysinfo), (sysinfo, "")] {
+            assert_eq!(undo_part(old, new, "sysinfo", &["@type"]), [""; 0]);
+        }
+    }
+
+    #[test]
+    fn undoing_another_model_forgets_its_address() {
+        const PCI: &str =
+            "<address type='pci' domain='0x0000' bus='0x10' slot='0x01' function='0x0'/>";
+        const USB: &str = "<address type='usb' bus='0' port='3'/>";
+        let serial = |kind: &str, address: &str| {
+            format!(
+                "<serial type='pty'><target type='{kind}-serial' port='0'>\
+                 <model name='{kind}-serial'/></target>{address}</serial>"
+            )
+        };
+        let debug = "<serial type='pty'><target type='isa-debug' port='0'>\
+                     <model name='isa-debugcon'/></target>\
+                     <address type='isa' iobase='0x402'/></serial>";
+        let nic = |model: &str, address: &str| {
+            format!(
+                "<interface type='user'><mac address='52:54:00:11:22:33'/>\
+                 <model type='{model}'/>{address}</interface>"
+            )
+        };
+        let kept = nic("e1000e", PCI);
+        for (old, new, expected) in [
+            (serial("isa", ""), serial("pci", PCI), serial("isa", "")),
+            (debug.into(), serial("pci", PCI), debug.into()),
+            (
+                format!("<sound model='ich9'>{PCI}</sound>"),
+                format!("<sound model='usb'>{USB}</sound>"),
+                "<sound model='ich9'/>".into(),
+            ),
+            (
+                format!("<watchdog model='i6300esb' action='reset'>{PCI}</watchdog>"),
+                "<watchdog model='itco' action='reset'/>".into(),
+                "<watchdog model='i6300esb' action='reset'/>".into(),
+            ),
+            (
+                "<video><model type='ramfb'/></video>".into(),
+                format!("<video><model type='virtio'/>{PCI}</video>"),
+                "<video><model type='ramfb'/></video>".into(),
+            ),
+            (kept.clone(), nic("virtio", PCI), kept),
+            (nic("usb-net", USB), nic("virtio", PCI), nic("usb-net", "")),
+        ] {
+            let parse = |device: &str| {
+                let xml = format!("<domain><devices>{device}</devices></domain>");
+                DomainDef::parse(&xml).unwrap()
+            };
+            let (old, mut current) = (parse(&old), parse(&new));
+            undo_all(&old, &mut current, |new| pending_changes(&old, new));
+            assert_eq!(describe(&diff(&parse(&expected), &current)), [""; 0]);
+        }
+    }
+
+    #[test]
+    fn undoing_more_usb_ports_frees_those_that_go_away() {
+        let vm = |ports: u32, devices: &str| {
+            let xml = format!(
+                "<domain><devices><controller type='usb' index='0' model='qemu-xhci' \
+                 ports='{ports}'/>{devices}</devices></domain>"
+            );
+            DomainDef::parse(&xml).unwrap()
+        };
+        let tablet = |port: u32| {
+            format!(
+                "<input type='tablet' bus='usb'>\
+                 <address type='usb' bus='0' port='{port}'/></input>"
+            )
+        };
+        let old = vm(4, "");
+        for (port, expected) in [(4, &*tablet(4)), (9, "<input type='tablet' bus='usb'/>")] {
+            let mut current = vm(15, &tablet(port));
+            let changes = diff(&old, &current);
+            let is_controller = |change: &&Change| change.device_tag() == Some("controller");
+            let ports = changes.iter().find(is_controller).unwrap();
+            undo(&old, &mut current, ports, None);
+            assert_eq!(describe(&diff(&vm(4, expected), &current)), [""; 0]);
+        }
+    }
+
     fn is_address(values: &[ValueChange]) -> bool {
         values.iter().all(|value| is_under(&value.path, "address"))
     }
 
     #[test]
+    fn another_port_for_firmware_messages_waits_for_the_next_start() {
+        let with = |address: &str| {
+            let xml = format!(
+                "<domain><devices><serial type='pty'><target type='isa-debug' port='0'/>\
+                 {address}</serial></devices></domain>"
+            );
+            DomainDef::parse(xml).unwrap()
+        };
+        let live = with("");
+        let mut edited = with("<address type='isa' iobase='0x402'/>");
+        let changes = pending_changes(&live, &edited);
+        assert_eq!(
+            describe(&changes),
+            ["serial 0: address@iobase - → 0x402"],
+            "libvirt never picks it"
+        );
+        undo_all(&live, &mut edited, |edited| pending_changes(&live, edited));
+        assert_eq!(pending_changes(&live, &edited), []);
+        assert_eq!(edited.serials().next().unwrap().iobase(), None);
+    }
+
+    #[test]
     fn undoing_the_removal_of_a_running_device() {
-        let live = DomainDef::parse(LIVE).unwrap();
-        let mut edited = inactive();
+        let [live, mut edited] = running(LIVE, INACTIVE);
         for tag in ["disk", "interface", "graphics", "channel"] {
             edited.remove_device(&DeviceRef::new(tag, 0));
         }
@@ -948,6 +1623,126 @@ mod tests {
             "{:#?}",
             describe(&left)
         );
+    }
+
+    #[test]
+    fn a_removed_usb_device_comes_back_the_way_it_was_chosen() {
+        let usb = |source: &str| {
+            format!(
+                "<hostdev mode='subsystem' type='usb' managed='yes'>\
+                 <source>{source}</source></hostdev>"
+            )
+        };
+        let id = "<vendor id='0x1234'/><product id='0x5678'/>";
+        let address = "<address bus='1' device='4'/>";
+        for (saved, live) in [
+            (usb(address), usb(address)),
+            // libvirt adds where it found the device.
+            (usb(id), usb(&format!("{id}{address}"))),
+        ] {
+            let [live, _] = started(&[&live]);
+            let [_, saved] = started(&[&saved]);
+            assert_eq!(describe(&pending_changes(&live, &saved)), [""; 0]);
+            let mut edited = saved.clone();
+            edited.remove_device(&DeviceRef::new("hostdev", 0));
+            undo_all(&live, &mut edited, |edited| pending_changes(&live, edited));
+            assert_eq!(describe(&diff(&saved, &edited)), [""; 0]);
+        }
+    }
+
+    #[test]
+    fn settings_of_the_user_are_not_taken_for_those_of_libvirt() {
+        let nic = |kind: &str, more: &str| {
+            format!(
+                "<interface type='{kind}'><mac address='52:54:00:11:22:33'/>\
+                 <source {kind}='x'/>{more}</interface>"
+            )
+        };
+        let channel = |source: &str| {
+            format!("<channel type='unix'>{source}<target type='virtio' name='x'/></channel>")
+        };
+        let folder = |binary: &str| {
+            format!(
+                "<filesystem type='mount'><driver type='virtiofs'/>{binary}\
+                 <source dir='/srv'/><target dir='share'/></filesystem>"
+            )
+        };
+        let display = |address: &str| {
+            let listen = address.replace("address=", "listen=");
+            format!(
+                "<graphics type='vnc' autoport='yes'{listen}>\
+                 <listen type='address'{address}/></graphics>"
+            )
+        };
+        let socket = |path: &str| {
+            format!("<graphics type='vnc'{path}><listen type='socket'{path}/></graphics>")
+        };
+        let tpm = |profile: &str| {
+            format!("<tpm model='tpm-crb'><backend type='emulator'>{profile}</backend></tpm>")
+        };
+        let vlan = "<vlan><tag id='42'/></vlan>";
+        let port = "<virtualport type='openvswitch'/>";
+        // Without the setting, with one of the user, and with one that only
+        // the running VM has.
+        for (without, own, automatic) in [
+            (
+                nic("bridge", ""),
+                nic("bridge", "<target dev='mytap'/><mtu size='9000'/>"),
+                nic("bridge", "<target dev='vnet3'/>"),
+            ),
+            (
+                nic("network", ""),
+                nic("network", &format!("{vlan}{port}")),
+                nic("network", &format!("<target dev='vnet3'/>{vlan}{port}")),
+            ),
+            (
+                channel(""),
+                channel("<source mode='connect' path='/tmp/x.sock'/>"),
+                channel("<source mode='bind' path='/run/libvirt/qemu/channel/1-vm/x'/>"),
+            ),
+            (
+                folder(""),
+                folder("<binary path='/opt/bin/virtiofsd'/>"),
+                folder("<binary path='/usr/libexec/virtiofsd'/>"),
+            ),
+            (
+                display(""),
+                display(" address='0.0.0.0'"),
+                display(" address='0.0.0.0'"),
+            ),
+            (
+                socket(""),
+                socket(" socket='/tmp/vnc.sock'"),
+                socket(" socket='/var/lib/libvirt/qemu/domain-1-vm/vnc.sock'"),
+            ),
+            (
+                tpm(""),
+                tpm("<profile source='local:restricted'/>"),
+                tpm("<profile name='default-v1'/>"),
+            ),
+        ] {
+            let vm = |device: &str| format!("<domain><devices>{device}</devices></domain>");
+            let [without, own, automatic] = [&without, &own, &automatic].map(|xml| vm(xml));
+            let removed = |live: &DomainDef| {
+                let mut edited = DomainDef::parse(vm("")).unwrap();
+                undo_all(live, &mut edited, |edited| pending_changes(live, edited));
+                edited
+            };
+
+            let [live, _] = running(&automatic, &without);
+            let without = DomainDef::parse(&without).unwrap();
+            assert_eq!(describe(&pending_changes(&live, &without)), [""; 0]);
+            assert_eq!(describe(&diff(&without, &removed(&live))), [""; 0]);
+
+            let [live, saved] = running(&own, &own);
+            assert_eq!(describe(&pending_changes(&live, &saved)), [""; 0]);
+            assert_eq!(describe(&diff(&saved, &removed(&live))), [""; 0]);
+            // Taking it away waits, and can be undone.
+            let mut edited = without;
+            assert_ne!(pending_changes(&live, &edited), [], "{own}");
+            undo_all(&live, &mut edited, |edited| pending_changes(&live, edited));
+            assert_eq!(describe(&diff(&saved, &edited)), [""; 0]);
+        }
     }
 
     #[test]

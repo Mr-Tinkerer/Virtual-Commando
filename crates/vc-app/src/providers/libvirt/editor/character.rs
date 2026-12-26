@@ -8,7 +8,9 @@ use std::rc::Rc;
 
 use gettextrs::gettext;
 use virtual_commando_libvirt::DomainEdit;
-use virtual_commando_xml::{CharDevice, CharKind, DeviceRef, Element, SerialModel};
+use virtual_commando_xml::{
+    CharDevice, CharKind, DEFAULT_DEBUG_IOBASE, DeviceRef, Element, FIRMWARE_IOBASE, SerialModel,
+};
 
 use super::super::devices;
 use super::form::{self, Form, Key, get, non_empty};
@@ -92,6 +94,20 @@ pub fn port(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
             problems.insert(2, gettext("needs a USB controller"));
         }
         form::grey_out(&row, problems);
+        let iobase = form.choice(
+            &gettext("Address in the guest"),
+            |iobase: &String| help::debug_iobase(iobase),
+            Key::Device(place.clone(), &["address@iobase"]),
+            vec![FIRMWARE_IOBASE.to_owned(), DEFAULT_DEBUG_IOBASE.to_owned()],
+            String::clone,
+            get(place, |device| {
+                let device = CharDevice(device);
+                device.iobase().unwrap_or(DEFAULT_DEBUG_IOBASE).to_owned()
+            }),
+            set_to(place, |device, iobase: &String| device.set_iobase(iobase)),
+        );
+        let model = get(place, |device| CharDevice(device).serial_model());
+        form.show_if(&iobase, move |edit| model(edit) == Some(SerialModel::Debug));
     }
     let kinds = vec![
         CharKind::Pty,
@@ -183,11 +199,7 @@ fn other_end(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef, kind
         |mode: &String| help::char_mode(mode),
         key(&["source@mode"]),
         vec!["bind".to_owned(), "connect".to_owned()],
-        |mode| match mode.as_str() {
-            "bind" => gettext("Wait for one"),
-            "connect" => gettext("Make one"),
-            other => other.to_owned(),
-        },
+        |mode| mode_name(mode),
         get(place, |device| {
             // What libvirt does when nothing is set.
             CharDevice(device).mode().unwrap_or("connect").to_owned()
@@ -260,6 +272,15 @@ fn other_end(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef, kind
             move |edit, on| set_telnet(edit, &on),
         );
         form.show_if(&telnet, is(&[CharKind::Tcp]));
+    }
+}
+
+/// Who makes the connection.
+pub fn mode_name(mode: &str) -> String {
+    match mode {
+        "bind" => gettext("Wait for one"),
+        "connect" => gettext("Make one"),
+        other => other.to_owned(),
     }
 }
 

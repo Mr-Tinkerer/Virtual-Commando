@@ -14,14 +14,15 @@ use virt::domain::Domain;
 use virt::error::{Error, ErrorNumber};
 use virt::storage_vol::StorageVol;
 use virt::sys;
-use virtual_commando_core::{ErrorKind, VcError, VmId};
+use virtual_commando_core::{ErrorKind, FixIt, VcError, VmId};
 use virtual_commando_xml::{
-    AppData, Change, Conflict, DeviceRef, DiskSource, DomainDef, Element, Item, VolumeDef, diff,
-    match_devices, merge, pending_changes, undo_all,
+    AppData, Change, Conflict, DeviceRef, DiskSource, DomainDef, Element, Firmware, Item,
+    VolumeDef, diff, match_devices, merge, pending_changes, undo_all,
 };
 
 use crate::domain::{DomainState, definition, has_managed_save, lookup, pending};
-use crate::error::{detail, from_virt};
+use crate::error::{FIX_SETTINGS, detail, from_virt};
+use crate::rename::{renamed_since, renamed_so_far};
 
 const LIVE: u32 = sys::VIR_DOMAIN_AFFECT_LIVE;
 const CONFIG: u32 = sys::VIR_DOMAIN_AFFECT_CONFIG;
@@ -37,8 +38,11 @@ pub struct DomainEdit {
     /// drops them silently.
     pub validate: bool,
     keep: Vec<DeviceRef>,
-    disk_sizes: Vec<(String, u64)>,
+    /// The names of the disks, the images behind them, and the new sizes.
+    disk_sizes: Vec<(String, Option<DiskSource>, u64)>,
     new_volumes: Vec<NewVolume>,
+    /// How many renamings of files it knows about.
+    renamed: usize,
 }
 
 /// A disk image that `apply_changes` creates.
@@ -59,7 +63,61 @@ impl DomainEdit {
             keep: Vec::new(),
             disk_sizes: Vec::new(),
             new_volumes: Vec::new(),
+            renamed: renamed_so_far(),
         }
+    }
+
+    pub(crate) fn read(connect: &Connect, id: &VmId) -> Result<Self, VcError> {
+        // Files that get new names in between count as renamed later.
+        let renamed = renamed_so_far();
+        let mut edit = Self::new(read_for_edit(connect, id)?);
+        edit.renamed = renamed;
+        Ok(edit)
+    }
+
+    /// Takes over the names that the app gave the VM and its files since the
+    /// edit started, so that they don't count as changes by another program.
+    /// `saved` is the stored definition. Says whether anything was different.
+    pub fn follow_rename(&mut self, saved: &DomainDef) -> bool {
+        let old = (self.base.clone(), self.definition.clone());
+        let so_far = renamed_so_far();
+        for files in renamed_since(self.renamed, self.base.uuid()) {
+            files.replace_in(&mut self.base);
+            files.replace_in(&mut self.definition);
+            for (_, source, _) in &mut self.disk_sizes {
+                source
+                    .iter_mut()
+                    .for_each(|source| files.replace_source(source));
+            }
+        }
+        self.renamed = so_far;
+        // Names that were edited as XML stay, and `apply` says if they clash.
+        if self.definition.title() == self.base.title() {
+            self.base.set_title(saved.title());
+            self.definition.set_title(saved.title());
+        }
+        if self.definition.name() == self.base.name() {
+            self.base.set_name(saved.name());
+            self.definition.set_name(saved.name());
+        }
+        // The app itself changes what waits in the same way.
+        let waiting = |definition: &DomainDef| {
+            let data = definition.app_data();
+            let names = (data.pending_rename, data.pending_file_name);
+            (names, data.rename_files, data.keep_files)
+        };
+        if waiting(&self.definition) == waiting(&self.base) {
+            for definition in [&mut self.base, &mut self.definition] {
+                let mut data = definition.app_data();
+                (
+                    (data.pending_rename, data.pending_file_name),
+                    data.rename_files,
+                    data.keep_files,
+                ) = waiting(saved);
+                definition.set_app_data(&data);
+            }
+        }
+        old != (self.base.clone(), self.definition.clone())
     }
 
     /// The definition that the edit started from.
@@ -86,20 +144,29 @@ impl DomainEdit {
     /// Makes a disk larger. `target` is its name in the VM, such as `vda`.
     pub fn grow_disk(&mut self, target: &str, bytes: u64) {
         self.keep_disk_size(target);
-        self.disk_sizes.push((target.into(), bytes));
+        let source = source_of(&self.definition, target);
+        self.disk_sizes.push((target.into(), source, bytes));
     }
 
     /// Takes `grow_disk` back.
     pub fn keep_disk_size(&mut self, target: &str) {
-        self.disk_sizes.retain(|(other, _)| other != target);
+        self.disk_sizes.retain(|(other, ..)| other != target);
+    }
+
+    /// Takes `grow_disk` back for disks that were removed or have another
+    /// image by now. Call it after each change of `definition`.
+    pub fn forget_old_disk_sizes(&mut self) {
+        let definition = &self.definition;
+        self.disk_sizes
+            .retain(|(target, source, _)| source_of(definition, target) == *source);
     }
 
     /// What `grow_disk` set.
     pub fn new_disk_size(&self, target: &str) -> Option<u64> {
         let mut sizes = self.disk_sizes.iter();
         sizes
-            .find(|(other, _)| other == target)
-            .map(|(_, size)| *size)
+            .find(|(other, ..)| other == target)
+            .map(|(.., size)| *size)
     }
 
     /// Creates an image for a new disk, if a disk still uses it by then.
@@ -240,6 +307,13 @@ impl ApplyReport {
             .iter()
             .any(|(_, outcome)| matches!(outcome, Outcome::NextStart(_)))
     }
+
+    /// Whether some of it did not happen, and will not at the next start.
+    pub fn has_failures(&self) -> bool {
+        let changes = self.changes.iter().map(|(_, outcome)| outcome);
+        let mut outcomes = changes.chain(self.disks.iter().map(|(_, outcome)| outcome));
+        outcomes.any(|outcome| matches!(outcome, Outcome::Failed(_)))
+    }
 }
 
 /// Reads what an edit starts from. That includes passwords, which would
@@ -258,6 +332,9 @@ pub fn apply(connect: &Connect, id: &VmId, edit: &DomainEdit) -> Result<ApplyRep
     let virt = |error: Error| from_virt(&error);
     let domain = lookup(connect, id).map_err(virt)?;
     let current = read_for_edit(connect, id)?;
+    let mut edit = edit.clone();
+    edit.follow_rename(&current);
+    let edit = &edit;
     let wanted = merge(&edit.base, &edit.definition, &current).map_err(conflict)?;
     check_identity(&current, &wanted)?;
     let changes = diff(&current, &wanted);
@@ -302,7 +379,7 @@ pub fn apply(connect: &Connect, id: &VmId, edit: &DomainEdit) -> Result<ApplyRep
     let disks = edit
         .disk_sizes
         .iter()
-        .map(|(target, bytes)| {
+        .map(|(target, _, bytes)| {
             let result = grow_disk(connect, &domain, &wanted, active, target, *bytes);
             let outcome = result.map_or_else(Outcome::Failed, |()| Outcome::Applied);
             (target.clone(), outcome)
@@ -441,12 +518,48 @@ fn store(
                     ),
                 )
                 .with_detail(detail(&error)),
+                Some(E::OperationFailed) => no_firmware(wanted, changes)
+                    .map_or_else(|| from_virt(&error), |new| new.with_detail(detail(&error))),
                 _ => from_virt(&error),
             }
         })
 }
 
-fn is_metadata(item: &Item) -> bool {
+/// Why libvirt could not find a firmware image. It has no error code of its
+/// own for that, and its message can be translated.
+fn no_firmware(wanted: &DomainDef, changes: &[Change]) -> Option<VcError> {
+    let is_new = changes
+        .iter()
+        .any(|change| change.item == Item::Setting("os".into()));
+    if !is_new || wanted.element().get("os@firmware").is_none() {
+        return None;
+    }
+    let (summary, text) = if wanted.firmware() == Some(Firmware::Uefi { secure_boot: true }) {
+        (
+            gettext(
+                "The host has no UEFI firmware with Secure Boot keys that fits this virtual machine.",
+            ),
+            gettext(
+                "Choose another firmware. “UEFI · No Secure Boot Keys” may work, but it starts any system until keys are added to it.",
+            ),
+        )
+    } else {
+        (
+            gettext("The host has no firmware of this kind that fits this virtual machine."),
+            gettext(
+                "Choose another firmware, or install the package with UEFI firmware on the host.",
+            ),
+        )
+    };
+    Some(VcError::new(ErrorKind::Failed, summary).with_fix(FixIt {
+        id: FIX_SETTINGS,
+        text,
+        page: Some("overview".into()),
+    }))
+}
+
+/// What only describes a VM. QEMU knows nothing of it.
+pub(crate) fn is_metadata(item: &Item) -> bool {
     match item {
         Item::Setting(name) => matches!(name.as_str(), "title" | "description"),
         Item::Metadata(_) => true,
@@ -765,6 +878,11 @@ fn transplant(device: &Element, new: &Element, change: &Change) -> Element {
     result
 }
 
+fn source_of(definition: &DomainDef, target: &str) -> Option<DiskSource> {
+    let mut disks = definition.disks();
+    disks.find(|disk| disk.target() == Some(target))?.source()
+}
+
 fn grow_disk(
     connect: &Connect,
     domain: &Domain,
@@ -789,11 +907,7 @@ fn grow_disk(
             .block_resize(target, bytes, sys::VIR_DOMAIN_BLOCK_RESIZE_BYTES)
             .map_err(virt);
     }
-    let source = definition
-        .disks()
-        .find(|disk| disk.target() == Some(target))
-        .and_then(|disk| disk.source());
-    let volume = match source {
+    let volume = match source_of(definition, target) {
         Some(DiskSource::File(path) | DiskSource::Block(path)) => {
             connect.lookup_storage_vol_by_path(&path)
         }

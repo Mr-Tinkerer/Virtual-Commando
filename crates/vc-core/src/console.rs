@@ -19,6 +19,14 @@ pub enum ConsoleKind {
 /// Opens one new connection to the VM's display.
 pub type OpenFd = Arc<dyn Fn() -> BoxFuture<'static, Result<OwnedFd, VcError>> + Send + Sync>;
 
+/// What a display wants to know before it shows the screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConsoleLogin {
+    /// Only for hosts that check the users themselves (SASL).
+    pub user_name: Option<String>,
+    pub password: Secret,
+}
+
 /// How the console widgets reach a VM's screen.
 #[derive(Clone)]
 pub enum ConsoleSource {

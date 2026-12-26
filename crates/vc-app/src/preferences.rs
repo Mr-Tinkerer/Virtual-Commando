@@ -202,9 +202,9 @@ fn record_shortcut(row: &adw::ActionRow, key: &'static str, other: &'static str)
                 "Use a key together with Ctrl, Alt or Super, or two modifiers.",
             ));
         };
-        let used = settings::app().string(other);
-        let is_reserved = shortcuts::is_used(&combo);
-        (KeyCombo::parse(&used) == Some(combo) || is_reserved)
+        let is_same = |used: KeyCombo| used == combo || recorded.is_pressing(used);
+        let used = KeyCombo::parse(&settings::app().string(other));
+        (used.is_some_and(is_same) || shortcuts::is_used(is_same))
             .then(|| gettext("These keys already do something else."))
     };
     console::record(row, texts, problem, move |recorded| {

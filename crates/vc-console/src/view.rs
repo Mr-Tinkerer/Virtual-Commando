@@ -30,6 +30,11 @@ pub enum ConsoleState {
     Closed,
     Connecting,
     Connected,
+    /// The display wants a password, and got none or a wrong one.
+    NeedsPassword {
+        /// It also wants the name of a user.
+        user_name: bool,
+    },
     /// The VM ended the connection. There is an error if that was not in order.
     Disconnected(Option<VcError>),
 }
@@ -101,6 +106,7 @@ mod imp {
         /// The window lost the focus, and capturing goes on when it is back.
         pub(super) suspended: Cell<Option<Grab>>,
         pub(super) has_pointer: Cell<bool>,
+        pub(super) pointer: gtk::EventControllerMotion,
         /// What had the focus before the pointer came.
         pub(super) old_focus: glib::WeakRef<gtk::Widget>,
         /// The keys that the guest believes are held down.
@@ -109,6 +115,9 @@ mod imp {
         /// Counts what was typed for the user, so that a new text or closing
         /// the console stops the one before.
         pub(super) typing: Cell<u32>,
+        /// While a text is typed, Caps Lock is off in the guest. This says
+        /// whether it gets turned on again after the text.
+        pub(super) caps_lock_after: Cell<Option<bool>>,
     }
 
     /// What only the VM gets.
@@ -126,6 +135,7 @@ mod imp {
         pub(super) open: fn(&super::ConsoleView, ConsoleSource),
         pub(super) close: fn(&super::ConsoleView),
         pub(super) key: fn(&super::ConsoleView, u32, bool),
+        pub(super) has_caps_lock: fn(&super::ConsoleView) -> bool,
         pub(super) grab_changed: fn(&super::ConsoleView),
         pub(super) layout_changed: fn(&super::ConsoleView),
         pub(super) screenshot: fn(&super::ConsoleView) -> Option<gdk::Texture>,
@@ -150,6 +160,7 @@ mod imp {
             class.open = |_, _| {};
             class.close = |_| {};
             class.key = |_, _, _| {};
+            class.has_caps_lock = |_| false;
             class.grab_changed = |_| {};
             class.layout_changed = |_| {};
             class.screenshot = |_| None;
@@ -191,7 +202,7 @@ mod imp {
                 move |_| view.imp().focus_left()
             ));
             view.add_controller(focus);
-            let motion = gtk::EventControllerMotion::new();
+            let motion = &self.pointer;
             motion.connect_enter(glib::clone!(
                 #[weak]
                 view,
@@ -208,7 +219,7 @@ mod imp {
                 view,
                 move |_| view.pointer_left()
             ));
-            view.add_controller(motion);
+            view.add_controller(motion.clone());
             view.connect_scale_factor_notify(|view| view.queue_resize());
         }
     }
@@ -293,6 +304,8 @@ pub trait ConsoleViewImpl:
     fn close(&self);
     /// By its Linux key code.
     fn key(&self, key: u32, is_pressed: bool);
+    /// Whether Caps Lock is on in the guest, which can differ from the desktop.
+    fn has_caps_lock(&self) -> bool;
     /// See `is_grabbed` and `is_mouse_locked`.
     fn grab_changed(&self);
     /// The space or the settings for it are different.
@@ -316,6 +329,7 @@ unsafe impl<T: ConsoleViewImpl> IsSubclassable<T> for ConsoleView {
         class.open = |view, source| imp::<T>(view).open(source);
         class.close = |view| imp::<T>(view).close();
         class.key = |view, key, is_pressed| imp::<T>(view).key(key, is_pressed);
+        class.has_caps_lock = |view| imp::<T>(view).has_caps_lock();
         class.grab_changed = |view| imp::<T>(view).grab_changed();
         class.layout_changed = |view| imp::<T>(view).layout_changed();
         class.screenshot = |view| imp::<T>(view).screenshot();
@@ -569,14 +583,28 @@ impl ConsoleView {
                 imp.modifiers.borrow_mut().reset();
             }
             imp.modifiers.borrow_mut().press(keycode, key);
-            if self.run_shortcut(|combo| combo.is_pressed(key, modifiers)) {
+            let display = self.display();
+            // What the key types comes first, if two shortcuts are on one key.
+            if self.run_shortcut(|combo| combo.is_pressed(key, modifiers))
+                || self.run_shortcut(|combo| {
+                    combo.is_pressed_in_other_layout(&display, keycode, modifiers)
+                })
+            {
                 return glib::Propagation::Stop;
             }
             let mut reserved = imp.reserved.borrow().clone().into_iter();
-            if reserved.any(|combo| combo.is_pressed(key, modifiers))
+            if reserved
+                .any(|combo| combo.is_pressed_in_any_layout(&display, key, keycode, modifiers))
                 || !self.takes_key(key, modifiers)
             {
                 return glib::Propagation::Proceed;
+            }
+            if code == keys::KEY_CAPSLOCK
+                && let Some(is_on) = imp.caps_lock_after.get()
+            {
+                // It would change the rest of the text that is being typed.
+                imp.caps_lock_after.set(Some(!is_on));
+                return glib::Propagation::Stop;
             }
             self.key(code, true);
             return glib::Propagation::Stop;
@@ -623,7 +651,7 @@ impl ConsoleView {
         );
     }
 
-    /// Types a text as if the VM had the same keyboard layout as this
+    /// Types a text as if the VM had the keyboard layout that is active on this
     /// computer. Returns how many characters that has no keys for.
     pub fn type_text(&self, text: &str) -> usize {
         if !self.is_connected() {
@@ -636,22 +664,53 @@ impl ConsoleView {
             #[weak(rename_to = view)]
             self,
             async move {
+                let is_current = || view.imp().typing.get() == typing && view.is_connected();
+                if !is_current() {
+                    return;
+                }
+                let caps_lock_after = &view.imp().caps_lock_after;
+                // If this text replaces another one, it is off already.
+                if caps_lock_after.get().is_none() {
+                    let is_on = (view.class().as_ref().has_caps_lock)(&view);
+                    caps_lock_after.set(Some(is_on));
+                    if is_on {
+                        view.type_keys(&[keys::KEY_CAPSLOCK]).await;
+                    }
+                }
                 for stroke in strokes {
-                    if view.imp().typing.get() != typing || !view.is_connected() {
-                        break;
+                    if !is_current() {
+                        return;
                     }
-                    for key in &stroke {
-                        view.key(*key, true);
-                    }
-                    glib::timeout_future(TYPING_PAUSE).await;
-                    for key in stroke.iter().rev() {
-                        view.key(*key, false);
-                    }
-                    glib::timeout_future(TYPING_PAUSE).await;
+                    view.type_keys(&stroke).await;
+                }
+                if is_current() && caps_lock_after.take() == Some(true) {
+                    view.type_keys(&[keys::KEY_CAPSLOCK]).await;
                 }
             }
         ));
         missing
+    }
+
+    async fn type_keys(&self, keys: &[u32]) {
+        for key in keys {
+            self.key(*key, true);
+        }
+        glib::timeout_future(TYPING_PAUSE).await;
+        for key in keys.iter().rev() {
+            self.key(*key, false);
+        }
+        glib::timeout_future(TYPING_PAUSE).await;
+    }
+
+    /// While a text is typed, Caps Lock only gets the state of the desktop
+    /// after it. Returns whether that is so.
+    pub(crate) fn sets_caps_lock_later(&self, is_on: bool) -> bool {
+        let after = &self.imp().caps_lock_after;
+        let is_typing = after.get().is_some();
+        if is_typing {
+            after.set(Some(is_on));
+        }
+        is_typing
     }
 
     /// Returns the number that belongs to the next text.
@@ -691,6 +750,7 @@ impl ConsoleView {
 
     fn stop_input(&self) {
         self.stop_typing();
+        self.imp().caps_lock_after.set(None);
         self.end_grab();
         self.imp().pressed.borrow_mut().clear();
     }
@@ -725,6 +785,12 @@ impl ConsoleView {
             ((pixels.round() - pixels) / scale) as f32
         };
         area.offset_r(shift(point.x(), x), shift(point.y(), y))
+    }
+
+    /// Tells about the pointer over the console, for as long as the console
+    /// exists.
+    pub(crate) fn pointer_controller(&self) -> gtk::EventControllerMotion {
+        self.imp().pointer.clone()
     }
 
     pub(crate) fn placement(&self) -> Option<Placement> {
@@ -794,5 +860,131 @@ impl ConsoleView {
             self.queue_resize();
             self.emit_by_name::<()>("changed", &[]);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    mod guest {
+        use super::*;
+
+        /// Has a US keyboard with only A and B.
+        #[derive(Default)]
+        pub struct Guest {
+            pub caps_lock: Cell<bool>,
+            pub shift: Cell<bool>,
+            pub text: RefCell<String>,
+        }
+
+        #[glib::object_subclass]
+        impl ObjectSubclass for Guest {
+            const NAME: &'static str = "VcTestGuest";
+            type Type = super::Guest;
+            type ParentType = ConsoleView;
+        }
+
+        impl ObjectImpl for Guest {}
+        impl WidgetImpl for Guest {}
+
+        impl ConsoleViewImpl for Guest {
+            fn open(&self, _: ConsoleSource) {}
+            fn close(&self) {}
+            fn key(&self, key: u32, is_pressed: bool) {
+                let letter = match key {
+                    keys::KEY_LEFTSHIFT => return self.shift.set(is_pressed),
+                    _ if !is_pressed => return,
+                    keys::KEY_CAPSLOCK => return self.caps_lock.set(!self.caps_lock.get()),
+                    30 => 'a',
+                    48 => 'b',
+                    _ => '?',
+                };
+                let is_upper = self.shift.get() != self.caps_lock.get();
+                self.text.borrow_mut().push(match is_upper {
+                    true => letter.to_ascii_uppercase(),
+                    false => letter,
+                });
+            }
+            fn has_caps_lock(&self) -> bool {
+                self.caps_lock.get()
+            }
+            fn grab_changed(&self) {}
+            fn layout_changed(&self) {}
+            fn screenshot(&self) -> Option<gdk::Texture> {
+                None
+            }
+        }
+    }
+
+    glib::wrapper! {
+        pub struct Guest(ObjectSubclass<guest::Guest>)
+            @extends ConsoleView, gtk::Widget,
+            @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+    }
+
+    fn wait(pauses: u32) {
+        glib::MainContext::default().block_on(glib::timeout_future(TYPING_PAUSE * pauses));
+    }
+
+    #[gtk::test]
+    fn caps_lock_does_not_change_a_typed_text() {
+        let guest: Guest = glib::Object::new();
+        let view = guest.upcast_ref::<ConsoleView>();
+        let window = gtk::Window::builder().child(&guest).build();
+        window.present();
+        view.set_state(ConsoleState::Connected);
+        while !view.is_mapped() {
+            wait(1);
+        }
+        let finish = || {
+            while view.imp().caps_lock_after.get().is_some() {
+                wait(1);
+            }
+            wait(4);
+            (guest.imp().text.take(), guest.imp().caps_lock.get())
+        };
+        let start = |text: &str| {
+            assert_eq!(view.type_text(text), 0);
+            wait(3);
+        };
+
+        // The guest gets back what it had.
+        for is_on in [false, true] {
+            guest.imp().caps_lock.set(is_on);
+            start("aBAb");
+            assert_eq!(finish(), ("aBAb".into(), is_on));
+        }
+
+        // Also if the user stops the text, or types another one instead.
+        start(&"a".repeat(100));
+        start("");
+        let (text, is_on) = finish();
+        assert!(text.len() < 100 && is_on);
+        start(&"a".repeat(100));
+        start("B");
+        let (text, is_on) = finish();
+        assert!(text.trim_start_matches('a') == "B" && is_on);
+
+        // What the user or the desktop changes meanwhile counts after it.
+        view.grab_input();
+        start("aBaBaB");
+        view.handle_key(
+            true,
+            gdk::Key::Caps_Lock,
+            keys::KEY_CAPSLOCK + 8,
+            gdk::ModifierType::empty(),
+        );
+        assert_eq!(finish(), ("aBaBaB".into(), false));
+        start("aBaBaB");
+        assert!(view.sets_caps_lock_later(true));
+        assert_eq!(finish(), ("aBaBaB".into(), true));
+        assert!(!view.sets_caps_lock_later(true));
+
+        // The next connection starts without a text.
+        start(&"a".repeat(100));
+        view.set_state(ConsoleState::Disconnected(None));
+        assert_eq!(view.imp().caps_lock_after.get(), None);
+        window.destroy();
     }
 }

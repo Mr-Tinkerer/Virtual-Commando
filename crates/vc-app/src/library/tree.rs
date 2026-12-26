@@ -216,7 +216,7 @@ impl LibraryTree {
         let connection_matches = query.matches_text(&connection.label());
         let all: Vec<VcVm> = items(connection.vms());
         let no_vms = all.is_empty();
-        let mut folders: BTreeMap<_, (String, Vec<VcVm>)> = BTreeMap::new();
+        let mut folders: BTreeMap<_, Vec<VcVm>> = BTreeMap::new();
         let mut loose = Vec::new();
         for vm in all {
             let folder = vm.with(|vm| vm.folder.clone());
@@ -230,17 +230,13 @@ impl LibraryTree {
                 continue;
             }
             match folder {
-                Some(folder) => folders
-                    .entry(sort_key(&folder))
-                    .or_insert_with(|| (folder, Vec::new()))
-                    .1
-                    .push(vm),
+                Some(folder) => folders.entry(folder_key(&folder)).or_default().push(vm),
                 None => loose.push(vm),
             }
         }
 
         let mut rows = Vec::new();
-        for (_, (name, mut vms)) in folders {
+        for ((_, name), mut vms) in folders {
             sort_vms(&mut vms);
             let vms: Vec<_> = vms
                 .into_iter()
@@ -287,6 +283,12 @@ impl LibraryTree {
 /// "vm2" comes before "vm10".
 pub fn sort_key(name: &str) -> glib::FilenameCollationKey {
     glib::FilenameCollationKey::from(name.to_lowercase())
+}
+
+/// The order of folders. Names that only differ in upper and lower case are
+/// different folders.
+pub fn folder_key(name: &str) -> (glib::FilenameCollationKey, String) {
+    (sort_key(name), name.to_owned())
 }
 
 /// By name.

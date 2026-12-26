@@ -422,6 +422,39 @@ impl Element {
             .pop()
     }
 
+    /// Removes attributes such as `driver@queues`, and whole elements such as
+    /// `wwn` or `driver/iothreads`. For options that belong to an old choice.
+    pub(crate) fn remove_options<'a>(&mut self, paths: impl IntoIterator<Item = &'a str>) {
+        for path in paths {
+            if path.contains('@') {
+                self.set(path, None);
+                continue;
+            }
+            let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+            if let Some(parent) = self.find_mut(parent) {
+                parent.remove(name);
+            }
+        }
+    }
+
+    /// Copies the same kind of options from `saved`, except those that it has.
+    pub(crate) fn restore_options<'a>(
+        &mut self,
+        saved: &Self,
+        paths: impl IntoIterator<Item = &'a str>,
+    ) {
+        for path in paths {
+            if path.contains('@') {
+                if let (None, Some(value)) = (self.get(path), saved.get(path)) {
+                    self.set(path, Some(value));
+                }
+            } else if let (None, Some(option)) = (self.find(path), saved.find(path)) {
+                let (parent, _) = path.rsplit_once('/').unwrap_or(("", path));
+                self.find_or_add(parent).push(option.clone());
+            }
+        }
+    }
+
     /// Removes the children that `which` picks.
     pub fn remove_all(&mut self, which: impl FnMut(&Self) -> bool) {
         self.take(which);
@@ -826,6 +859,27 @@ mod tests {
         );
         assert_eq!(edited(xml, |root| root.set("b", Some("old"))), xml);
         assert_eq!(edited(xml, |root| root.set("nope@x", None)), xml);
+    }
+
+    #[test]
+    fn options_go_away_and_come_back() {
+        let xml = "<a>\n  <b x='1' y='2'>\n    <c z='3'/>\n  </b>\n  <d>4</d>\n</a>";
+        let saved = Element::parse(xml).unwrap();
+        let paths = ["b@x", "b/c", "d", "nope@x", "nope/x"];
+        let without = "<a>\n  <b y='2'/>\n</a>";
+        assert_eq!(edited(xml, |root| root.remove_options(paths)), without);
+        let restored = edited(without, |root| root.restore_options(&saved, paths));
+        let restored = Element::parse(&restored).unwrap();
+        for path in ["b@x", "b@y", "b/c@z", "d"] {
+            assert_eq!(restored.get(path), saved.get(path), "{path}");
+        }
+        assert!(restored.find("nope").is_none());
+        // What is there already stays.
+        let other = xml.replace('4', "5");
+        assert_eq!(
+            edited(&other, |root| root.restore_options(&saved, paths)),
+            other
+        );
     }
 
     #[test]

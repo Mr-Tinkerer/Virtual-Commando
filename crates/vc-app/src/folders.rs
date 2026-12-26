@@ -10,7 +10,7 @@ use gtk::{gio, glib};
 use virtual_commando_core::AppMetadata;
 
 use crate::errors;
-use crate::library::{VcVm, items, sort_key};
+use crate::library::{VcVm, folder_key, items};
 use crate::logging::steps::{self, N_, Step};
 use crate::main_view::VcMainView;
 
@@ -22,7 +22,7 @@ pub fn menu(vm: &VcVm) -> gio::Menu {
     let mut folders: Vec<String> = folders
         .filter_map(|vm: VcVm| vm.with(|vm| vm.folder.clone()))
         .collect();
-    folders.sort_by_cached_key(|folder| sort_key(folder));
+    folders.sort_by_cached_key(|folder| folder_key(folder));
     folders.dedup();
 
     let existing = gio::Menu::new();

@@ -6,10 +6,37 @@ use std::sync::OnceLock;
 
 use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, prelude::*};
-use virtual_commando_core::{GuestAddresses, VmId, VmSummary};
+use virtual_commando_core::{ConsoleLogin, GuestAddresses, PowerAction, VmId, VmSummary};
 
 use super::{ConnectionState, Status, VcConnection, pictures};
 use crate::os;
+
+/// What the app does with a VM while it is busy, which decides whether the VM
+/// can still be forced off or reset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Work {
+    /// It may touch the VM's files, so nothing can be done meanwhile.
+    Exclusive,
+    /// The host changes the VM's state, such as saving it to the disk. A reset
+    /// would have to wait for that, but turning it off does not.
+    Changing,
+    /// The guest was asked to shut down or to restart, and may not listen.
+    Asking,
+    /// The same, and the app starts the VM again after that.
+    Restarting,
+}
+
+impl Work {
+    fn allows(self, action: PowerAction) -> bool {
+        match self {
+            Self::Exclusive => false,
+            Self::Changing => action == PowerAction::ForceOff,
+            Self::Asking | Self::Restarting => {
+                matches!(action, PowerAction::ForceOff | PowerAction::ForceReset)
+            }
+        }
+    }
+}
 
 mod imp {
     use super::*;
@@ -20,12 +47,18 @@ mod imp {
         /// Weak, because the connection owns its VMs.
         pub(super) connection: glib::WeakRef<VcConnection>,
         /// What the app is doing with it, newest last.
-        pub(super) busy: RefCell<Vec<(u32, String)>>,
+        pub(super) busy: RefCell<Vec<(u32, Work, String)>>,
         pub(super) next_busy: Cell<u32>,
+        pub(super) runs: Cell<u32>,
+        pub(super) reboots: Cell<u32>,
+        pub(super) forced_off: Cell<u32>,
+        pub(super) request: Cell<u32>,
         pub(super) addresses: RefCell<Option<GuestAddresses>>,
         pub(super) is_reading: Cell<bool>,
         /// The last picture of its screen, and the `VmSummary::run` it is of.
         pub(super) last_picture: RefCell<Option<(Option<String>, gdk::Texture)>>,
+        /// Never on the disk or in the log.
+        pub(super) console_login: RefCell<Option<ConsoleLogin>>,
     }
 
     #[glib::object_subclass]
@@ -72,7 +105,13 @@ impl VcVm {
         }
         let old = self.imp().summary.replace(Some(summary));
         let old = old.expect("set by new()");
+        if self.with(|vm| vm.run != old.run) {
+            self.count_run();
+        }
         self.update_saved_picture(Status::of(&old));
+        if !self.status().has_picture() {
+            self.imp().last_picture.take();
+        }
         self.emit_by_name::<()>("changed", &[]);
         old
     }
@@ -108,23 +147,80 @@ impl VcVm {
     }
 
     /// What the app is doing with it, such as "Starting…". Nothing else can be
-    /// done with it meanwhile.
+    /// done with it meanwhile, apart from what `allows` says.
     pub fn busy(&self) -> Option<String> {
         let busy = self.imp().busy.borrow();
-        busy.last().map(|(_, text)| text.clone())
+        busy.last().map(|(_, _, text)| text.clone())
     }
 
-    /// Shows a spinner on it until the result is dropped.
+    /// Whether what the app is doing with it leaves room for `action`.
+    pub fn allows(&self, action: PowerAction) -> bool {
+        let busy = self.imp().busy.borrow();
+        busy.iter().all(|(_, work, _)| work.allows(action))
+    }
+
+    /// Whether the app starts it again as soon as it is off.
+    pub fn is_restarting(&self) -> bool {
+        let busy = self.imp().busy.borrow();
+        busy.iter().any(|(_, work, _)| *work == Work::Restarting)
+    }
+
+    /// Shows a spinner on it until the result is dropped. Nothing can be done
+    /// with it meanwhile.
     pub fn mark_busy(&self, text: String) -> BusyGuard {
+        self.mark_busy_with(Work::Exclusive, text)
+    }
+
+    pub fn mark_busy_with(&self, work: Work, text: String) -> BusyGuard {
         let imp = self.imp();
         let id = imp.next_busy.get();
         imp.next_busy.set(id + 1);
-        imp.busy.borrow_mut().push((id, text));
+        imp.busy.borrow_mut().push((id, work, text));
         self.emit_by_name::<()>("changed", &[]);
         BusyGuard {
             vm: self.downgrade(),
             id,
         }
+    }
+
+    /// Changes when it starts or turns off, and when the connection is lost,
+    /// because it can do both unseen then. `VmSummary::run` can't tell that,
+    /// as libvirt may count from the start again after it restarted.
+    pub fn runs(&self) -> u32 {
+        self.imp().runs.get()
+    }
+
+    pub(super) fn count_run(&self) {
+        self.imp().runs.set(self.runs() + 1);
+    }
+
+    /// How often it restarted without turning off, as far as the app saw it.
+    pub fn reboots(&self) -> u32 {
+        self.imp().reboots.get()
+    }
+
+    pub(super) fn count_reboot(&self) {
+        self.imp().reboots.set(self.reboots() + 1);
+    }
+
+    /// How often the user has forced it off here.
+    pub fn forced_off(&self) -> u32 {
+        self.imp().forced_off.get()
+    }
+
+    pub fn count_force_off(&self) {
+        self.imp().forced_off.set(self.forced_off() + 1);
+    }
+
+    /// The number of the last thing that the user wanted from it. Who waits for
+    /// an older one can stop.
+    pub fn request(&self) -> u32 {
+        self.imp().request.get()
+    }
+
+    pub fn next_request(&self) -> u32 {
+        self.imp().request.set(self.request() + 1);
+        self.request()
     }
 
     /// Its state, or what the app is doing with it.
@@ -182,6 +278,15 @@ impl VcVm {
         if self.status() == Status::Suspended {
             self.save_picture();
         }
+    }
+
+    /// What the user entered for its screen, until the app closes.
+    pub fn console_login(&self) -> Option<ConsoleLogin> {
+        self.imp().console_login.borrow().clone()
+    }
+
+    pub fn set_console_login(&self, login: Option<ConsoleLogin>) {
+        self.imp().console_login.replace(login);
     }
 
     /// Its IP addresses, as of the last `read_addresses`.
@@ -251,7 +356,7 @@ pub struct BusyGuard {
 impl Drop for BusyGuard {
     fn drop(&mut self) {
         if let Some(vm) = self.vm.upgrade() {
-            vm.imp().busy.borrow_mut().retain(|(id, _)| *id != self.id);
+            vm.imp().busy.borrow_mut().retain(|(id, ..)| *id != self.id);
             vm.emit_by_name::<()>("changed", &[]);
         }
     }

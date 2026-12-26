@@ -4,12 +4,14 @@
 mod application;
 mod config;
 mod console;
+mod crash_dump;
 mod delete_dialog;
 mod detached;
 mod errors;
 mod first_run;
 mod folders;
 mod format;
+mod guest_wait;
 mod icon_dialog;
 mod labels;
 mod library;

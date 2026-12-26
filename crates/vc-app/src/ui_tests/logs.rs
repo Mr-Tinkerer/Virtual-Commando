@@ -9,6 +9,7 @@ use tracing::Level;
 use tracing::subscriber::DefaultGuard;
 use tracing_subscriber::prelude::*;
 use virtual_commando_core::Time;
+use virtual_commando_libvirt::crash_report::Coredumpctl;
 
 use super::*;
 use crate::logging::steps::{self, N_, Step};
@@ -238,6 +239,38 @@ fn an_error_leads_to_its_step() {
     wait_until(|| texts(&page).iter().any(|text| text.contains("error shown")));
 }
 
+/// Without it, nobody can see in a report that an explanation was wrong.
+#[gtk::test]
+fn the_log_has_what_an_error_said() {
+    set_up();
+    let _log = TestLog::new();
+    let app = App::new(FakeProvider::full_capabilities());
+    app.start();
+    let detail = ErrorDetail {
+        message: "Permission denied".into(),
+        source: "libvirt".into(),
+        code: "1".into(),
+    };
+    let fix = FixIt {
+        id: "none",
+        text: "Give it access.".into(),
+        page: None,
+    };
+    let error = VcError::new(ErrorKind::Failed, "It may not use the socket.").with_fix(fix);
+    errors::show_with_heading(&app.view, "Could Not Start", &error);
+    errors::show_with_heading(&app.view, "Could Not Start", &error.with_detail(detail));
+    let records = logging::log().since(0).into_iter();
+    let shown = records.filter(|(_, record)| record.message == "error shown");
+    let lines: Vec<_> = shown.map(|(_, record)| record.lines.clone()).collect();
+    let plain = ["It may not use the socket.", "Give it access."];
+    assert_eq!(lines[0], plain);
+    assert_eq!(lines[1][..2], plain);
+    assert_eq!(
+        lines[1][2..],
+        ["source=\"libvirt\" code=\"1\"", "Permission denied"]
+    );
+}
+
 fn find_button(widget: &gtk::Widget, label: &str) -> Option<gtk::Button> {
     if let Some(button) = widget.downcast_ref::<gtk::Button>()
         && button.label().as_deref() == Some(label)
@@ -275,5 +308,62 @@ fn the_report_hides_names_until_told_otherwise() {
     wait_until(|| has_text(&dialog, "1 QEMU log is still locked"));
     dialog.imp().hides_private.set_active(false);
     wait_until(|| text().contains("my-secret"));
+    dialog.force_close();
+}
+
+#[gtk::test]
+fn the_memory_dump_is_a_choice_for_each_report() {
+    set_up();
+    let log = TestLog::new();
+    let app = App::new(FakeProvider::full_capabilities());
+    app.start();
+    // The stand-in for coredumpctl says what each process number does.
+    let crashed = |hour: u32, pid: u32| {
+        let path = log.folder.join(format!("2026-12-24T{hour}-00-00Z.log"));
+        let start = format!("2026-12-24T{hour}:00:00.000Z INFO  - app: started pid={pid}\n");
+        std::fs::write(&path, start).unwrap();
+        path
+    };
+    let (kept, deleted) = (crashed(10, 4242), crashed(11, 4002));
+    let dialog = VcReportDialog::new(&app.library, Some(kept.clone()));
+    let script = "/../vc-libvirt/tests/coredumpctl.sh";
+    let script = format!("{}{script}", env!("CARGO_MANIFEST_DIR"));
+    let imp = dialog.imp();
+    imp.coredumpctl
+        .replace(Coredumpctl::new(script, Duration::from_secs(20)));
+    dialog.present(Some(&app.view));
+    // The list of the sessions comes from the folder of the real app.
+    let model = imp.session.model().and_downcast::<gtk::StringList>();
+    let model = model.unwrap();
+    wait_until(|| (0..model.n_items()).all(|at| model.string(at).unwrap() != "The chosen session"));
+    imp.runs
+        .replace(vec![None, Some(kept.clone()), Some(deleted.clone())]);
+    model.splice(0, model.n_items(), &["This", "Kept", "Deleted"]);
+    let choose = |path: &PathBuf| {
+        let runs = imp.runs.borrow().clone();
+        let position = runs.iter().position(|run| run.as_ref() == Some(path));
+        imp.session.set_selected(position.unwrap() as u32);
+        assert!(!imp.save.is_sensitive());
+        wait_until(|| imp.save.is_sensitive());
+    };
+
+    choose(&deleted);
+    assert!(imp.text.borrow().contains("signal: 11 (SEGV)"));
+    assert!(imp.with_dump.is_visible() && !imp.with_dump.is_sensitive());
+    choose(&kept);
+    assert!(imp.with_dump.is_sensitive() && !imp.with_dump.is_active());
+    imp.with_dump.set_active(true);
+    imp.hides_private.set_active(false);
+    wait_until(|| imp.save.is_sensitive());
+    assert!(imp.with_dump.is_active());
+    // The next session is a new question.
+    choose(&deleted);
+    assert!(!imp.with_dump.is_active());
+    choose(&kept);
+    assert!(!imp.with_dump.is_active());
+    imp.session.set_selected(0);
+    wait_until(|| imp.save.is_sensitive());
+    assert!(!imp.with_dump.is_visible());
+    assert!(!imp.text.borrow().contains("Crash report"));
     dialog.force_close();
 }

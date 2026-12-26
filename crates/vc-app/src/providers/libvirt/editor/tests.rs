@@ -5,7 +5,8 @@
 
 use std::sync::Arc;
 
-use virtual_commando_core::{ProviderRegistry, Uri};
+use tracing_subscriber::prelude::*;
+use virtual_commando_core::{ProviderRegistry, Time, Uri};
 use virtual_commando_xml::{
     Controller, Disk, DiskBus, Element, Firmware, Interface, WatchdogAction,
 };
@@ -13,6 +14,7 @@ use virtual_commando_xml::{
 use super::add::Kind;
 use super::*;
 use crate::library::{ConnectionState, Library, items};
+use crate::logging;
 use crate::ui_tests::{set_up, settle, texts, wait_until};
 use crate::widgets::VcXmlView;
 
@@ -47,7 +49,7 @@ lines &amp; more</description>
     <disk type='network' device='disk'>
       <driver name='qemu' type='raw'/>
       <source protocol='nbd' name='x'><host name='example.org' port='10809'/></source>
-      <target dev='vdb' bus='virtio'/>
+      <target dev='sdb' bus='usb' removable='on'/>
     </disk>
     <controller type='usb' index='0' model='qemu-xhci' ports='15'/>
     <filesystem type='mount' accessmode='mapped'>
@@ -276,6 +278,58 @@ fn forms_and_xml_stay_in_sync() {
     );
 }
 
+/// Puts the characters in one by one, where the cursor is.
+fn type_into(row: &adw::EntryRow, text: &str) {
+    row.set_text("");
+    for c in text.chars() {
+        let mut position = row.position();
+        row.insert_text(&c.to_string(), &mut position);
+        row.set_position(position);
+        settle();
+    }
+}
+
+#[gtk::test]
+fn spaces_can_be_typed() {
+    let setup = Setup::new(None);
+    let description: adw::EntryRow = setup.row("Description");
+    type_into(&description, " one two  three ");
+    assert_eq!(description.text(), " one two  three ");
+    assert_eq!(setup.definition().description(), Some("one two  three"));
+
+    // A change from elsewhere is still shown, also back to the same text.
+    let set = |text: &str| {
+        let text = text.to_owned();
+        setup
+            .editor
+            .change(|edit| edit.definition.set_description(Some(&text)));
+    };
+    set("four");
+    assert_eq!(description.text(), "four");
+    set("one two  three");
+    assert_eq!(description.text(), "one two  three");
+
+    // All rows for a text work like that, with any page.
+    let device = |tag: &str| {
+        let pages = setup.pages();
+        let is_it = |page: &Page| matches!(page, Page::Device(device) if device.tag == tag);
+        pages.into_iter().find(is_it).expect("a page")
+    };
+    for (tag, title, text) in [
+        ("disk", "Serial number", "my disk 1"),
+        ("rng", "Computer", "my host"),
+        ("filesystem", "Folder on the host", "/srv/my own files"),
+        ("filesystem", "Name in the guest", "my own files"),
+    ] {
+        setup.show(device(tag));
+        let row: adw::EntryRow = setup.row(title);
+        type_into(&row, text);
+        assert_eq!(row.text(), text, "{title}");
+    }
+    let serial = Disk(&setup.device("disk")).serial().map(str::to_owned);
+    assert_eq!(serial.as_deref(), Some("my disk 1"));
+}
+
 #[gtk::test]
 fn what_waits_can_be_undone() {
     let setup = Setup::new(Some("disk 0"));
@@ -391,6 +445,99 @@ fn applied_changes_reach_the_vm() {
 }
 
 #[gtk::test]
+fn changes_that_are_not_applied_survive_a_renaming() {
+    let setup = Setup::new(None);
+    let editor = &setup.editor;
+    let imp = editor.imp();
+    let context = glib::MainContext::default();
+    let rename = |title: &str| {
+        let vm = editor.vm();
+        let provider = vm.connection().unwrap().provider().unwrap();
+        context
+            .block_on(provider.rename(&vm.id(), title, None))
+            .unwrap();
+        wait_until(|| vm.display_name() == title);
+        settle();
+    };
+    let shown = || {
+        let row: adw::ActionRow = setup.find_row("Display Name (title)").unwrap();
+        row.subtitle().unwrap_or_default()
+    };
+    editor.change(|edit| edit.definition.set_description(Some("Mine")));
+    rename("Sigma");
+    assert_eq!(shown(), "Sigma");
+    assert_eq!(imp.unsaved.borrow().len(), 1);
+
+    // Also in the XML, and after a text that cannot be read.
+    editor.show_xml_mode();
+    settle();
+    let view: VcXmlView = imp.xml_view.get();
+    rename("Tau");
+    let text = view.text();
+    assert!(text.contains("<title>Tau</title>"), "{text}");
+    view.type_text("<title>");
+    settle();
+    rename("Upsilon");
+    assert_eq!(view.text(), "<title>");
+    view.type_text(&text);
+    settle();
+    let text = view.text();
+    assert!(text.contains("<title>Upsilon</title>"), "{text}");
+    assert_eq!(imp.unsaved.borrow().len(), 1);
+
+    assert!(context.block_on(editor.apply()));
+    settle();
+    assert_eq!(setup.definition().title(), Some("Upsilon"));
+    assert_eq!(setup.definition().description(), Some("Mine"));
+}
+
+#[gtk::test]
+fn a_disk_that_cannot_grow_stops_the_restart() {
+    let setup = Setup::new(None);
+    let view = VcMainView::new(Rc::new(Library::new(ProviderRegistry::new())));
+    setup.editor.imp().opened_from.set(Some(view.upcast_ref()));
+    // No storage pool has its image.
+    setup.editor.change(|edit| {
+        edit.definition.set_title(Some("Web & more"));
+        edit.grow_disk("vda", 1 << 50);
+    });
+    let context = glib::MainContext::default();
+    context.block_on(setup.editor.apply_and_restart());
+    settle();
+    assert_eq!(setup.editor.vm().busy(), None);
+    answer(&open_dialog().expect("an error"), "close");
+    assert_eq!(setup.definition().title(), Some("Web & more"));
+    // The rest was applied.
+    assert!(!setup.editor.has_changes());
+}
+
+#[gtk::test]
+fn nothing_waits_for_the_shutdown_of_a_temporary_vm() {
+    let setup = Setup::new(None);
+    let view = VcMainView::new(Rc::new(Library::new(ProviderRegistry::new())));
+    setup.editor.imp().opened_from.set(Some(view.upcast_ref()));
+    let card = DeviceRef::new("interface", 0);
+    for is_temporary in [false, true] {
+        let mut state = setup.editor.imp().state.borrow_mut();
+        state.as_mut().unwrap().persistent = !is_temporary;
+        drop(state);
+        setup.editor.update_buttons();
+        let button = &setup.editor.imp().restart_button;
+        assert_eq!(button.get_visible(), !is_temporary);
+        let editor = setup.editor.clone();
+        let device = card.clone();
+        setup
+            .editor
+            .spawn(|_| async move { editor.ask_to_remove(device).await });
+        wait_until(|| open_dialog().is_some());
+        let dialog = open_dialog().unwrap();
+        assert_eq!(dialog.has_response("later"), !is_temporary);
+        answer(&dialog, "cancel");
+        wait_until(|| open_dialog().is_none());
+    }
+}
+
+#[gtk::test]
 fn it_fits_into_a_narrow_window() {
     let setup = Setup::new(Some("disk 0"));
     let imp = setup.editor.imp();
@@ -446,6 +593,47 @@ fn the_xml_view_shows_a_section_or_everything() {
 }
 
 #[gtk::test]
+fn added_vcpus_come_with_a_hint() {
+    let setup = Setup::new(Some("cpu"));
+    let hint = || {
+        let title = "The guest may leave added vCPUs switched off";
+        setup.find_row::<adw::ActionRow>(title).is_some()
+    };
+    let count: adw::SpinRow = setup.row("vCPUs");
+    let help = count.subtitle();
+    assert!(setup.editor.is_running() && !hint());
+    count.set_value(3.0);
+    assert!(hint());
+    assert_eq!(count.subtitle(), help);
+    count.set_value(1.0);
+    assert!(!hint());
+
+    // These wait until the VM is off, and then it starts with them.
+    setup.row::<adw::SpinRow>("Maximum").set_value(8.0);
+    count.set_value(6.0);
+    assert!(!hint());
+    setup.editor.undo_all();
+    assert!(!hint());
+
+    // The test driver does not say which ones were added, as QEMU does.
+    let set_live = |xml: Option<&str>| {
+        let mut state = setup.editor.imp().state.borrow_mut();
+        state.as_mut().unwrap().live = xml.map(|xml| DomainDef::parse(xml).unwrap());
+    };
+    set_live(Some(&VM.replace(
+        "<os>",
+        "<vcpus><vcpu id='0' enabled='yes' hotpluggable='no'/>\
+         <vcpu id='1' enabled='yes' hotpluggable='yes'/></vcpus><os>",
+    )));
+    setup.editor.edited();
+    assert!(hint());
+    // Off.
+    set_live(None);
+    setup.row::<adw::SpinRow>("vCPUs").set_value(4.0);
+    assert!(!hint());
+}
+
+#[gtk::test]
 fn the_topology_sets_the_maximum() {
     let setup = Setup::new(Some("cpu"));
     let number = |title| setup.row::<adw::SpinRow>(title);
@@ -477,6 +665,53 @@ fn the_topology_sets_the_maximum() {
 }
 
 #[gtk::test]
+fn numa_cells_follow_the_vcpus() {
+    let setup = Setup::new(Some("cpu"));
+    let hint = || {
+        let title = "The vCPUs are divided between NUMA cells";
+        setup.find_row::<adw::ActionRow>(title).is_some()
+    };
+    assert!(!hint());
+    // As if the VM had them from the start.
+    let vm = VM.replace(
+        "</model></cpu>",
+        "</model><numa><cell id='0' cpus='0-1' memory='1' unit='GiB'/>\
+         <cell id='1' cpus='2-3' memory='1' unit='GiB'/></numa></cpu>",
+    );
+    let vm = DomainDef::parse(&vm).unwrap();
+    {
+        let mut state = setup.editor.imp().state.borrow_mut();
+        state.as_mut().unwrap().running = Some(vm.clone());
+    }
+    let cells = |domain: &DomainDef| -> Vec<_> {
+        let cells = domain.numa_cells();
+        cells
+            .map(|cell| cell.attribute("cpus").map(str::to_owned))
+            .collect()
+    };
+    let before = cells(&vm);
+    setup.editor.change(|edit| edit.definition = vm.clone());
+    settle();
+    assert!(hint());
+    setup.row::<adw::SpinRow>("Maximum").set_value(2.0);
+    settle();
+    let definition = setup.definition();
+    assert_eq!(cells(&definition), [Some("0-1".to_owned()), None]);
+
+    // One line for all of it, which also undoes all of it.
+    let changes = virtual_commando_xml::diff(&vm, &definition);
+    let groups = changes::groups(&vm, &definition, &changes);
+    let lines: Vec<_> = groups.iter().flat_map(|group| &group.lines).collect();
+    let [line] = &lines[..] else {
+        panic!("{lines:#?}");
+    };
+    setup.editor.undo(&line.undo);
+    settle();
+    assert_eq!(setup.definition().max_vcpus(), 4);
+    assert_eq!(cells(&setup.definition()), before);
+}
+
+#[gtk::test]
 fn sliders_and_numbers_show_the_same() {
     let setup = Setup::new(Some("memory"));
     let row: adw::SpinRow = setup.row("Memory (MiB)");
@@ -494,6 +729,22 @@ fn sliders_and_numbers_show_the_same() {
     assert_eq!(slider.value(), 700.0);
     // The dot says that it changed, and the help stays.
     assert_eq!(row.subtitle(), help);
+}
+
+#[gtk::test]
+fn the_memory_is_never_less_than_its_modules() {
+    let setup = Setup::new(Some("memory"));
+    let module = "<memory model='dimm'><target><size unit='MiB'>512</size></target></memory>";
+    setup.editor.change(|edit| {
+        edit.definition.add_device(Element::parse(module).unwrap());
+    });
+    settle();
+    let max: adw::SpinRow = setup.row("Maximum (MiB)");
+    max.set_value(64.0);
+    settle();
+    assert_eq!(max.value(), 576.0);
+    assert_eq!(setup.definition().max_memory(), Some(576 << 20));
+    assert_eq!(setup.definition().memory(), Some(64 << 20));
 }
 
 #[gtk::test]
@@ -548,6 +799,43 @@ fn the_image_list_marks_the_current_one_and_stays_up_to_date() {
     assert_eq!(list.names(), ["a.qcow2", "web.qcow2 *"]);
     list.show_files(&["a.qcow2"]);
     assert_eq!(list.names(), ["a.qcow2"]);
+}
+
+#[gtk::test]
+fn a_chosen_image_gets_its_real_format() {
+    let setup = Setup::new(None);
+    let folder = std::env::temp_dir().join(format!("vc-images-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let pick = |name: &str, start: &[u8]| {
+        let mut content = start.to_vec();
+        content.resize(4096, 0);
+        let path = folder.join(name);
+        std::fs::write(&path, content).unwrap();
+        let picked = Rc::new(RefCell::new(None));
+        let list = images::choose(&setup.editor, false, None, {
+            let picked = Rc::clone(&picked);
+            move |_, image| {
+                picked.replace(Some(image.format.to_string()));
+            }
+        });
+        let source = DiskSource::File(path.to_str().unwrap().into());
+        glib::spawn_future_local(async move { list.check_and_pick(source, None).await });
+        wait_until(|| picked.borrow().is_some() || open_dialog().is_some());
+        picked
+    };
+    assert_eq!(pick("a.vhd", b"conectix").borrow().as_deref(), Some("vpc"));
+    assert_eq!(pick("a.img", b"").borrow().as_deref(), Some("raw"));
+    for (response, format) in [
+        ("other", Some("qcow2")),
+        ("named", Some("raw")),
+        ("cancel", None),
+    ] {
+        let picked = pick("b.img", b"QFI\xfb\0\0\0\x03");
+        assert_eq!(*picked.borrow(), None);
+        answer(&open_dialog().expect("a question"), response);
+        assert_eq!(picked.borrow().as_deref(), format);
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 #[gtk::test]
@@ -845,7 +1133,7 @@ fn sound_has_a_card_and_an_output() {
     setup.show(first);
     choose(&setup.row("Plays through"), "PulseAudio");
     setup
-        .row::<adw::EntryRow>("Server (empty for the default)")
+        .row::<adw::EntryRow>("Server, or the path of its socket")
         .set_text("host.example");
     let fixed: adw::SwitchRow = setup.row("Always the same format");
     fixed.set_active(true);
@@ -967,6 +1255,101 @@ fn a_serial_port_can_go_to_many_places() {
 }
 
 #[gtk::test]
+fn a_hidden_field_with_a_wrong_value_blocks_nothing() {
+    let setup = Setup::new(None);
+    let imp = setup.editor.imp();
+    let is_blocked = || !imp.list.is_sensitive() && !imp.apply_button.is_sensitive();
+    let is_free = || imp.list.is_sensitive() && imp.apply_button.is_sensitive();
+    glib::MainContext::default().block_on(add::add(&setup.editor, Kind::SerialPort));
+    settle();
+    choose(&setup.row("Connected to"), "A file");
+    let path: adw::EntryRow = setup.row("Path on the host");
+    path.set_text("");
+    settle();
+    assert!(is_blocked() && path.has_css_class("error"));
+    // It is still there with this choice.
+    choose(&setup.row("Connected to"), "A socket");
+    assert!(is_blocked() && path.has_css_class("error"));
+    choose(&setup.row("Connected to"), "The network (TCP)");
+    assert!(is_free());
+    choose(&setup.row("Connected to"), "A file");
+    assert!(is_free() && !path.has_css_class("error"));
+    let stored = setup.device("serial").get("source@path").map(str::to_owned);
+    assert_eq!(Some(path.text().as_str()), stored.as_deref());
+
+    // Here, the whole Advanced row goes away.
+    setup.show(Page::Device(DeviceRef::new("tpm", 0)));
+    choose(&setup.row("Type"), "Emulated");
+    choose(&setup.row("Store the data in"), "Another folder");
+    let path: adw::EntryRow = setup.row("Path on the host");
+    path.set_text("/srv/documents");
+    settle();
+    assert!(is_blocked());
+    choose(&setup.row("Type"), "The host's TPM");
+    assert!(is_free());
+}
+
+#[gtk::test]
+fn a_wrong_value_is_used_when_another_setting_makes_it_right() {
+    let setup = Setup::new(Some("tpm 0"));
+    let imp = setup.editor.imp();
+    choose(&setup.row("Type"), "Emulated");
+    choose(&setup.row("Store the data in"), "Another folder");
+    let path: adw::EntryRow = setup.row("Path on the host");
+    path.set_text("/srv/data");
+    settle();
+    assert!(!imp.apply_button.is_sensitive());
+    // Only a folder needs "tpm" in its name.
+    choose(&setup.row("Store the data in"), "A file");
+    assert!(imp.apply_button.is_sensitive() && !path.has_css_class("error"));
+    assert_eq!(path.text(), "/srv/data");
+    let tpm = setup.device("tpm");
+    assert_eq!(tpm.get("backend/source@path"), Some("/srv/data"));
+}
+
+#[gtk::test]
+fn firmware_messages_use_the_address_of_the_firmware() {
+    let setup = Setup::new(None);
+    glib::MainContext::default().block_on(add::add(&setup.editor, Kind::SerialPort));
+    settle();
+    let has = |title: &str| texts(&setup.editor).iter().any(|text| text == title);
+    assert!(!has("Address in the guest"));
+    let help = choose(&setup.row("Model"), "Firmware messages");
+    assert!(help.contains("built without them"), "{help}");
+    assert!(has("Address in the guest"));
+    let iobase = || {
+        setup
+            .device("serial")
+            .get("address@iobase")
+            .map(str::to_owned)
+    };
+    assert_eq!(iobase().as_deref(), Some("0x402"));
+
+    let help = choose(&setup.row("Address in the guest"), "0xe9");
+    assert!(help.contains("The firmware does not"), "{help}");
+    assert_eq!(iobase().as_deref(), Some("0xe9"));
+
+    // Such as a port from before the app set an address.
+    setup.editor.change(|edit| {
+        let place = DeviceRef::new("serial", 0);
+        edit.definition
+            .device_mut(&place)
+            .unwrap()
+            .remove("address");
+    });
+    settle();
+    let row: adw::ComboRow = setup.row("Address in the guest");
+    assert_eq!(row.selected(), 1);
+    choose(&row, "0x402");
+    assert_eq!(iobase().as_deref(), Some("0x402"));
+    assert_eq!(setup.device("serial").get("address@type"), Some("isa"));
+
+    choose(&setup.row("Model"), "ISA");
+    assert!(!has("Address in the guest"));
+    assert_eq!(iobase(), None);
+}
+
+#[gtk::test]
 fn a_controller_with_disks_stays() {
     let setup = Setup::new(None);
     setup.editor.change(|edit| {
@@ -1023,6 +1406,63 @@ fn a_disk_only_offers_what_libvirt_takes() {
     // It can still be turned off.
     assert!(shareable.is_sensitive());
     assert!(shareable.subtitle().unwrap().contains("raw"));
+}
+
+#[gtk::test]
+fn a_disk_gets_back_what_only_its_bus_has() {
+    let setup = Setup::new(Some("disk 2"));
+    let removable = || {
+        let definition = setup.definition();
+        let disk = definition.device(&DeviceRef::new("disk", 2)).unwrap();
+        disk.get("target@removable").map(str::to_owned)
+    };
+    for bus in ["SATA", "IDE"] {
+        choose(&setup.row("Bus"), bus);
+        assert_eq!(removable(), None, "{bus}");
+    }
+    choose(&setup.row("Bus"), "USB");
+    assert_eq!(removable().as_deref(), Some("on"));
+    assert!(!setup.editor.has_changes());
+}
+
+#[gtk::test]
+fn only_the_same_image_grows() {
+    let setup = Setup::new(Some("disk 0"));
+    let place = DeviceRef::new("disk", 0);
+    let grow = |name: &str| {
+        let row: adw::SpinRow = setup.row("Grow by (GiB)");
+        assert_eq!(row.value(), 0.0);
+        row.set_value(100.0);
+        settle();
+        let size = setup.editor.read(|edit| edit.new_disk_size(name)).unwrap();
+        assert!(size.is_some());
+    };
+    let set_image = |path: &str| {
+        setup.editor.change(|edit| {
+            let disk = edit.definition.device_mut(&place).unwrap();
+            Disk(disk).set_source(Some(&DiskSource::File(path.into())));
+        });
+        settle();
+    };
+    grow("vda");
+    set_image("/images/other.qcow2");
+    assert!(setup.find_row::<adw::SpinRow>("Grow by (GiB)").is_none());
+    set_image("/images/web.qcow2");
+    assert!(!setup.editor.has_changes());
+
+    // Another bus gives the disk another name, but not another image.
+    grow("vda");
+    choose(&setup.row("Bus"), "SATA");
+    let row: adw::SpinRow = setup.row("Grow by (GiB)");
+    assert_eq!(row.value(), 100.0);
+
+    setup.editor.remove(&place);
+    let is_growing = |edit: &DomainEdit| {
+        ["vda", "sda", "sdb", "sdc"]
+            .iter()
+            .any(|name| edit.new_disk_size(name).is_some())
+    };
+    assert_eq!(setup.editor.read(is_growing), Some(false));
 }
 
 #[gtk::test]
@@ -1126,4 +1566,92 @@ fn an_emulated_tpm_has_more_settings() {
     let tpm = setup.device("tpm");
     assert!(tpm.find("backend/active_pcr_banks").is_none());
     assert!(tpm.find("backend/profile").is_none());
+}
+
+/// Whatever is changed, a report only says what kind of thing it was.
+#[gtk::test]
+fn a_report_has_no_names_from_changed_settings() {
+    let setup = Setup::new(None);
+    let uuid = "<uuid>6695eb01-f6a4-8304-79aa-97f2502e193f</uuid>";
+    let title = format!("{uuid}<title>zebra title</title>");
+    let more = r#"
+        <disk type='file' device='floppy'><source file="/data/zebra files/it's zebra.img"/><target dev='fda' bus='fdc'/></disk>
+        <disk type='file' device='disk'><source file='/zebra'/><target dev='vdc' bus='virtio'/><boot order='1'/></disk>
+        <disk type='volume' device='disk'><source pool='zebras' volume='zebra-vol'/><target dev='vdd' bus='virtio'/><boot order='2'/></disk>
+        <filesystem type='mount'><source dir='/data/zebra files'/><target dir='zebra-tag2'/></filesystem>
+        <serial type='unix'><source path='/data/zebra files/sock et'/></serial>
+        <channel type='unix'><target type='virtio' name='zebra.channel'/></channel>
+        <input type='evdev'><source dev='/dev/input/by-id/zebra-kbd'/></input>
+      </devices>"#;
+    let changes = [
+        (uuid, title.as_str()),
+        (
+            "/images/debian.iso",
+            "/images/zebra &quot;ünï&quot;, it&apos;s.iso",
+        ),
+        ("/images/web.qcow2", "/dev/zebra/volume"),
+        ("<serial>abc</serial>", "<serial>zebra 12</serial>"),
+        ("/srv/share", "/srv/zebra share"),
+        ("<target dir='share'/>", "<target dir='zebra-tag'/>"),
+        ("network='default'", "network='zebra-net'"),
+        ("bridge='br7'", "bridge='zebra0'"),
+        ("listen='127.0.0.1'", "listen='zebra.lan'"),
+        ("address='127.0.0.1'", "address='zebra.lan'"),
+        ("host='10.0.0.1'", "host='zebra.rng'"),
+        ("name='example.org'", "name='zebra.example.org'"),
+        (
+            "<on_poweroff>destroy</on_poweroff>",
+            "<on_poweroff>destroy</on_poweroff><resource><partition>/zebra/part</partition></resource>",
+        ),
+        ("</devices>", more),
+    ];
+    let mut xml = VM.to_owned();
+    for (old, new) in changes {
+        assert!(xml.contains(old), "{old}");
+        xml = xml.replace(old, new);
+    }
+    let changed = DomainDef::parse(&xml).unwrap();
+    setup.editor.change(|edit| edit.definition = changed);
+
+    let start = logging::log()
+        .since(0)
+        .last()
+        .map_or(0, |(last, _)| last + 1);
+    let subscriber = tracing_subscriber::registry().with(logging::collector());
+    tracing::subscriber::with_default(subscriber, || {
+        let edit = setup.editor.read(Clone::clone).unwrap();
+        log_changes(&edit, "web");
+    });
+    let records = logging::log().since(start).into_iter();
+    let records: Vec<_> = records.map(|(_, record)| record).collect();
+    let report = |hides| {
+        let end = logging::End::StillRunning;
+        logging::report::text(&records, &[], hides, Time(0), end, None)
+    };
+    let (open, hidden) = (report(false), report(true));
+    // All of them were there.
+    for name in [
+        "zebra title",
+        "ünï",
+        "it's zebra.img",
+        "zebra 12",
+        "zebra share",
+        "zebra-net",
+        "zebra0",
+        "zebra.lan",
+        "zebra.rng",
+        "/zebra/part",
+        "zebras/zebra-vol",
+        "zebra-kbd",
+        "zebra.channel",
+        "/dev/zebra/volume",
+    ] {
+        assert!(open.contains(name), "{name} not in {open}");
+    }
+    for name in [
+        "zebra", "ünï", "it's", "debian", "web", "abc", "share\"", "br7", "names=",
+    ] {
+        assert!(!hidden.contains(name), "{name} in {hidden}");
+    }
+    assert!(hidden.contains("iso-1.iso"), "{hidden}");
 }
