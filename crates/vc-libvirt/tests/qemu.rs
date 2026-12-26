@@ -766,6 +766,53 @@ fn qemu_accepts_what_the_forms_write() {
     });
 }
 
+/// The firmware of some distributions, such as Arch, is built without messages.
+/// Then this only checks the address.
+#[test]
+#[ignore = "needs QEMU"]
+fn the_bios_writes_its_messages_to_the_port_for_them() {
+    let images = Images::new();
+    let vm = TestVm::define();
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    let settings = Settings {
+        vm: &vm,
+        connection: Arc::clone(&connection),
+    };
+    let path = images.0.join("firmware.log");
+    settings.edit_now(|vm| {
+        let mut port = CharDevice::new("serial", &CharKind::File);
+        port.set_path(path.to_str());
+        port.set_serial_model(&SerialModel::Debug);
+        vm.add_device(port.0);
+    });
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    let live = settings.live();
+    assert_eq!(live.serials().next().unwrap().iobase(), Some("0x402"));
+
+    let end = Instant::now() + Duration::from_secs(10);
+    let mut messages = String::new();
+    while messages.is_empty() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(200));
+        messages = std::fs::read_to_string(&path).unwrap();
+    }
+    if messages.is_empty() {
+        eprintln!("this SeaBIOS is built without messages");
+    } else {
+        assert!(messages.contains("SeaBIOS"), "{messages}");
+    }
+
+    let report = settings.edit(|edit| {
+        let port = edit.definition.device_mut(&DeviceRef::new("serial", 0));
+        CharDevice(port.unwrap()).set_iobase("0xe9");
+    });
+    let [(_, outcome)] = &report.changes[..] else {
+        panic!("{report:#?}");
+    };
+    assert!(matches!(outcome, Outcome::NextStart(_)), "{outcome:?}");
+}
+
 /// What the hardware editor uses apart from the settings themselves.
 #[test]
 #[ignore = "needs QEMU"]

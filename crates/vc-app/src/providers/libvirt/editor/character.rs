@@ -8,7 +8,9 @@ use std::rc::Rc;
 
 use gettextrs::gettext;
 use virtual_commando_libvirt::DomainEdit;
-use virtual_commando_xml::{CharDevice, CharKind, DeviceRef, Element, SerialModel};
+use virtual_commando_xml::{
+    CharDevice, CharKind, DEFAULT_DEBUG_IOBASE, DeviceRef, Element, FIRMWARE_IOBASE, SerialModel,
+};
 
 use super::super::devices;
 use super::form::{self, Form, Key, get, non_empty};
@@ -92,6 +94,20 @@ pub fn port(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
             problems.insert(2, gettext("needs a USB controller"));
         }
         form::grey_out(&row, problems);
+        let iobase = form.choice(
+            &gettext("Address in the guest"),
+            |iobase: &String| help::debug_iobase(iobase),
+            Key::Device(place.clone(), &["address@iobase"]),
+            vec![FIRMWARE_IOBASE.to_owned(), DEFAULT_DEBUG_IOBASE.to_owned()],
+            String::clone,
+            get(place, |device| {
+                let device = CharDevice(device);
+                device.iobase().unwrap_or(DEFAULT_DEBUG_IOBASE).to_owned()
+            }),
+            set_to(place, |device, iobase: &String| device.set_iobase(iobase)),
+        );
+        let model = get(place, |device| CharDevice(device).serial_model());
+        form.show_if(&iobase, move |edit| model(edit) == Some(SerialModel::Debug));
     }
     let kinds = vec![
         CharKind::Pty,

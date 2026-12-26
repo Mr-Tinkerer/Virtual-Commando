@@ -1010,6 +1010,48 @@ fn a_serial_port_can_go_to_many_places() {
 }
 
 #[gtk::test]
+fn firmware_messages_use_the_address_of_the_firmware() {
+    let setup = Setup::new(None);
+    glib::MainContext::default().block_on(add::add(&setup.editor, Kind::SerialPort));
+    settle();
+    let has = |title: &str| texts(&setup.editor).iter().any(|text| text == title);
+    assert!(!has("Address in the guest"));
+    let help = choose(&setup.row("Model"), "Firmware messages");
+    assert!(help.contains("built without them"), "{help}");
+    assert!(has("Address in the guest"));
+    let iobase = || {
+        setup
+            .device("serial")
+            .get("address@iobase")
+            .map(str::to_owned)
+    };
+    assert_eq!(iobase().as_deref(), Some("0x402"));
+
+    let help = choose(&setup.row("Address in the guest"), "0xe9");
+    assert!(help.contains("The firmware does not"), "{help}");
+    assert_eq!(iobase().as_deref(), Some("0xe9"));
+
+    // Such as a port from before the app set an address.
+    setup.editor.change(|edit| {
+        let place = DeviceRef::new("serial", 0);
+        edit.definition
+            .device_mut(&place)
+            .unwrap()
+            .remove("address");
+    });
+    settle();
+    let row: adw::ComboRow = setup.row("Address in the guest");
+    assert_eq!(row.selected(), 1);
+    choose(&row, "0x402");
+    assert_eq!(iobase().as_deref(), Some("0x402"));
+    assert_eq!(setup.device("serial").get("address@type"), Some("isa"));
+
+    choose(&setup.row("Model"), "ISA");
+    assert!(!has("Address in the guest"));
+    assert_eq!(iobase(), None);
+}
+
+#[gtk::test]
 fn a_controller_with_disks_stays() {
     let setup = Setup::new(None);
     setup.editor.change(|edit| {

@@ -175,8 +175,9 @@ fn is_runtime_setting(name: &str, value: &ValueChange) -> bool {
 
 fn is_runtime_value(live: &Element, value: &ValueChange) -> bool {
     let path = value.path.as_str();
-    // Hot-plugging picks the address separately from the definition.
-    if is_under(path, "address") {
+    // Hot-plugging picks the address separately from the definition. libvirt
+    // never picks an I/O port.
+    if is_under(path, "address") && path != "address@iobase" {
         return true;
     }
     if path == "alias@name" {
@@ -1150,6 +1151,28 @@ mod tests {
 
     fn is_address(values: &[ValueChange]) -> bool {
         values.iter().all(|value| is_under(&value.path, "address"))
+    }
+
+    #[test]
+    fn another_port_for_firmware_messages_waits_for_the_next_start() {
+        let with = |address: &str| {
+            let xml = format!(
+                "<domain><devices><serial type='pty'><target type='isa-debug' port='0'/>\
+                 {address}</serial></devices></domain>"
+            );
+            DomainDef::parse(xml).unwrap()
+        };
+        let live = with("");
+        let mut edited = with("<address type='isa' iobase='0x402'/>");
+        let changes = pending_changes(&live, &edited);
+        assert_eq!(
+            describe(&changes),
+            ["serial 0: address@iobase - → 0x402"],
+            "libvirt never picks it"
+        );
+        undo_all(&live, &mut edited, |edited| pending_changes(&live, edited));
+        assert_eq!(pending_changes(&live, &edited), []);
+        assert_eq!(edited.serials().next().unwrap().iobase(), None);
     }
 
     #[test]

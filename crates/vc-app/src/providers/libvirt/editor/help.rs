@@ -6,10 +6,10 @@
 
 use gettextrs::gettext;
 use virtual_commando_xml::{
-    AccessMode, AudioKind, BalloonModel, CacheMode, CharKind, CpuModel, DiscardMode, DiskBus,
-    DiskFormat, FilesystemDriver, Firmware, GraphicsType, InputBus, InputKind, IoMode, NicModel,
-    NicSource, RngBackend, SerialModel, SoundCodec, SoundModel, TpmModel, TpmVersion, UserBackend,
-    VideoModel, WatchdogAction, WatchdogModel,
+    AccessMode, AudioKind, BalloonModel, CacheMode, CharKind, CpuModel, DEFAULT_DEBUG_IOBASE,
+    DiscardMode, DiskBus, DiskFormat, FIRMWARE_IOBASE, FilesystemDriver, Firmware, GraphicsType,
+    InputBus, InputKind, IoMode, NicModel, NicSource, RngBackend, SerialModel, SoundCodec,
+    SoundModel, TpmModel, TpmVersion, UserBackend, VideoModel, WatchdogAction, WatchdogModel,
 };
 
 use super::other::Reach;
@@ -451,8 +451,18 @@ pub fn serial_model(model: &Option<SerialModel>) -> String {
         Some(SerialModel::Isa) => gettext("The normal port of a PC. Every guest knows it."),
         Some(SerialModel::Pci) => gettext("An extra card, for more than four ports"),
         Some(SerialModel::Usb) => gettext("Like a USB adapter"),
-        Some(SerialModel::Debug) => {
-            gettext("Only the messages of the BIOS or UEFI firmware, for finding problems")
+        Some(SerialModel::Debug) => gettext(
+            "Only the messages of the BIOS or UEFI firmware, for finding problems. It stays empty if the firmware of your distribution is built without them, which is common for UEFI.",
+        ),
+        _ => String::new(),
+    }
+}
+
+pub fn debug_iobase(iobase: &str) -> String {
+    match iobase {
+        FIRMWARE_IOBASE => gettext("Where BIOS and UEFI firmware writes its messages"),
+        DEFAULT_DEBUG_IOBASE => {
+            gettext("For programs in the guest that write there. The firmware does not.")
         }
         _ => String::new(),
     }

@@ -951,6 +951,11 @@ fn device_rules(device: &Element) -> Vec<Rule> {
                 let model = CharDevice(device).serial_model();
                 model.map_or_else(String::new, |model| devices::serial_name(&model))
             }),
+            rule(
+                gettext("Address in the guest"),
+                &["address@iobase"],
+                |device| text(device, "address@iobase"),
+            ),
             rule(gettext("Log file"), &["log"], |device| {
                 text(device, "log@file")
             }),
