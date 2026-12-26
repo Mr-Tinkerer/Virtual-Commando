@@ -137,7 +137,7 @@ fn show_plan(dialog: &adw::AlertDialog, view: &VcMainView, vm: &VcVm, plan: &Del
     let choices: Vec<(VmFile, gtk::CheckButton)> = plan
         .files
         .iter()
-        .map(|file| (file.clone(), add_row(&list, file)))
+        .map(|file| (file.clone(), add_row(&list, file, &plan.files)))
         .collect();
     let choices = Rc::new(choices);
 
@@ -149,8 +149,19 @@ fn show_plan(dialog: &adw::AlertDialog, view: &VcMainView, vm: &VcVm, plan: &Del
         #[strong]
         choices,
         move || {
+            // What an image that stays is based on has to stay too.
+            for (file, check) in choices.iter() {
+                let is_needed = choices.iter().any(|(other, check)| {
+                    other.backing.as_ref() == Some(&file.path) && !check.is_active()
+                });
+                check.set_sensitive(!is_needed);
+                if is_needed {
+                    check.set_active(false);
+                }
+            }
             let files = chosen(&choices);
-            let is_disk = |file: &&VmFile| matches!(file.kind, VmFileKind::Disk(_));
+            let is_disk =
+                |file: &&VmFile| matches!(file.kind, VmFileKind::Disk(_) | VmFileKind::Image(_));
             let disks = files.iter().filter(is_disk).count() as u32;
             dialog.set_response_label("delete", &button_label(disks));
             let size: u64 = files.iter().filter_map(|file| file.size).sum();
@@ -232,22 +243,28 @@ fn chosen(choices: &[(VmFile, gtk::CheckButton)]) -> Vec<VmFile> {
         .collect()
 }
 
-/// Returns its check box.
-fn add_row(list: &gtk::ListBox, file: &VmFile) -> gtk::CheckButton {
+/// Returns its check box. `all` are the files in the list.
+fn add_row(list: &gtk::ListBox, file: &VmFile, all: &[VmFile]) -> gtk::CheckButton {
     let check = gtk::CheckButton::builder()
         .active(file.keep.is_none())
         .valign(gtk::Align::Center)
         .build();
+    let file_name = |file: &VmFile| file.path.rsplit('/').next().unwrap_or_default().to_owned();
     let (title, kind) = match &file.kind {
         VmFileKind::Disk(target) => {
-            let name = file.path.rsplit('/').next().unwrap_or_default();
+            let name = file_name(file);
             let kind = gettext("Disk {target}").replace("{target}", target);
             if name.is_empty() {
                 (kind, None)
             } else {
-                (name.to_owned(), Some(kind))
+                (name, Some(kind))
             }
         }
+        VmFileKind::Image(target) => {
+            let kind = gettext("Another image of disk {target}").replace("{target}", target);
+            (file_name(file), Some(kind))
+        }
+        VmFileKind::SnapshotMemory => (file_name(file), Some(gettext("Memory of a snapshot"))),
         VmFileKind::Nvram => (gettext("UEFI settings"), None),
         VmFileKind::TpmState => (gettext("TPM state"), None),
     };
@@ -260,6 +277,14 @@ fn add_row(list: &gtk::ListBox, file: &VmFile) -> gtk::CheckButton {
     let mut lines = vec![facts.join(" · ")];
     if file.path.ends_with('/') {
         lines.push(gettext("The whole folder goes, with everything in it"));
+    }
+    // This also explains why it can't be ticked without the other one.
+    let mut overlays = all.iter();
+    let overlay = overlays.find(|other| other.backing.as_ref() == Some(&file.path));
+    if let Some(overlay) = overlay
+        && !matches!(file.keep, Some(KeepReason::BackingFileOf(_)))
+    {
+        lines.push(reason(&KeepReason::BackingFileOf(file_name(overlay))));
     }
     lines.extend(file.keep.as_ref().map(reason));
     lines.retain(|line| !line.is_empty());
@@ -287,6 +312,10 @@ fn reason(keep: &KeepReason) -> String {
         KeepReason::UsedBy(vm) => gettext("“{vm}” uses it too").replace("{vm}", vm),
         KeepReason::BackingFileOf(file) => {
             gettext("“{file}” is based on it and breaks without it").replace("{file}", file)
+        }
+        KeepReason::BaseImage => gettext("It is a base image that other VMs may need"),
+        KeepReason::RemovedDisk => {
+            gettext("The VM does not have this disk any more, only its snapshots do")
         }
         KeepReason::Shareable => gettext("It is marked as shared with other VMs"),
         KeepReason::HostDisk => gettext("It is a disk or partition of the host"),

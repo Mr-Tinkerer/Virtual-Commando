@@ -25,6 +25,7 @@ use virtual_commando_xml::{
 use crate::apply::read_for_edit;
 use crate::domain::{definition, lookup};
 use crate::error::{detail, from_virt, invalid_state};
+use crate::rename::snapshots;
 
 fn virt(error: Error) -> VcError {
     from_virt(&error)
@@ -40,24 +41,40 @@ pub fn plan(connect: &Connect, id: &VmId) -> Result<DeletePlan, VcError> {
         .collect();
     let nvram = definition.nvram();
     let tpm = tpm_state(&definition, id.as_str());
-    if !disks.is_empty() || nvram.is_some() || tpm.is_some() {
+    let older = SnapshotFiles::find(connect, &domain)?;
+    if !disks.is_empty() || nvram.is_some() || tpm.is_some() || !older.is_empty() {
         let mut users = Users::find(connect, id)?;
         // An overlay of the first disk may be next to the last one.
-        for disk in &disks {
-            let path = disk
-                .source()
-                .and_then(|source| source_path(connect, &source));
-            // Without it, the plan says that the file is out of reach.
-            if let Some(path) = path
-                && let Err(error) = users.look_around(connect, &path)
-            {
+        // Without a path, the plan says that the file is out of reach.
+        let current: Vec<_> = disks
+            .iter()
+            .filter_map(|disk| {
+                let target = disk.target().unwrap_or_default().to_owned();
+                Some((target, source_path(connect, &disk.source()?)?))
+            })
+            .collect();
+        for (_, path) in current.iter().chain(&older.images) {
+            if let Err(error) = users.look_around(connect, path) {
                 tracing::warn!("Cannot look at a folder: {}", error.full_text());
-                let folder = Path::new(&path).parent().unwrap_or(Path::new("/"));
+                let folder = Path::new(path).parent().unwrap_or(Path::new("/"));
                 users.unknown = Some(KeepReason::UncheckedFiles(folder.display().to_string()));
             }
         }
+        let images = Images::find(&users, &current, &older);
         for disk in disks {
-            files.extend(plan_disk(connect, &disk, &users));
+            files.extend(plan_disk(connect, &disk, &users, &images.own));
+        }
+        files.extend(images.plan(connect, &users, &older));
+        keep_needed(&mut files, &users);
+        for path in &older.memory {
+            let keep = users.reason_to_keep(path, &HashSet::new());
+            files.extend(plan_older(
+                connect,
+                &users,
+                VmFileKind::SnapshotMemory,
+                path,
+                keep,
+            ));
         }
         let more = [
             (VmFileKind::Nvram, nvram),
@@ -69,7 +86,8 @@ pub fn plan(connect: &Connect, id: &VmId) -> Result<DeletePlan, VcError> {
                 // Without one, it is in a folder of libvirt.
                 path: if path == id.as_str() { "" } else { path }.into(),
                 size: None,
-                keep: users.reason_to_keep(path),
+                keep: users.reason_to_keep(path, &HashSet::new()),
+                backing: None,
             }));
         }
         // libvirt deletes a folder that the user chose as a whole.
@@ -102,8 +120,213 @@ fn tpm_state(definition: &DomainDef, uuid: &str) -> Option<String> {
     })
 }
 
-/// `None` for a disk without any contents.
-fn plan_disk(connect: &Connect, disk: &Disk<&Element>, users: &Users) -> Option<VmFile> {
+/// The files that the snapshots of a VM know.
+#[derive(Default)]
+struct SnapshotFiles {
+    /// The targets and paths of the disks that the VM had, and of the images
+    /// that the snapshots made.
+    images: Vec<(String, String)>,
+    memory: Vec<String>,
+    shareable: HashSet<String>,
+}
+
+impl SnapshotFiles {
+    fn find(connect: &Connect, domain: &Domain) -> Result<Self, VcError> {
+        let mut files = Self::default();
+        for (snapshot, _) in snapshots(domain)? {
+            let definition = snapshot.domain();
+            let disks = definition.iter().flat_map(DomainDef::disks);
+            for disk in disks.filter(|disk| !disk.is_removable()) {
+                let source = disk.source();
+                if let Some(path) = source.and_then(|source| source_path(connect, &source)) {
+                    if disk.shareable() {
+                        files.shareable.insert(path.clone());
+                    }
+                    let target = disk.target().unwrap_or_default();
+                    files.images.push((target.into(), path));
+                }
+            }
+            for disk in snapshot.disks() {
+                let path = disk.file().or(disk.element().get("source@dev"));
+                if let Some(path) = path {
+                    let target = disk.name().unwrap_or_default();
+                    files.images.push((target.into(), path.into()));
+                }
+            }
+            if let Some(path) = snapshot.memory_file()
+                && !files.memory.iter().any(|other| other == path)
+            {
+                files.memory.push(path.into());
+            }
+        }
+        Ok(files)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.images.is_empty() && self.memory.is_empty()
+    }
+}
+
+/// The disk images of a VM, with those of its snapshots and all that they are
+/// based on. All paths are as in `Users::normal`.
+struct Images {
+    own: HashSet<String>,
+    /// The targets and paths of those that are not a disk of the VM now, each
+    /// before its backing file.
+    others: Vec<(String, String)>,
+    /// Those of `others` that were made for the disks that the VM has now.
+    of_disks: HashSet<String>,
+}
+
+impl Images {
+    fn find(users: &Users, current: &[(String, String)], older: &SnapshotFiles) -> Self {
+        let normal = |(target, path): &(String, String)| (target.clone(), users.normal(path));
+        let current: Vec<_> = current.iter().map(normal).collect();
+        let older: Vec<_> = older.images.iter().map(normal).collect();
+        let disks: HashSet<_> = current.iter().map(|(_, path)| path.clone()).collect();
+
+        let mut own = HashSet::new();
+        let mut others = Vec::new();
+        for (target, path) in current.iter().chain(&older) {
+            let mut waiting = vec![path.clone()];
+            while let Some(path) = waiting.pop() {
+                // A chain can be a loop.
+                if own.insert(path.clone()) {
+                    waiting.extend(users.backing_files(&path));
+                    if !disks.contains(&path) {
+                        others.push((target.clone(), path));
+                    }
+                }
+            }
+        }
+
+        // The branches of the snapshots meet in an image that they know. A
+        // base image does not count, as different disks can have the same.
+        let mut of_disks = disks;
+        loop {
+            let is_next_to = |path: &String| {
+                let bases = users.backing_files(path);
+                bases.iter().any(|base| of_disks.contains(base))
+                    || of_disks
+                        .iter()
+                        .any(|other| users.backing_files(other).contains(path))
+            };
+            let paths = older.iter().map(|(_, path)| path);
+            let more = paths.filter(|path| !of_disks.contains(*path) && is_next_to(path));
+            let more: Vec<_> = more.cloned().collect();
+            if more.is_empty() {
+                break;
+            }
+            of_disks.extend(more);
+        }
+        Self {
+            own,
+            others,
+            of_disks,
+        }
+    }
+
+    fn plan(&self, connect: &Connect, users: &Users, older: &SnapshotFiles) -> Vec<VmFile> {
+        let normal = |path: &String| users.normal(path);
+        let shareable: HashSet<_> = older.shareable.iter().map(normal).collect();
+        let known: HashSet<_> = older.images.iter().map(|(_, path)| normal(path)).collect();
+        let files = self.others.iter().filter_map(|(target, path)| {
+            let keep = users.reason_to_keep(path, &self.own).or_else(|| {
+                // If it is there twice, one of them would go with the other.
+                let same = self
+                    .own
+                    .iter()
+                    .filter(|it| users.may_be_same(path, it, false));
+                if let Some(other) = same.min() {
+                    Some(KeepReason::Unchecked(other.clone()))
+                } else if shareable.contains(path) {
+                    Some(KeepReason::Shareable)
+                } else if path.starts_with("/dev/") {
+                    Some(KeepReason::HostDisk)
+                } else if !known.contains(path) {
+                    Some(KeepReason::BaseImage)
+                } else if !self.of_disks.contains(path) {
+                    Some(KeepReason::RemovedDisk)
+                } else {
+                    None
+                }
+            });
+            plan_older(
+                connect,
+                users,
+                VmFileKind::Image(target.clone()),
+                path,
+                keep,
+            )
+        });
+        files.collect()
+    }
+}
+
+/// `None` if the file is gone. That is normal after going back to a snapshot,
+/// and nothing stays behind then.
+fn plan_older(
+    connect: &Connect,
+    users: &Users,
+    kind: VmFileKind,
+    path: &str,
+    keep: Option<KeepReason>,
+) -> Option<VmFile> {
+    let (size, keep) = match with_volume(connect, path, |volume| volume.info()) {
+        Ok(Some(info)) => (Some(info.allocation), keep),
+        // libvirt does not look for devices, and may not be allowed to read it.
+        Ok(None) if path.starts_with("/dev/") || (users.is_local && Path::new(path).exists()) => {
+            (None, Some(KeepReason::OutOfReach))
+        }
+        Ok(None) => return None,
+        Err(error) => {
+            tracing::warn!("Cannot look at a file of a snapshot: {}", error.full_text());
+            (None, Some(KeepReason::OutOfReach))
+        }
+    };
+    Some(VmFile {
+        kind,
+        path: path.into(),
+        size,
+        keep,
+        backing: None,
+    })
+}
+
+/// Notes which of these images are based on each other. What one that stays is
+/// based on has to stay too.
+fn keep_needed(files: &mut [VmFile], users: &Users) {
+    let paths: Vec<_> = files.iter().map(|file| users.normal(&file.path)).collect();
+    for index in 0..files.len() {
+        let bases = users.backing_files(&paths[index]);
+        let base = paths.iter().position(|path| bases.contains(path));
+        files[index].backing = base.map(|base| files[base].path.clone());
+    }
+    loop {
+        let needed = files.iter().enumerate().find_map(|(index, base)| {
+            let mut overlays = files.iter();
+            let overlay = overlays.find(|file| {
+                base.keep.is_none()
+                    && file.keep.is_some()
+                    && file.backing.as_ref() == Some(&base.path)
+            })?;
+            let name = overlay.path.rsplit('/').next().unwrap_or_default();
+            Some((index, name.to_owned()))
+        });
+        let Some((index, name)) = needed else {
+            return;
+        };
+        files[index].keep = Some(KeepReason::BackingFileOf(name));
+    }
+}
+
+/// `None` for a disk without any contents. `own` is for `reason_to_keep`.
+fn plan_disk(
+    connect: &Connect,
+    disk: &Disk<&Element>,
+    users: &Users,
+    own: &HashSet<String>,
+) -> Option<VmFile> {
     let kind = VmFileKind::Disk(disk.target().unwrap_or_default().into());
     let source = disk.source()?;
     let Some(path) = source_path(connect, &source) else {
@@ -116,13 +339,14 @@ fn plan_disk(connect: &Connect, disk: &Disk<&Element>, users: &Users) -> Option<
             path,
             size: None,
             keep: Some(KeepReason::OutOfReach),
+            backing: None,
         });
     };
     let volume = with_volume(connect, &path, |volume| volume.info());
     let size = volume.as_ref().ok().and_then(Option::as_ref);
     let size = size.map(|info| info.allocation);
     let keep = match volume {
-        Ok(Some(_)) => users.reason_to_keep(&path).or_else(|| {
+        Ok(Some(_)) => users.reason_to_keep(&path, own).or_else(|| {
             if disk.shareable() {
                 Some(KeepReason::Shareable)
             } else if matches!(source, DiskSource::Block(_)) {
@@ -143,6 +367,7 @@ fn plan_disk(connect: &Connect, disk: &Disk<&Element>, users: &Users) -> Option<
         path,
         size,
         keep,
+        backing: None,
     })
 }
 
@@ -517,12 +742,28 @@ impl Users {
         })
     }
 
-    fn reason_to_keep(&self, path: &str) -> Option<KeepReason> {
+    /// The files that the image at `path` is based on, without those of other
+    /// hosts.
+    fn backing_files(&self, path: &str) -> Vec<String> {
+        let bases = self.overlays.iter().filter(|(base, overlays)| {
+            let mut overlays = overlays.iter();
+            base.starts_with('/') && overlays.any(|it| it.path.as_deref() == Some(path))
+        });
+        bases.map(|(base, _)| base.clone()).collect()
+    }
+
+    /// `own` are the images that are in the plan too, see `keep_needed`.
+    fn reason_to_keep(&self, path: &str, own: &HashSet<String>) -> Option<KeepReason> {
         let path = self.normal(path);
         if let Some(vm) = self.vm_with(&path) {
             return Some(KeepReason::UsedBy(vm.clone()));
         }
-        if let Some(overlay) = self.overlays.get(&path).and_then(|all| all.first()) {
+        let is_other = |overlay: &&Overlay| {
+            let path = overlay.path.as_ref();
+            path.is_none_or(|path| !own.contains(path))
+        };
+        let mut overlays = self.overlays.get(&path).into_iter().flatten();
+        if let Some(overlay) = overlays.find(is_other) {
             return Some(KeepReason::BackingFileOf(overlay.name.clone()));
         }
         let doubt = self.reason_to_doubt(&path, &HashSet::new());
@@ -727,7 +968,10 @@ fn next_number() -> u32 {
 fn step(file: &VmFile) -> JobStep {
     JobStep {
         title: match &file.kind {
-            VmFileKind::Disk(target) => gettext("Disk {name}").replace("{name}", target),
+            VmFileKind::Disk(target) | VmFileKind::Image(target) => {
+                gettext("Disk {name}").replace("{name}", target)
+            }
+            VmFileKind::SnapshotMemory => gettext("Memory of a snapshot"),
             VmFileKind::Nvram => gettext("Firmware settings"),
             VmFileKind::TpmState => gettext("TPM state"),
         },
@@ -748,7 +992,8 @@ pub fn delete(
     }
     let disks: Vec<&VmFile> = files
         .iter()
-        .filter(|file| matches!(file.kind, VmFileKind::Disk(_)))
+        // The others go with the definition.
+        .filter(|file| !matches!(file.kind, VmFileKind::Nvram | VmFileKind::TpmState))
         .collect();
     let mut steps = vec![JobStep {
         title: gettext("Virtual machine"),
@@ -764,7 +1009,12 @@ pub fn delete(
             .files
             .iter()
             .find(|now| now.kind == file.kind && now.path == file.path);
-        if now.is_none_or(|now| now.keep != file.keep || !now.can_delete()) {
+        // Such as an image of a new snapshot.
+        let is_needed = plan.files.iter().any(|now| {
+            let mut files = files.iter();
+            now.backing.as_ref() == Some(&file.path) && !files.any(|file| file.path == now.path)
+        });
+        if is_needed || now.is_none_or(|now| now.keep != file.keep || !now.can_delete()) {
             return Err(VcError::new(
                 ErrorKind::Conflict,
                 gettext("The files of this virtual machine have changed. Nothing was deleted."),

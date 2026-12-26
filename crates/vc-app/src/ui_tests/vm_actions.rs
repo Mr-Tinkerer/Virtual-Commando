@@ -308,6 +308,7 @@ fn files() -> DeletePlan {
         path: format!("/images/web-{target}.qcow2"),
         size: Some(2 << 30),
         keep,
+        backing: None,
     };
     DeletePlan {
         files: vec![
@@ -319,12 +320,14 @@ fn files() -> DeletePlan {
                 path: "/nvram/web.fd".into(),
                 size: None,
                 keep: None,
+                backing: None,
             },
             VmFile {
                 kind: VmFileKind::TpmState,
                 path: "/data/tpm/".into(),
                 size: None,
                 keep: Some(KeepReason::OtherContents(Some("disk.img".into()))),
+                backing: None,
             },
         ],
         snapshots: 1,
@@ -431,6 +434,58 @@ fn lose_connection_for_a_moment(app: &App) {
     wait_until(|| app.connection.state() == ConnectionState::Lost);
     wait_until(|| app.connection.state() == ConnectionState::Connected);
     settle();
+}
+
+#[gtk::test]
+fn an_image_stays_with_those_that_are_based_on_it() {
+    let (app, vm) = app_with_vm(VmState::Off, FakeProvider::full_capabilities());
+    let file = |kind, name: &str, keep, backing: Option<&str>| VmFile {
+        kind,
+        path: format!("/images/{name}"),
+        size: Some(1 << 30),
+        keep,
+        backing: backing.map(|name| format!("/images/{name}")),
+    };
+    let image = || VmFileKind::Image("vda".into());
+    let disk = VmFileKind::Disk("vda".into());
+    let plan = DeletePlan {
+        // The order must not matter.
+        files: vec![
+            file(image(), "web.base", Some(KeepReason::BaseImage), None),
+            file(image(), "web.old", None, Some("web.base")),
+            file(image(), "web.one", None, Some("web.old")),
+            file(disk, "web.two", None, Some("web.one")),
+            file(VmFileKind::SnapshotMemory, "web.mem", None, None),
+        ],
+        snapshots: 2,
+    };
+    app.host.set_files(&vm.id(), plan);
+    app.vm_action("delete").activate(None);
+    wait_until(|| {
+        let dialog = app.dialog();
+        dialog.is_some_and(|dialog| has_text(&dialog, "web.two"))
+    });
+    let dialog = app.dialog().and_downcast::<adw::AlertDialog>().unwrap();
+    let checks = checks(dialog.upcast_ref());
+    let state = || -> Vec<_> {
+        let states = checks.iter().map(|it| (it.is_active(), it.is_sensitive()));
+        states.collect()
+    };
+    let (on, off, grey) = ((true, true), (false, true), (false, false));
+    assert_eq!(state(), [off, on, on, on, on]);
+    assert_eq!(dialog.response_label("delete"), "_Delete VM and 3 Disks");
+    assert!(has_text(&dialog, "Frees 4 GiB"));
+    assert!(has_text(
+        &dialog,
+        "Another image of disk vda · 1 GiB · /images/web.old\n“web.one” is based on it and breaks without it"
+    ));
+
+    checks[3].set_active(false);
+    assert_eq!(state(), [grey, grey, grey, off, on]);
+    assert_eq!(dialog.response_label("delete"), "_Delete VM");
+    checks[3].set_active(true);
+    assert_eq!(state(), [grey, grey, off, on, on]);
+    answer(&app, "cancel");
 }
 
 #[gtk::test]
@@ -762,6 +817,7 @@ fn other_names_only_change_after_a_question() {
         path: path.into(),
         size: None,
         keep: None,
+        backing: None,
     };
     let rename = |name: &str| rename_dialog::rename(&app.view, &vm, name);
     let last = || app.host.renames().last().cloned().flatten();

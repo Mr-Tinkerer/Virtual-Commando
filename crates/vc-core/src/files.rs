@@ -22,6 +22,9 @@ pub struct VmFile {
     pub size: Option<u64>,
     /// Why it is better to keep it.
     pub keep: Option<KeepReason>,
+    /// The path of another file in the plan that this one only stores the
+    /// differences to. That one must stay as long as this one does.
+    pub backing: Option<String>,
 }
 
 impl VmFile {
@@ -38,6 +41,11 @@ impl VmFile {
 pub enum VmFileKind {
     /// With its name in the VM, such as `vda`.
     Disk(String),
+    /// Another image of the disk with this name: one below it, or one of a
+    /// snapshot.
+    Image(String),
+    /// What was in the memory when a snapshot was taken.
+    SnapshotMemory,
     /// The settings of the UEFI firmware.
     Nvram,
     TpmState,
@@ -49,6 +57,12 @@ pub enum KeepReason {
     UsedBy(String),
     /// This file only stores the differences to it, and breaks without it.
     BackingFileOf(String),
+    /// The VM's own images are based on it, but nothing says that it was made
+    /// for this VM alone.
+    BaseImage,
+    /// It belongs to a disk that only the snapshots still have. The user may
+    /// have removed it from the VM to keep it.
+    RemovedDisk,
     /// It is marked as shared with other VMs.
     Shareable,
     /// It is a disk or partition of the host, and not a file.

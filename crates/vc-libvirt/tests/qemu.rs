@@ -1392,6 +1392,126 @@ fn a_vm_is_deleted_with_its_files() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// The disk is a chain then, and going back makes branches.
+#[test]
+#[ignore = "needs QEMU"]
+fn a_vm_is_deleted_with_the_images_of_its_snapshots() {
+    let folder = std::env::temp_dir().join(format!("{NAME}-snapshots"));
+    // From a run that failed.
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = |name: &str| folder.join(name).to_str().unwrap().to_owned();
+    let (base, own, data) = (path("base.qcow2"), path("own.qcow2"), path("data.qcow2"));
+    create_image(&[&base, "16M"]);
+    create_image(&["-F", "qcow2", "-b", &base, &own]);
+    create_image(&[&data, "16M"]);
+    let disk = |path: &str, target: &str| {
+        format!(
+            "<disk type='file' device='disk'><driver name='qemu' type='qcow2'/>\
+             <source file='{path}'/><target dev='{target}' bus='virtio'/></disk>"
+        )
+    };
+    let xml = format!(
+        "<domain type='qemu'><name>{NAME}-snapshots</name><memory unit='MiB'>64</memory>\
+         <os><type machine='q35'>hvm</type></os><devices>{}{}</devices></domain>",
+        disk(&own, "vda"),
+        disk(&data, "vdb")
+    );
+    let connect_directly = Connect::open(Some(uri().as_str())).unwrap();
+    let vm = TestVm(connect_directly.define_domain_xml(&xml).unwrap());
+    let id = vm.id();
+    let snapshot = |name: &str, memory: &str, flags| {
+        let xml = format!("<domainsnapshot><name>{name}</name>{memory}</domainsnapshot>");
+        vm.0.create_snapshot_xml(&xml, flags).unwrap()
+    };
+    let disk_only = sys::VIR_DOMAIN_SNAPSHOT_CREATE_DISK_ONLY;
+    let first = snapshot("first", "", disk_only);
+    snapshot("second", "", disk_only);
+    // This leaves the images of the second one as a branch.
+    first.revert(0).unwrap();
+    vm.0.create().unwrap();
+    let memory = path("third.mem");
+    let element = format!("<memory snapshot='external' file='{memory}'/>");
+    snapshot("third", &element, 0);
+    vm.0.destroy().unwrap();
+
+    // The user removes a disk to keep it.
+    let mut definition =
+        DomainDef::parse(vm.0.xml_desc(sys::VIR_DOMAIN_XML_INACTIVE).unwrap()).unwrap();
+    let source = |definition: &DomainDef, target: &str| {
+        let mut disks = definition.disks();
+        let disk = disks.find(|disk| disk.target() == Some(target)).unwrap();
+        match disk.source() {
+            Some(DiskSource::File(path)) => path,
+            other => panic!("{other:?}"),
+        }
+    };
+    let top = source(&definition, "vda");
+    let xml = definition.xml();
+    let start = xml.find("<disk ").unwrap();
+    let second = start + 1 + xml[start + 1..].find("<disk ").unwrap();
+    let end = second + xml[second..].find("</disk>").unwrap() + "</disk>".len();
+    definition = DomainDef::parse(format!("{}{}", &xml[..second], &xml[end..])).unwrap();
+    assert_eq!(source(&definition, "vda"), top);
+    connect_directly
+        .define_domain_xml(&definition.xml())
+        .unwrap();
+
+    let (connection, mut model) = connect();
+    let plan = || block_on(connection.delete_plan(&id)).unwrap();
+    let on_disk = || -> std::collections::BTreeSet<String> {
+        let entries = std::fs::read_dir(&folder).unwrap();
+        let paths = entries.map(|entry| entry.unwrap().path());
+        paths.map(|path| path.to_str().unwrap().into()).collect()
+    };
+    let before = plan();
+    let listed: std::collections::BTreeSet<_> =
+        before.files.iter().map(|file| file.path.clone()).collect();
+    assert_eq!(listed, on_disk(), "{before:#?}");
+    assert_eq!(listed.len(), before.files.len());
+    assert_eq!(before.files[0].kind, VmFileKind::Disk("vda".into()));
+    assert_eq!(before.files[0].path, top);
+    let keep = |path: &str| {
+        let plan = plan();
+        let file = plan.files.into_iter().find(|file| file.path == path);
+        file.unwrap().keep
+    };
+    assert_eq!(keep(&base), Some(KeepReason::BaseImage));
+    assert_eq!(keep(&own), None);
+    assert_eq!(keep(&memory), None);
+    for file in &before.files {
+        let is_data = file.kind == VmFileKind::Image("vdb".into());
+        assert_eq!(
+            file.keep.is_some(),
+            is_data || file.path == base,
+            "{file:?}"
+        );
+    }
+
+    // Something else is based on the image in the middle.
+    let stranger = path("stranger.qcow2");
+    create_image(&["-F", "qcow2", "-b", &own, &stranger]);
+    let needed = KeepReason::BackingFileOf("stranger.qcow2".into());
+    assert_eq!(keep(&own), Some(needed));
+    std::fs::remove_file(&stranger).unwrap();
+
+    // Without its overlays, the image must not go.
+    let summary = model.vms[&id].clone();
+    let alone = before.files.iter().filter(|file| file.path == own);
+    let error = conformance::finish(&connection.delete(&summary, alone.cloned().collect()));
+    assert_eq!(error.unwrap_err().kind(), ErrorKind::Conflict);
+    assert_eq!(listed, on_disk());
+
+    // As the dialog ticks them.
+    let (kept, gone): (Vec<_>, Vec<_>) = before.files.into_iter().partition(|it| it.keep.is_some());
+    conformance::finish(&connection.delete(&summary, gone)).unwrap();
+    model.wait_for("the removal", |model, _| !model.vms.contains_key(&id));
+    let kept: std::collections::BTreeSet<_> = kept.into_iter().map(|file| file.path).collect();
+    assert_eq!(kept, on_disk());
+
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 /// libvirt deletes the folder with everything in it.
 #[test]
 #[ignore = "needs QEMU"]

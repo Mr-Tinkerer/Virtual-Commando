@@ -224,7 +224,7 @@ fn file_name(path: &str) -> &str {
 }
 
 /// Those of `domain`, with everything that is needed to restore them.
-fn snapshots(domain: &Domain) -> Result<Vec<(SnapshotDef, bool)>, VcError> {
+pub fn snapshots(domain: &Domain) -> Result<Vec<(SnapshotDef, bool)>, VcError> {
     let order = sys::VIR_DOMAIN_SNAPSHOT_LIST_TOPOLOGICAL;
     // The test driver may not know the flag, and has no files either.
     let list = domain.list_all_snapshots(order).map_err(virt)?;
