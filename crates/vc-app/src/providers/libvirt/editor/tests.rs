@@ -278,6 +278,58 @@ fn forms_and_xml_stay_in_sync() {
     );
 }
 
+/// Puts the characters in one by one, where the cursor is.
+fn type_into(row: &adw::EntryRow, text: &str) {
+    row.set_text("");
+    for c in text.chars() {
+        let mut position = row.position();
+        row.insert_text(&c.to_string(), &mut position);
+        row.set_position(position);
+        settle();
+    }
+}
+
+#[gtk::test]
+fn spaces_can_be_typed() {
+    let setup = Setup::new(None);
+    let description: adw::EntryRow = setup.row("Description");
+    type_into(&description, " one two  three ");
+    assert_eq!(description.text(), " one two  three ");
+    assert_eq!(setup.definition().description(), Some("one two  three"));
+
+    // A change from elsewhere is still shown, also back to the same text.
+    let set = |text: &str| {
+        let text = text.to_owned();
+        setup
+            .editor
+            .change(|edit| edit.definition.set_description(Some(&text)));
+    };
+    set("four");
+    assert_eq!(description.text(), "four");
+    set("one two  three");
+    assert_eq!(description.text(), "one two  three");
+
+    // All rows for a text work like that, with any page.
+    let device = |tag: &str| {
+        let pages = setup.pages();
+        let is_it = |page: &Page| matches!(page, Page::Device(device) if device.tag == tag);
+        pages.into_iter().find(is_it).expect("a page")
+    };
+    for (tag, title, text) in [
+        ("disk", "Serial number", "my disk 1"),
+        ("rng", "Computer", "my host"),
+        ("filesystem", "Folder on the host", "/srv/my own files"),
+        ("filesystem", "Name in the guest", "my own files"),
+    ] {
+        setup.show(device(tag));
+        let row: adw::EntryRow = setup.row(title);
+        type_into(&row, text);
+        assert_eq!(row.text(), text, "{title}");
+    }
+    let serial = Disk(&setup.device("disk")).serial().map(str::to_owned);
+    assert_eq!(serial.as_deref(), Some("my disk 1"));
+}
+
 #[gtk::test]
 fn what_waits_can_be_undone() {
     let setup = Setup::new(Some("disk 0"));

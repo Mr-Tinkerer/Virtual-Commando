@@ -520,6 +520,10 @@ impl Form {
         set: impl Fn(&mut DomainEdit, &str) + 'static,
     ) -> adw::EntryRow {
         let id = self.updates.borrow().len();
+        // What was stored for the text that the user typed. That can be a bit
+        // different, such as without a space at the end.
+        let typed = Rc::new(RefCell::new(None::<String>));
+        let get = Rc::new(get);
         let dot = dot();
         row.add_prefix(&dot);
         let problem = gtk::Image::builder()
@@ -529,12 +533,18 @@ impl Form {
         row.add_suffix(&problem);
         let weak = row.downgrade();
         let form = Rc::downgrade(self);
+        let (stored, read) = (typed.clone(), get.clone());
         self.on_update(move |editor| {
             let (Some(row), Some(form)) = (weak.upgrade(), form.upgrade()) else {
                 return;
             };
             set_dot(&dot, editor.mark(&key));
-            let value = editor.read(&get).unwrap_or_default();
+            let value = editor.read(&*read).unwrap_or_default();
+            // Another text would move the cursor while the user types.
+            if stored.borrow().as_ref() == Some(&value) {
+                return;
+            }
+            stored.take();
             if !form.errors.borrow().contains(&id) && row.text() != value {
                 row.set_text(&value);
             }
@@ -562,7 +572,10 @@ impl Form {
             } else {
                 row.remove_css_class("error");
                 form.errors.borrow_mut().remove(&id);
-                form.change(|edit| set(edit, &text));
+                form.change(|edit| {
+                    set(edit, &text);
+                    typed.replace(Some(get(edit)));
+                });
             }
         });
         self.add(&row);
