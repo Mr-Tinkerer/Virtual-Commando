@@ -618,6 +618,53 @@ fn the_topology_sets_the_maximum() {
 }
 
 #[gtk::test]
+fn numa_cells_follow_the_vcpus() {
+    let setup = Setup::new(Some("cpu"));
+    let hint = || {
+        let title = "The vCPUs are divided between NUMA cells";
+        setup.find_row::<adw::ActionRow>(title).is_some()
+    };
+    assert!(!hint());
+    // As if the VM had them from the start.
+    let vm = VM.replace(
+        "</model></cpu>",
+        "</model><numa><cell id='0' cpus='0-1' memory='1' unit='GiB'/>\
+         <cell id='1' cpus='2-3' memory='1' unit='GiB'/></numa></cpu>",
+    );
+    let vm = DomainDef::parse(&vm).unwrap();
+    {
+        let mut state = setup.editor.imp().state.borrow_mut();
+        state.as_mut().unwrap().running = Some(vm.clone());
+    }
+    let cells = |domain: &DomainDef| -> Vec<_> {
+        let cells = domain.numa_cells();
+        cells
+            .map(|cell| cell.attribute("cpus").map(str::to_owned))
+            .collect()
+    };
+    let before = cells(&vm);
+    setup.editor.change(|edit| edit.definition = vm.clone());
+    settle();
+    assert!(hint());
+    setup.row::<adw::SpinRow>("Maximum").set_value(2.0);
+    settle();
+    let definition = setup.definition();
+    assert_eq!(cells(&definition), [Some("0-1".to_owned()), None]);
+
+    // One line for all of it, which also undoes all of it.
+    let changes = virtual_commando_xml::diff(&vm, &definition);
+    let groups = changes::groups(&vm, &definition, &changes);
+    let lines: Vec<_> = groups.iter().flat_map(|group| &group.lines).collect();
+    let [line] = &lines[..] else {
+        panic!("{lines:#?}");
+    };
+    setup.editor.undo(&line.undo);
+    settle();
+    assert_eq!(setup.definition().max_vcpus(), 4);
+    assert_eq!(cells(&setup.definition()), before);
+}
+
+#[gtk::test]
 fn sliders_and_numbers_show_the_same() {
     let setup = Setup::new(Some("memory"));
     let row: adw::SpinRow = setup.row("Memory (MiB)");

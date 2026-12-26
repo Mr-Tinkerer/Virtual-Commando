@@ -829,6 +829,57 @@ impl DomainDef {
         self.element_mut().remove("vcpus");
         if new_max {
             self.fit_topology(max);
+            self.fit_numa_cells(max);
+        }
+    }
+
+    /// Runs `change`, which may set other vCPU counts. NUMA cells that only
+    /// differ from `original` because the maximum went down get back what fits
+    /// into the new one. Otherwise a number on the way to the final one would
+    /// decide which cell has which vCPUs.
+    pub fn change_vcpus(&mut self, original: &Self, change: impl FnOnce(&mut Self)) {
+        let follows = self.has_numa_cells_of(original);
+        change(self);
+        if follows && let Some(numa) = self.element_mut().find_mut("cpu/numa") {
+            for (cell, old) in numa.all_mut("cell").zip(original.numa_cells()) {
+                cell.set("@cpus", old.attribute("cpus"));
+            }
+            self.fit_numa_cells(self.max_vcpus());
+        }
+    }
+
+    /// Whether the NUMA cells have the same vCPUs as in `original`, apart from
+    /// those above the maximum.
+    pub fn has_numa_cells_of(&self, original: &Self) -> bool {
+        let max = self.max_vcpus();
+        let fitting = original.numa_cells().map(|cell| {
+            let cpus = cell.attribute("cpus");
+            (cell.attribute("id"), cpus.and_then(|cpus| below(cpus, max)))
+        });
+        self.numa_cells()
+            .map(|cell| {
+                (
+                    cell.attribute("id"),
+                    cell.attribute("cpus").map(str::to_owned),
+                )
+            })
+            .eq(fitting)
+    }
+
+    pub fn numa_cells(&self) -> impl Iterator<Item = &Element> {
+        let numa = self.element().find("cpu/numa");
+        numa.into_iter().flat_map(|numa| numa.all("cell"))
+    }
+
+    /// libvirt refuses cells with vCPUs that the VM does not have. New vCPUs go
+    /// into the first cell, which libvirt does itself.
+    fn fit_numa_cells(&mut self, vcpus: u32) {
+        let Some(numa) = self.element_mut().find_mut("cpu/numa") else {
+            return;
+        };
+        for cell in numa.all_mut("cell") {
+            let cpus = cell.attribute("cpus").and_then(|cpus| below(cpus, vcpus));
+            cell.set("@cpus", cpus.as_deref());
         }
     }
 
@@ -1296,6 +1347,27 @@ fn parse_section(names: &[&str], text: &str) -> Result<Element, SectionError> {
 /// Whether a VM can start from this kind of device.
 pub fn can_boot(device: &Element) -> bool {
     matches!(device.name(), "disk" | "interface" | "hostdev")
+}
+
+/// The numbers of a list such as `0-3,^2,8` that are below `end`, or `None` if
+/// there are none. A list that cannot be read stays as it is.
+fn below(list: &str, end: u32) -> Option<String> {
+    let mut result = Vec::new();
+    for item in list.split(',').map(str::trim) {
+        let (first, last) = item.split_once('-').unwrap_or((item, item));
+        let number = |text: &str| text.trim().trim_start_matches('^').parse::<u32>();
+        let (Ok(from), Ok(to)) = (number(first), number(last)) else {
+            return Some(list.to_owned());
+        };
+        if to < end {
+            result.push(item.to_owned());
+        } else if from < end.saturating_sub(1) {
+            result.push(format!("{from}-{}", end - 1));
+        } else if from < end {
+            result.push(from.to_string());
+        }
+    }
+    (!result.is_empty()).then(|| result.join(","))
 }
 
 /// Of a `topology` element.
@@ -2100,6 +2172,78 @@ mod tests {
         assert!(domain.xml().contains("dies='2'"));
         domain.set_topology(None);
         assert_eq!(domain.cpu(), CpuModel::HostModel);
+    }
+
+    #[test]
+    fn numa_cells_only_have_vcpus_that_exist() {
+        let cells = |domain: &DomainDef| -> Vec<Option<String>> {
+            let cells = domain.numa_cells();
+            cells
+                .map(|cell| cell.attribute("cpus").map(str::to_owned))
+                .collect()
+        };
+        let some = |cpus: &str| Some(cpus.to_owned());
+        let mut one = domain(
+            "<vcpu>4</vcpu><cpu><topology sockets='1' cores='4' threads='1'/>\
+             <numa><cell id='0' cpus='0-3' memory='1048576' unit='KiB'/></numa></cpu>",
+        );
+        let mut smaller_topology = one.clone();
+        one.set_vcpus(2, 4);
+        assert_eq!(cells(&one), [some("0-3")]);
+        one.set_vcpus(2, 2);
+        assert_eq!(cells(&one), [some("0-1")]);
+        smaller_topology.set_topology(Some(Topology {
+            sockets: 1,
+            cores: 1,
+            threads: 1,
+        }));
+        assert_eq!(cells(&smaller_topology), [some("0")]);
+
+        let original = domain(
+            "<vcpu>8</vcpu><cpu><numa><cell id='0' cpus='0-2,6' memory='1'/>\
+             <cell id='1' cpus='3-5,7' memory='1'/><cell id='2' memory='1'/></numa></cpu>",
+        );
+        let mut several = original.clone();
+        // Numbers on the way to the last one leave nothing behind.
+        for (max, expected) in [
+            (7, [some("0-2,6"), some("3-5"), None]),
+            (5, [some("0-2"), some("3-4"), None]),
+            (2, [some("0-1"), None, None]),
+            (4, [some("0-2"), some("3"), None]),
+            (9, [some("0-2,6"), some("3-5,7"), None]),
+        ] {
+            several.change_vcpus(&original, |domain| domain.set_vcpus(max, max));
+            assert_eq!(cells(&several), expected, "{max}");
+            assert!(several.has_numa_cells_of(&original));
+        }
+        several.change_vcpus(&original, |domain| domain.set_vcpus(8, 8));
+        assert_eq!(crate::diff(&several, &original), []);
+
+        // Cells that someone changed do not go back.
+        let mut changed = original.clone();
+        let numa = changed.element_mut().find_mut("cpu/numa").unwrap();
+        for (cell, cpus) in numa.all_mut("cell").zip(["0-3", "4-7"]) {
+            cell.set("@cpus", Some(cpus));
+        }
+        changed.change_vcpus(&original, |domain| domain.set_vcpus(6, 6));
+        assert_eq!(cells(&changed), [some("0-3"), some("4-5"), None]);
+        assert!(!changed.has_numa_cells_of(&original));
+    }
+
+    #[test]
+    fn numbers_below_a_limit() {
+        for (list, expected) in [
+            ("0-7", Some("0-3")),
+            ("0-7,^2", Some("0-3,^2")),
+            ("0-7,^6", Some("0-3")),
+            ("3-4", Some("3")),
+            ("1, 3,5", Some("1,3")),
+            ("4-7", None),
+            ("4294967295", None),
+            ("x", Some("x")),
+        ] {
+            assert_eq!(below(list, 4).as_deref(), expected, "{list}");
+        }
     }
 
     #[test]

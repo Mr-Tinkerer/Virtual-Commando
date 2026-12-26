@@ -1067,12 +1067,14 @@ impl VcHardwareEditor {
         };
         self.change_and_follow(|edit| match what {
             Undo::Values(parts) => {
-                for (change, paths) in parts {
-                    let paths: Option<Vec<&str>> = paths
-                        .as_ref()
-                        .map(|paths| paths.iter().map(String::as_str).collect());
-                    undo(&running, &mut edit.definition, change, paths.as_deref());
-                }
+                edit.definition.change_vcpus(&running, |definition| {
+                    for (change, paths) in parts {
+                        let paths: Option<Vec<&str>> = paths
+                            .as_ref()
+                            .map(|paths| paths.iter().map(String::as_str).collect());
+                        undo(&running, definition, change, paths.as_deref());
+                    }
+                });
             }
             Undo::BootOrder => {
                 let order = running.boot_order();

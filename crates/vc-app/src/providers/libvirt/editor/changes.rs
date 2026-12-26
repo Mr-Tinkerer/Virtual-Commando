@@ -346,6 +346,13 @@ pub fn groups(running: &DomainDef, wanted: &DomainDef, changes: &[Change]) -> Ve
                     let has_count = summed.contains(&"vcpu");
                     if name == "cpu" && has_count {
                         lines.retain(|line| !line.is_only_about(name, "topology"));
+                        // Cells that lost vCPUs get them back with the count.
+                        if wanted.has_numa_cells_of(running) {
+                            lines.retain(|line| {
+                                !line.is_only_about(name, "numa/cell")
+                                    || !line.label.ends_with("@cpus")
+                            });
+                        }
                     }
                     add(title, Some(page), lines);
                 }

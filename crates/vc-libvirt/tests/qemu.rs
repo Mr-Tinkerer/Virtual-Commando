@@ -1115,6 +1115,48 @@ fn memory_modules_are_not_added_to_the_new_size() {
     }
 }
 
+#[test]
+#[ignore = "needs QEMU"]
+fn numa_cells_follow_the_vcpus() {
+    let vm = TestVm::define();
+    let mut definition =
+        DomainDef::parse(vm.0.xml_desc(sys::VIR_DOMAIN_XML_INACTIVE).unwrap()).unwrap();
+    definition.set_vcpus(4, 4);
+    let xml = definition.xml().replace(
+        "<devices>",
+        "<cpu><numa><cell id='0' cpus='0-1' memory='128' unit='MiB'/>\
+         <cell id='1' cpus='2-3' memory='128' unit='MiB'/></numa></cpu><devices>",
+    );
+    let connect_directly = Connect::open(Some(uri().as_str())).unwrap();
+    connect_directly.define_domain_xml(&xml).unwrap();
+    let (connection, mut model) = connect();
+    let settings = Settings {
+        vm: &vm,
+        connection: Arc::clone(&connection),
+    };
+    let cells = || -> Vec<_> {
+        let edit = block_on(settings.libvirt().edit(&vm.id())).unwrap();
+        let cells = edit.definition.numa_cells();
+        cells
+            .map(|cell| cell.attribute("cpus").map(str::to_owned))
+            .collect()
+    };
+    let some = |cpus: &str| Some(cpus.to_owned());
+    for (count, expected) in [
+        (3, [some("0-1"), some("2")]),
+        (2, [some("0-1"), None]),
+        // libvirt gives the new ones to the first cell.
+        (3, [some("0-2"), None]),
+        (1, [some("0"), None]),
+    ] {
+        settings.edit_now(|vm| vm.set_vcpus(count, count));
+        assert_eq!(cells(), expected);
+    }
+    // QEMU takes a cell without vCPUs.
+    block_on(connection.power(&vm.id(), PowerAction::Start)).unwrap();
+    model.wait_for_state(&vm.id(), VmState::Running);
+}
+
 /// The firmware of some distributions, such as Arch, is built without messages.
 /// Then this only checks the address.
 #[test]
