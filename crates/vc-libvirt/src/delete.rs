@@ -5,6 +5,7 @@
 //! the worst this app can do, so when in doubt, a file stays.
 
 use std::collections::{HashMap, HashSet};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -39,7 +40,8 @@ pub fn plan(connect: &Connect, id: &VmId) -> Result<DeletePlan, VcError> {
         .collect();
     if !disks.is_empty() {
         let mut users = Users::find(connect, id)?;
-        for disk in disks {
+        // An overlay of the first disk may be next to the last one.
+        for disk in &disks {
             let path = disk
                 .source()
                 .and_then(|source| source_path(connect, &source));
@@ -48,7 +50,11 @@ pub fn plan(connect: &Connect, id: &VmId) -> Result<DeletePlan, VcError> {
                 && let Err(error) = users.look_around(connect, &path)
             {
                 tracing::warn!("Cannot look at a folder: {}", error.full_text());
+                let folder = Path::new(&path).parent().unwrap_or(Path::new("/"));
+                users.unknown = Some(KeepReason::UncheckedFiles(folder.display().to_string()));
             }
+        }
+        for disk in disks {
             files.extend(plan_disk(connect, &disk, &users));
         }
     }
@@ -155,15 +161,20 @@ pub struct Users {
     overlays: HashMap<String, Vec<Overlay>>,
     /// Where `look_around` was.
     folders: HashSet<PathBuf>,
-    /// A VM with a disk that could not be looked at, so there may be more.
-    unknown: Option<String>,
+    /// The volumes that were read.
+    known: HashSet<String>,
+    /// What could not be looked at, so there may be more.
+    unknown: Option<KeepReason>,
 }
 
 impl Users {
     /// Looks at every VM except `id`, and at every volume of the host.
     pub fn find(connect: &Connect, id: &VmId) -> Result<Self, VcError> {
         let mut users = Self {
-            is_local: connect.uri().is_ok_and(|uri| uri.contains(":///")),
+            // The host of the test driver is made up.
+            is_local: connect
+                .uri()
+                .is_ok_and(|uri| uri.contains(":///") && !uri.starts_with("test:")),
             ..Self::default()
         };
         // The other VMs' disks outside of the pools.
@@ -180,29 +191,40 @@ impl Users {
         }
 
         let active = sys::VIR_CONNECT_LIST_STORAGE_POOLS_ACTIVE;
-        let mut known = HashSet::new();
-        for pool in connect.list_all_storage_pools(active).unwrap_or_default() {
-            for volume in pool.list_all_volumes(0).unwrap_or_default() {
-                if let Ok(Some((path, backing))) = read_volume(&volume) {
-                    known.insert(users.normal(&path));
-                    users.add_overlay(&path, backing);
+        let pools = connect.list_all_storage_pools(active);
+        let pools = pools.unwrap_or_else(|error| {
+            tracing::warn!("Cannot look at the storage pools: {error}");
+            users.unknown = Some(KeepReason::OutOfReach);
+            Vec::new()
+        });
+        for pool in pools {
+            match users.add_pool(&pool) {
+                Ok(()) => {}
+                // It was stopped just now, such as a temporary one.
+                Err(error)
+                    if error.code().is(ErrorNumber::NoStoragePool)
+                        || error.code().is(ErrorNumber::OperationInvalid) => {}
+                Err(error) => {
+                    tracing::warn!("Cannot look at a storage pool: {error}");
+                    let name = pool.name().unwrap_or_default();
+                    users.unknown = Some(KeepReason::UncheckedFiles(name));
                 }
             }
         }
         for path in others {
             let normal = users.normal(&path);
             let vm = users.vms.get(&normal).cloned().unwrap_or_default();
-            if known.contains(&normal) {
+            if users.known.contains(&normal) {
                 continue;
             }
             match with_volume(connect, &path, read_volume) {
                 Ok(Some(Some((path, backing)))) => users.add_overlay(&path, backing),
                 // Without a file, it has no backing file.
                 Ok(None) => {}
-                Ok(Some(None)) => users.unknown = Some(vm),
+                Ok(Some(None)) => users.unknown = Some(KeepReason::Unchecked(vm)),
                 Err(error) => {
                     tracing::warn!("Cannot look at a disk of {vm}: {}", error.full_text());
-                    users.unknown = Some(vm);
+                    users.unknown = Some(KeepReason::Unchecked(vm));
                 }
             }
         }
@@ -216,17 +238,52 @@ impl Users {
         if !folder.is_some_and(|folder| self.folders.insert(folder)) {
             return Ok(());
         }
-        let files = with_volume(connect, path, |volume| {
-            let volumes = volume.lookup_storage_pool()?.list_all_volumes(0)?;
-            Ok(volumes
-                .iter()
-                .filter_map(|volume| read_volume(volume).ok()?)
-                .collect::<Vec<_>>())
+        with_volume(connect, path, |volume| {
+            self.add_volumes(&volume.lookup_storage_pool()?)
         })?;
-        for (path, backing) in files.unwrap_or_default() {
-            self.add_overlay(&path, backing);
-        }
         Ok(())
+    }
+
+    /// Reads an active pool as it is now.
+    fn add_pool(&mut self, pool: &StoragePool) -> Result<(), Error> {
+        let definition = PoolDef::parse(pool.xml_desc(0)?).ok();
+        let folder = definition.as_ref().and_then(PoolDef::path);
+        // Such as that of a drive that is not connected. libvirt would stop
+        // the pool, and then nothing would tell of its files the next time.
+        let is_gone = |folder| {
+            std::fs::metadata(folder).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        };
+        if self.is_local && folder.is_some_and(is_gone) {
+            let name = pool.name().unwrap_or_default();
+            self.unknown = Some(KeepReason::UncheckedFiles(name));
+        } else {
+            // libvirt does not notice the files that other programs make. It
+            // refuses while a volume is being created there.
+            pool.refresh(0)?;
+        }
+        self.add_volumes(pool)
+    }
+
+    /// Reads all that libvirt knows in a pool. If it can't read one of them,
+    /// it still reads the others.
+    fn add_volumes(&mut self, pool: &StoragePool) -> Result<(), Error> {
+        let mut result = Ok(());
+        for volume in pool.list_all_volumes(0)? {
+            match read_volume(&volume) {
+                Ok(Some((path, backing))) => {
+                    self.known.insert(self.normal(&path));
+                    self.add_overlay(&path, backing);
+                }
+                Ok(None) => {
+                    let name = pool.name().unwrap_or_default();
+                    self.unknown = Some(KeepReason::UncheckedFiles(name));
+                }
+                // It was deleted just now.
+                Err(error) if error.code().is(ErrorNumber::NoStorageVolume) => {}
+                Err(error) => result = Err(error),
+            }
+        }
+        result
     }
 
     /// Returns the paths of its disks.
@@ -291,7 +348,7 @@ impl Users {
         if let Some(overlay) = self.overlays.get(&path).and_then(|all| all.first()) {
             return Some(KeepReason::BackingFileOf(overlay.name.clone()));
         }
-        self.unknown.clone().map(KeepReason::Unchecked)
+        self.unknown.clone()
     }
 
     /// Whether anything apart from the VM and its files at `own` may need it.

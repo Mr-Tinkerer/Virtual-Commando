@@ -2,9 +2,11 @@
 // SPDX-FileCopyrightText: 2026 Virtual Commando contributors
 
 //! Deleting VMs on libvirt's test driver, which has storage pools without
-//! real files. All tests share its state, so each uses its own objects.
+//! real files. All tests share its state, so each uses its own objects, and
+//! they take turns: a VM that goes away during a plan leaves doubts, and then
+//! the plan keeps every file.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use virt::connect::Connect;
 use virt::storage_vol::StorageVol;
@@ -21,10 +23,13 @@ struct Host {
     /// Plays another program.
     virsh: Connect,
     model: Model,
+    _turn: MutexGuard<'static, ()>,
 }
 
 impl Host {
     fn new() -> Self {
+        static TURN: Mutex<()> = Mutex::new(());
+        let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
         let uri = Uri::parse("test:///default").unwrap();
         let connection = block_on(LibvirtProvider.connect(&uri, AuthBroker::unattended())).unwrap();
         let mut model = Model::new(&connection);
@@ -33,6 +38,7 @@ impl Host {
             connection,
             virsh: Connect::open(Some("test:///default")).unwrap(),
             model,
+            _turn: turn,
         }
     }
 

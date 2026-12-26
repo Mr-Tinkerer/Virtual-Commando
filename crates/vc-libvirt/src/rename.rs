@@ -297,6 +297,8 @@ impl Files {
             waiting.extend(new_files);
         }
 
+        // This refreshes the pools, so that the backing files below are right.
+        let mut users = Users::find(connect, id)?;
         // In the order of the disks, and each before its backing file.
         let from_vm: HashSet<_> = waiting.iter().cloned().collect();
         waiting.reverse();
@@ -326,7 +328,6 @@ impl Files {
             });
         }
 
-        let mut users = Users::find(connect, id)?;
         for file in &own {
             users.look_around(connect, &file.path)?;
         }

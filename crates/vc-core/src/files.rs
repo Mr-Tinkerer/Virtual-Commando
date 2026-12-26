@@ -54,6 +54,9 @@ pub enum KeepReason {
     HostDisk,
     /// The provider could not find out whether the VM with this name needs it.
     Unchecked(String),
+    /// The provider could not find out whether a file in this storage pool or
+    /// folder needs it.
+    UncheckedFiles(String),
     /// It is not there any more.
     Missing,
     /// The provider cannot delete it, such as a network disk.

@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use virt::connect::Connect;
 use virt::domain::Domain;
+use virt::storage_pool::StoragePool;
 use virt::sys;
 use virtual_commando_core::test_support::{
     TIMEOUT, block_on,
@@ -1064,6 +1065,89 @@ fn a_vm_is_deleted_with_its_files() {
     );
 
     drop((vm, other));
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// libvirt only knows what was in a pool when it last looked there.
+#[test]
+#[ignore = "needs QEMU"]
+fn a_new_overlay_in_a_pool_protects_its_base() {
+    struct TestPool(StoragePool);
+    impl Drop for TestPool {
+        fn drop(&mut self) {
+            let _ = self.0.destroy();
+        }
+    }
+    let folder = std::env::temp_dir().join(format!("{NAME}-stale"));
+    // From a run that failed.
+    let _ = std::fs::remove_dir_all(&folder);
+    let connect_directly = Connect::open(Some(uri().as_str())).unwrap();
+    let start_pool = |name: &str| {
+        let folder = folder.join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        let pool = PoolDef::new_directory(&format!("{NAME}-{name}"), folder.to_str().unwrap());
+        TestPool(
+            connect_directly
+                .create_storage_pool_xml(&pool.xml(), 0)
+                .unwrap(),
+        )
+    };
+    let path = |name: &str| folder.join(name).to_str().unwrap().to_owned();
+    let (near, far) = (path("images/near.qcow2"), path("images/far.qcow2"));
+    let own = path("images/own.qcow2");
+    let images = start_pool("images");
+    let elsewhere = start_pool("elsewhere");
+    for file in [&near, &far, &own] {
+        create_image(&[file, "16M"]);
+    }
+    images.0.refresh(0).unwrap();
+    let overlays = [path("images/overlay.qcow2"), path("elsewhere/other.qcow2")];
+    create_image(&["-F", "qcow2", "-b", &near, &overlays[0]]);
+    create_image(&["-F", "qcow2", "-b", &far, &overlays[1]]);
+
+    let disks = [(&near, "vda"), (&far, "vdb"), (&own, "vdc")].map(|(path, target)| {
+        format!(
+            "<disk type='file' device='disk'><driver name='qemu' type='qcow2'/>\
+             <source file='{path}'/><target dev='{target}' bus='virtio'/></disk>"
+        )
+    });
+    let xml = format!(
+        "<domain type='qemu'><name>{NAME}-stale</name><memory unit='MiB'>64</memory>\
+         <os><type machine='q35'>hvm</type></os><devices>{}</devices></domain>",
+        disks.concat()
+    );
+    let vm = TestVm(connect_directly.define_domain_xml(&xml).unwrap());
+    let (connection, _model) = connect();
+    let renamed = || {
+        let plan = block_on(connection.rename_plan(&vm.id(), "any")).unwrap();
+        plan.into_iter().map(|file| file.from).collect::<Vec<_>>()
+    };
+    let kept = || {
+        let plan = block_on(connection.delete_plan(&vm.id())).unwrap();
+        let reasons = plan.files.into_iter().map(|file| file.keep);
+        reasons.collect::<Vec<_>>()
+    };
+    assert_eq!(renamed(), [own.as_str()]);
+
+    // Again, as the renaming has made libvirt look.
+    let last = [path("images/last.qcow2"), path("elsewhere/last.qcow2")];
+    for (old, new) in overlays.iter().zip(&last) {
+        std::fs::rename(old, new).unwrap();
+    }
+    let last = Some(KeepReason::BackingFileOf("last.qcow2".into()));
+    assert_eq!(kept(), [last.clone(), last, None]);
+
+    // Nobody can tell what is on a drive that is not connected, also not when
+    // asked again.
+    std::fs::rename(folder.join("elsewhere"), folder.join("away")).unwrap();
+    for _ in 0..2 {
+        let unknown = KeepReason::UncheckedFiles(format!("{NAME}-elsewhere"));
+        assert_eq!(kept()[2], Some(unknown));
+        assert!(renamed().is_empty());
+    }
+    assert!(elsewhere.0.is_active().unwrap());
+
+    drop((vm, images, elsewhere));
     std::fs::remove_dir_all(&folder).unwrap();
 }
 

@@ -278,6 +278,9 @@ fn reason(keep: &KeepReason) -> String {
         KeepReason::Unchecked(vm) => {
             gettext("Can't tell whether “{vm}” needs it").replace("{vm}", vm)
         }
+        KeepReason::UncheckedFiles(place) => {
+            gettext("Can't tell whether a file in “{place}” needs it").replace("{place}", place)
+        }
         KeepReason::Missing => gettext("It does not exist any more"),
         KeepReason::OutOfReach => gettext("It can't be deleted from here"),
     }
