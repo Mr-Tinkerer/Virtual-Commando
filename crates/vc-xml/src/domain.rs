@@ -272,7 +272,8 @@ impl DomainDef {
         self.add_device(disk.0)
     }
 
-    /// Moves a disk to another bus, where it gets a new name.
+    /// Moves a disk to another bus, where it gets a new name and loses the
+    /// options that the bus does not have.
     pub fn set_disk_bus(&mut self, disk: &DeviceRef, bus: DiskBus) {
         let target = self.free_target(&bus);
         let Some(element) = self.device_mut(disk) else {
@@ -290,6 +291,7 @@ impl DomainDef {
         disk.element_mut().remove("address");
         disk.element_mut().remove_attribute("model");
         disk.set_bus(Some(bus.clone()));
+        disk.fit_to_bus();
         if bus == DiskBus::Nvme {
             disk.set_serial(None);
         }
@@ -1810,6 +1812,123 @@ mod tests {
         domain.remove_device(&first);
         assert_eq!(domain.disks().next().unwrap().target(), Some("vdb"));
         assert_eq!(domain.free_target(&DiskBus::Virtio), "vda");
+    }
+
+    #[test]
+    fn a_disk_only_keeps_the_options_of_its_bus() {
+        let everything = "  <devices>\n    <disk type='file' device='disk'>\n      \
+             <driver name='qemu' type='qcow2' cache='none' discard='unmap' queues='2' \
+             queue_size='128' iothread='1' event_idx='on' ioeventfd='on' packed='on' \
+             page_per_vq='on' iommu='on' ats='on'><iothreads><iothread id='1'/></iothreads>\
+             <statistics><statistic interval='1'/></statistics></driver>\n      \
+             <target dev='xvda' bus='xen' removable='on' rotation_rate='1' dpofua='on'/>\n      \
+             <geometry cyls='1' heads='2' secs='3' trans='lba'/>\n      \
+             <serial>S</serial>\n      <wwn>5000c50015ea71ad</wwn>\n      \
+             <vendor>V</vendor>\n      <product>P</product>\n    </disk>\n  </devices>\n";
+        let place = DeviceRef::new("disk", 0);
+        // As libvirt 12.0 accepts them.
+        for (bus, count, expected) in [
+            (DiskBus::Virtio, 10, "statistics geometry"),
+            (
+                DiskBus::Scsi,
+                0,
+                "statistics geometry removable rotation dpofua wwn vendor product",
+            ),
+            (DiskBus::Sata, 0, "statistics geometry rotation product"),
+            (
+                DiskBus::Ide,
+                0,
+                "statistics geometry trans rotation wwn product",
+            ),
+            (DiskBus::Usb, 0, "statistics removable"),
+            (DiskBus::Nvme, 0, "geometry"),
+        ] {
+            let mut domain = domain(everything);
+            domain.set_disk_bus(&place, bus.clone());
+            let disk = domain.device(&place).unwrap();
+            let virtio = [
+                "@queues",
+                "@queue_size",
+                "@iothread",
+                "/iothreads/iothread@id",
+                "@event_idx",
+                "@ioeventfd",
+                "@packed",
+                "@page_per_vq",
+                "@iommu",
+                "@ats",
+            ];
+            let has = |path: &&str| disk.get(&format!("driver{path}")).is_some();
+            assert_eq!(virtio.iter().filter(|path| has(path)).count(), count);
+            let others = [
+                ("statistics", "driver/statistics/statistic@interval"),
+                ("geometry", "geometry@cyls"),
+                ("trans", "geometry@trans"),
+                ("removable", "target@removable"),
+                ("rotation", "target@rotation_rate"),
+                ("dpofua", "target@dpofua"),
+                ("wwn", "wwn"),
+                ("vendor", "vendor"),
+                ("product", "product"),
+            ];
+            let left = others.iter().filter(|(_, path)| disk.get(path).is_some());
+            let left: Vec<_> = left.map(|(name, _)| *name).collect();
+            assert_eq!(left.join(" "), expected, "{bus:?}");
+            // Every bus has these.
+            assert_eq!(disk.get("driver@cache"), Some("none"));
+            assert_eq!(disk.get("driver@discard"), Some("unmap"));
+        }
+    }
+
+    #[test]
+    fn a_disk_gets_its_options_back_with_its_bus() {
+        let new = |device: &str, driver: &str, target: &str, more: &str| {
+            domain(&format!(
+                "  <devices>\n    <disk type='file' device='{device}'>\n      <driver name='qemu'{driver}/>\n      \
+                 <target dev='sda' {target}/>\n      {more}\n    </disk>\n  </devices>\n"
+            ))
+        };
+        let place = DeviceRef::new("disk", 0);
+        let go = |domain: &mut DomainDef, saved: &Element, buses: &[DiskBus]| {
+            for bus in buses {
+                Disk(domain.device_mut(&place).unwrap()).restore_options(saved, bus);
+                domain.set_disk_bus(&place, bus.clone());
+            }
+            domain.device(&place).unwrap().clone()
+        };
+
+        let mut virtio = new("disk", " iothread='1' queues='2'", "bus='virtio'", "");
+        let saved = virtio.device(&place).unwrap().clone();
+        let disk = go(&mut virtio, &saved, &[DiskBus::Sata, DiskBus::Usb]);
+        assert_eq!(disk.get("driver@iothread"), None);
+        let disk = go(&mut virtio, &saved, &[DiskBus::Virtio]);
+        assert_eq!(disk.get("driver@iothread"), Some("1"));
+        assert_eq!(disk.get("driver@queues"), Some("2"));
+
+        // Only what the new bus has, also of an element that went away.
+        let geometry = "<geometry cyls='1' heads='2' secs='3' trans='lba'/>";
+        let mut ide = new("disk", "", "bus='ide' rotation_rate='1'", geometry);
+        let saved = ide.device(&place).unwrap().clone();
+        let disk = go(&mut ide, &saved, &[DiskBus::Usb, DiskBus::Sata]);
+        assert_eq!(disk.get("geometry@cyls"), Some("1"));
+        assert_eq!(disk.get("geometry@trans"), None);
+        assert_eq!(disk.get("target@rotation_rate"), Some("1"));
+        let disk = go(&mut ide, &saved, &[DiskBus::Ide]);
+        assert_eq!(disk.get("geometry@trans"), Some("lba"));
+
+        // What was removed on a bus that has it stays away.
+        let mut scsi = new("disk", "", "bus='scsi' removable='on'", "<wwn>1</wwn>");
+        let saved = scsi.device(&place).unwrap().clone();
+        scsi.device_mut(&place).unwrap().set("wwn", None);
+        let disk = go(&mut scsi, &saved, &[DiskBus::Ide, DiskBus::Scsi]);
+        assert_eq!(disk.get("wwn"), None);
+        assert_eq!(disk.get("target@removable"), Some("on"));
+
+        // A SCSI drive always has removable media, so libvirt refuses to say so.
+        let mut drive = new("cdrom", "", "bus='usb' removable='on'", "");
+        let saved = drive.device(&place).unwrap().clone();
+        let disk = go(&mut drive, &saved, &[DiskBus::Scsi]);
+        assert_eq!(disk.get("target@removable"), None);
     }
 
     #[test]

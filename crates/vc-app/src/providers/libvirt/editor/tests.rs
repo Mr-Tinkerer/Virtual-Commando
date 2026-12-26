@@ -49,7 +49,7 @@ lines &amp; more</description>
     <disk type='network' device='disk'>
       <driver name='qemu' type='raw'/>
       <source protocol='nbd' name='x'><host name='example.org' port='10809'/></source>
-      <target dev='vdb' bus='virtio'/>
+      <target dev='sdb' bus='usb' removable='on'/>
     </disk>
     <controller type='usb' index='0' model='qemu-xhci' ports='15'/>
     <filesystem type='mount' accessmode='mapped'>
@@ -1223,6 +1223,23 @@ fn a_disk_only_offers_what_libvirt_takes() {
     // It can still be turned off.
     assert!(shareable.is_sensitive());
     assert!(shareable.subtitle().unwrap().contains("raw"));
+}
+
+#[gtk::test]
+fn a_disk_gets_back_what_only_its_bus_has() {
+    let setup = Setup::new(Some("disk 2"));
+    let removable = || {
+        let definition = setup.definition();
+        let disk = definition.device(&DeviceRef::new("disk", 2)).unwrap();
+        disk.get("target@removable").map(str::to_owned)
+    };
+    for bus in ["SATA", "IDE"] {
+        choose(&setup.row("Bus"), bus);
+        assert_eq!(removable(), None, "{bus}");
+    }
+    choose(&setup.row("Bus"), "USB");
+    assert_eq!(removable().as_deref(), Some("on"));
+    assert!(!setup.editor.has_changes());
 }
 
 #[gtk::test]

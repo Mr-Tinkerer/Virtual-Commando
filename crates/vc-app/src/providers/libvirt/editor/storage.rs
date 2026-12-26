@@ -467,6 +467,11 @@ fn bus(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef, removable:
                 };
                 let old = name(edit);
                 let size = old.as_deref().and_then(|old| edit.new_disk_size(old));
+                // Changing the bus and going back must not lose anything.
+                let saved = saved_disk(edit, &target);
+                if let (Some(saved), Some(disk)) = (saved, edit.definition.device_mut(&target)) {
+                    Disk(disk).restore_options(&saved, bus);
+                }
                 edit.definition.set_disk_bus(&target, bus.clone());
                 if let (Some(old), Some(new), Some(size)) = (old, name(edit), size) {
                     edit.keep_disk_size(&old);
@@ -475,6 +480,14 @@ fn bus(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef, removable:
             }
         },
     );
+}
+
+/// The disk in the saved settings, if it still has the same image.
+fn saved_disk(edit: &DomainEdit, place: &DeviceRef) -> Option<Element> {
+    let saved = super::follow(place, &edit.definition, edit.original())?;
+    let saved = edit.original().device(&saved)?;
+    let is_same = Disk(saved).source() == Disk(edit.definition.device(place)?).source();
+    is_same.then(|| saved.clone())
 }
 
 fn format_warning(

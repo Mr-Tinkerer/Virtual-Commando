@@ -182,7 +182,69 @@ impl Disk<Element> {
     }
 }
 
+/// The options that libvirt refuses for a disk on `bus`.
+fn options_without(bus: &DiskBus, device: Option<&DiskDevice>) -> Vec<&'static str> {
+    use DiskBus::{Ide, Nvme, Sata, Scsi, Usb, Virtio};
+    let is_drive = matches!(device, Some(DiskDevice::CdRom | DiskDevice::Floppy));
+    let options: [(bool, &[&str]); 8] = [
+        (
+            matches!(bus, Virtio),
+            &[
+                "driver@queues",
+                "driver@queue_size",
+                "driver@iothread",
+                "driver/iothreads",
+                "driver@event_idx",
+                "driver@ioeventfd",
+                "driver@packed",
+                "driver@page_per_vq",
+                "driver@iommu",
+                "driver@ats",
+            ],
+        ),
+        (matches!(bus, Scsi), &["vendor", "target@dpofua"]),
+        (
+            matches!(bus, Scsi | Sata | Ide),
+            &["product", "target@rotation_rate"],
+        ),
+        // libvirt refuses it for SATA too.
+        (matches!(bus, Scsi | Ide), &["wwn"]),
+        (
+            matches!(bus, Usb) || matches!(bus, Scsi) && !is_drive,
+            &["target@removable"],
+        ),
+        // The whole element comes first, because it has the attribute.
+        (!matches!(bus, Usb), &["geometry"]),
+        (matches!(bus, Ide), &["geometry@trans"]),
+        (!matches!(bus, Nvme), &["driver/statistics"]),
+    ];
+    let missing = options.into_iter().filter(|(has, _)| !has);
+    missing.flat_map(|(_, paths)| paths).copied().collect()
+}
+
 impl<E: BorrowMut<Element>> Disk<E> {
+    /// Removes what its bus does not have.
+    pub(crate) fn fit_to_bus(&mut self) {
+        if let Some(bus) = self.bus() {
+            let missing = options_without(&bus, self.device_type().as_ref());
+            self.element_mut().remove_options(missing);
+        }
+    }
+
+    /// Gets back the options that `saved`, the same disk in the saved settings,
+    /// has and that its bus does not have, but `bus` does. For going back to an
+    /// old bus: call it before `DomainDef::set_disk_bus`.
+    pub fn restore_options(&mut self, saved: &Element, bus: &DiskBus) {
+        let Some(old) = self.bus() else {
+            return;
+        };
+        let device = self.device_type();
+        let still_missing = options_without(bus, device.as_ref());
+        let mut options = options_without(&old, device.as_ref());
+        options.retain(|option| !still_missing.contains(option));
+        self.element_mut().restore_options(saved, options);
+    }
+
     /// Points it at something else, or ejects the media with `None`.
     ///
     /// `DiskSource::Other` is only for reading and changes nothing here.

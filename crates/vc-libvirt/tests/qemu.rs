@@ -808,7 +808,34 @@ fn qemu_accepts_what_the_forms_write() {
         });
     }
     for bus in [DiskBus::Sata, DiskBus::Scsi, DiskBus::Usb, DiskBus::Virtio] {
-        settings.edit_now(|vm| vm.set_disk_bus(&DeviceRef::new("disk", 0), bus));
+        settings.edit_now(|vm| {
+            let place = DeviceRef::new("disk", 0);
+            // No bus has all of these. The wrong ones have to go.
+            let disk = vm.device_mut(&place).unwrap();
+            for (path, value) in [
+                ("driver@queues", "2"),
+                ("driver@queue_size", "128"),
+                ("driver@event_idx", "on"),
+                ("driver@ioeventfd", "on"),
+                ("driver@packed", "on"),
+                ("driver@page_per_vq", "on"),
+                ("driver@iommu", "on"),
+                ("driver@ats", "on"),
+                ("target@removable", "on"),
+                ("target@rotation_rate", "1"),
+                ("target@dpofua", "on"),
+                ("geometry@cyls", "100"),
+                ("geometry@heads", "16"),
+                ("geometry@secs", "63"),
+                ("geometry@trans", "lba"),
+                ("wwn", "5000c50015ea71ad"),
+                ("vendor", "ACME"),
+                ("product", "Disk"),
+            ] {
+                disk.set(path, Some(value));
+            }
+            vm.set_disk_bus(&place, bus);
+        });
     }
     for model in [Some("ich9-ehci1"), None, Some("qemu-xhci")] {
         settings.edit_now(|vm| {
