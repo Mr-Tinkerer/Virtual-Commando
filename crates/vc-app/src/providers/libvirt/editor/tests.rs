@@ -672,6 +672,43 @@ fn the_image_list_marks_the_current_one_and_stays_up_to_date() {
 }
 
 #[gtk::test]
+fn a_chosen_image_gets_its_real_format() {
+    let setup = Setup::new(None);
+    let folder = std::env::temp_dir().join(format!("vc-images-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let pick = |name: &str, start: &[u8]| {
+        let mut content = start.to_vec();
+        content.resize(4096, 0);
+        let path = folder.join(name);
+        std::fs::write(&path, content).unwrap();
+        let picked = Rc::new(RefCell::new(None));
+        let list = images::choose(&setup.editor, false, None, {
+            let picked = Rc::clone(&picked);
+            move |_, image| {
+                picked.replace(Some(image.format.to_string()));
+            }
+        });
+        let source = DiskSource::File(path.to_str().unwrap().into());
+        glib::spawn_future_local(async move { list.check_and_pick(source, None).await });
+        wait_until(|| picked.borrow().is_some() || open_dialog().is_some());
+        picked
+    };
+    assert_eq!(pick("a.vhd", b"conectix").borrow().as_deref(), Some("vpc"));
+    assert_eq!(pick("a.img", b"").borrow().as_deref(), Some("raw"));
+    for (response, format) in [
+        ("other", Some("qcow2")),
+        ("named", Some("raw")),
+        ("cancel", None),
+    ] {
+        let picked = pick("b.img", b"QFI\xfb\0\0\0\x03");
+        assert_eq!(*picked.borrow(), None);
+        answer(&open_dialog().expect("a question"), response);
+        assert_eq!(picked.borrow().as_deref(), format);
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[gtk::test]
 fn the_usb_controller_has_a_model_and_ports() {
     let setup = Setup::new(None);
     let place = |setup: &Setup| {

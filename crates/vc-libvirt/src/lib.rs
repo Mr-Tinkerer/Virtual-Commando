@@ -18,6 +18,7 @@ mod error;
 mod event_loop;
 mod events;
 mod host;
+mod image_format;
 mod manage;
 mod open;
 mod options;

@@ -18,7 +18,7 @@ use virtual_commando_core::{
     ConsoleSource, DeletePlan, DeviceActivity, ErrorKind, GuestAddresses, HostInfo, ModelUpdate,
     NewName, PowerAction, ProviderId, RenameFile, Time, Uri, VcError, VmFile, VmId, VmSummary,
 };
-use virtual_commando_xml::{DiskSource, DomainDef, VolumeDef};
+use virtual_commando_xml::{DiskFormat, DiskSource, DomainDef, VolumeDef};
 
 use crate::apply::{self, ApplyReport, DomainEdit};
 use crate::call::Call;
@@ -30,7 +30,7 @@ use crate::provider::PROVIDER_ID;
 use crate::rename;
 use crate::sync::{Message, Shared, Sync};
 use crate::workers::WorkerPool;
-use crate::{console, delete, host, manage, open, qemu_log, ssd};
+use crate::{console, delete, host, image_format, manage, open, qemu_log, ssd};
 
 /// Calls to one host that can run at the same time.
 const WORKERS: usize = 4;
@@ -189,6 +189,21 @@ impl LibvirtConnection {
             let is_local = connect.uri().is_ok_and(|uri| uri.contains(":///"));
             let path = source_path(connect, &source).filter(|_| is_local);
             Ok(path.is_some_and(|path| ssd::is_on_ssd(Path::new(&path))))
+        })
+    }
+
+    /// The format that the content of an image looks like. `None` for an image
+    /// of another computer, or one that this user may not read. Only for an
+    /// image that the user chose just now, see `image_format.rs`.
+    pub fn image_format(
+        &self,
+        source: &DiskSource,
+    ) -> BoxFuture<'static, Result<Option<DiskFormat>, VcError>> {
+        let source = source.clone();
+        self.call(Call::read("read an image's format"), move |connect| {
+            let is_local = connect.uri().is_ok_and(|uri| uri.contains(":///"));
+            let path = source_path(connect, &source).filter(|_| is_local);
+            Ok(path.and_then(|path| image_format::read(Path::new(&path)).ok()))
         })
     }
 

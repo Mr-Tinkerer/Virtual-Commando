@@ -40,8 +40,8 @@ use virtual_commando_libvirt::{
     PoolOption, can_hot_plug,
 };
 use virtual_commando_xml::{
-    Change, Controller, DeviceRef, DiskSource, DomainDef, Item, VolumeDef, Watchdog, WatchdogModel,
-    match_devices, undo, undo_all,
+    Change, Controller, DeviceRef, DiskFormat, DiskSource, DomainDef, Item, VolumeDef, Watchdog,
+    WatchdogModel, match_devices, undo, undo_all,
 };
 
 use self::changes::{Group, Undo};
@@ -544,6 +544,12 @@ impl VcHardwareEditor {
             Ok(answer) => answer.await.unwrap_or(false),
             Err(_) => false,
         }
+    }
+
+    /// What the content of an image looks like, if this app can read it.
+    pub async fn image_format(&self, source: &DiskSource) -> Option<DiskFormat> {
+        let call = self.libvirt(|libvirt| libvirt.image_format(source));
+        call.ok()?.await.ok()?
     }
 
     /// `target` is the name of a disk in the saved settings.

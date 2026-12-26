@@ -99,10 +99,7 @@ fn image(form: &Rc<Form>, place: &DeviceRef, removable: bool) {
                 if let Some(disk) = edit.definition.device_mut(&place) {
                     let mut disk = Disk(disk);
                     disk.set_source(Some(&image.source));
-                    // Without a format, libvirt reads the image as raw, so a
-                    // guest cannot trick the host with what it writes there.
-                    let format = image.format.or(Some(DiskFormat::Raw));
-                    disk.set_format(format);
+                    disk.set_format(Some(image.format.clone()));
                 }
             });
             editor.rebuild();
