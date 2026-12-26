@@ -23,6 +23,7 @@ use crate::domain::definition;
 use crate::error::{FIX_SETTINGS, detail};
 use crate::options::usb_devices;
 use crate::raw;
+use crate::setup::{KvmDevice, kvm_device};
 
 /// `None` when the reason is not one of the usual ones.
 pub fn explain(connect: &Connect, domain: &Domain, error: &Error) -> Option<VcError> {
@@ -200,7 +201,7 @@ fn usb(connect: &Connect, device: &HostDevice<&Element>, place: &DeviceRef) -> O
 
 fn kvm(definition: &DomainDef) -> Option<VcError> {
     let needs_it = definition.element().attribute("type") == Some("kvm");
-    (needs_it && !Path::new("/dev/kvm").exists()).then(|| {
+    (needs_it && kvm_device(Path::new("/")) == KvmDevice::Missing).then(|| {
         failed(gettext(
             "This computer has no hardware acceleration for virtual machines. Turn on virtualization in its firmware settings.",
         ))

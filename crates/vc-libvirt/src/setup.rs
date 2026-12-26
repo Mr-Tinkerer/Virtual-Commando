@@ -106,6 +106,42 @@ impl Fix {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KvmDevice {
+    Usable,
+    /// KVM works, but not for the user of this app.
+    Forbidden,
+    /// The kernel offers no KVM, even if `/dev/kvm` exists.
+    Missing,
+    /// Opening it fails for a reason that says nothing about KVM.
+    Broken,
+}
+
+/// Opens `dev/kvm` below `root`, because the file alone proves nothing:
+/// systemd also creates it for a module that could not be loaded.
+pub(crate) fn kvm_device(root: &Path) -> KvmDevice {
+    let device = root.join("dev/kvm");
+    let Err(error) = fs::File::options().read(true).write(true).open(device) else {
+        return KvmDevice::Usable;
+    };
+    // The kernel checks the permission before it looks for the driver. All
+    // drivers of this kind are listed here.
+    let drivers = root.join("sys/class/misc");
+    let has_driver = !drivers.is_dir() || drivers.join("kvm").exists();
+    let state = kvm_problem(&error, has_driver);
+    tracing::debug!(?state, %error, has_driver, "cannot open /dev/kvm");
+    state
+}
+
+fn kvm_problem(error: &io::Error, has_driver: bool) -> KvmDevice {
+    match error.raw_os_error() {
+        Some(libc::ENOENT | libc::ENODEV | libc::ENXIO) => KvmDevice::Missing,
+        Some(libc::EACCES | libc::EPERM) if has_driver => KvmDevice::Forbidden,
+        Some(libc::EACCES | libc::EPERM) => KvmDevice::Missing,
+        _ => KvmDevice::Broken,
+    }
+}
+
 /// Where to look, so that tests can use a made-up computer.
 struct Computer {
     root: PathBuf,
@@ -140,7 +176,6 @@ impl Computer {
     }
 
     fn kvm(&self) -> Check {
-        let device = self.path("dev/kvm");
         let cpu = fs::read_to_string(self.path("proc/cpuinfo")).unwrap_or_default();
         let has_flag = |flag| cpu.split_whitespace().any(|word| word == flag);
         let name = if has_flag("vmx") {
@@ -150,35 +185,32 @@ impl Computer {
         } else {
             None
         };
-        let (status, detail) = if device.exists() {
-            let opened = fs::File::options().read(true).write(true).open(&device);
-            match opened {
-                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => (
-                    CheckStatus::Warning,
-                    gettext("Available, but not for your own user, so User VMs will be very slow"),
-                ),
-                _ => (
-                    CheckStatus::Ok,
-                    match name {
-                        Some(name) => {
-                            gettext("/dev/kvm is available · {name}").replace("{name}", name)
-                        }
-                        None => gettext("/dev/kvm is available"),
-                    },
-                ),
-            }
-        } else if name.is_some() {
-            (
+        let (status, detail) = match kvm_device(&self.root) {
+            KvmDevice::Usable => (
+                CheckStatus::Ok,
+                match name {
+                    Some(name) => gettext("/dev/kvm is available · {name}").replace("{name}", name),
+                    None => gettext("/dev/kvm is available"),
+                },
+            ),
+            KvmDevice::Forbidden => (
+                CheckStatus::Warning,
+                gettext("Available, but not for your own user, so User VMs will be very slow"),
+            ),
+            KvmDevice::Missing if name.is_some() => (
                 CheckStatus::Failed,
                 gettext("Your processor supports it, but the kernel's KVM module is not loaded"),
-            )
-        } else {
-            (
+            ),
+            KvmDevice::Missing => (
                 CheckStatus::Failed,
                 gettext(
                     "Turn on virtualization in your computer's firmware settings. Until then, VMs are very slow.",
                 ),
-            )
+            ),
+            KvmDevice::Broken => (
+                CheckStatus::Failed,
+                gettext("/dev/kvm exists, but it cannot be opened, so VMs may be very slow"),
+            ),
         };
         Check {
             title: gettext("KVM hardware acceleration"),
@@ -401,6 +433,41 @@ mod tests {
         let ok = computer.0.kvm();
         assert_eq!(ok.status, CheckStatus::Ok);
         assert!(ok.detail.contains("AMD-V"));
+    }
+
+    #[test]
+    fn a_kvm_device_without_a_driver_is_not_available() {
+        // Opening a socket like a file fails with ENXIO, as for a device that
+        // has no driver.
+        let computer = TestComputer::new("kvm-node");
+        let missing = computer.0.kvm();
+        let device = computer.0.path("dev/kvm");
+        fs::create_dir_all(device.parent().unwrap()).unwrap();
+        let _listener = UnixListener::bind(&device).unwrap();
+        assert_eq!(computer.0.kvm(), missing);
+        assert_eq!(missing.status, CheckStatus::Failed);
+
+        // Any other problem is not a green check either.
+        fs::remove_file(&device).unwrap();
+        fs::create_dir(&device).unwrap();
+        let broken = computer.0.kvm();
+        assert_eq!(broken.status, CheckStatus::Failed);
+        assert_ne!(broken.detail, missing.detail);
+    }
+
+    #[test]
+    fn errors_of_the_kvm_device_are_told_apart() {
+        let problem =
+            |code, has_driver| kvm_problem(&io::Error::from_raw_os_error(code), has_driver);
+        for code in [libc::ENOENT, libc::ENODEV, libc::ENXIO] {
+            assert_eq!(problem(code, true), KvmDevice::Missing);
+        }
+        for code in [libc::EACCES, libc::EPERM] {
+            assert_eq!(problem(code, true), KvmDevice::Forbidden);
+            // Nobody may use a device that has no driver.
+            assert_eq!(problem(code, false), KvmDevice::Missing);
+        }
+        assert_eq!(problem(libc::EIO, true), KvmDevice::Broken);
     }
 
     #[test]
