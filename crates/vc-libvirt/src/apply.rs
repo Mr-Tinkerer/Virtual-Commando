@@ -37,7 +37,8 @@ pub struct DomainEdit {
     /// drops them silently.
     pub validate: bool,
     keep: Vec<DeviceRef>,
-    disk_sizes: Vec<(String, u64)>,
+    /// The names of the disks, the images behind them, and the new sizes.
+    disk_sizes: Vec<(String, Option<DiskSource>, u64)>,
     new_volumes: Vec<NewVolume>,
 }
 
@@ -86,20 +87,29 @@ impl DomainEdit {
     /// Makes a disk larger. `target` is its name in the VM, such as `vda`.
     pub fn grow_disk(&mut self, target: &str, bytes: u64) {
         self.keep_disk_size(target);
-        self.disk_sizes.push((target.into(), bytes));
+        let source = source_of(&self.definition, target);
+        self.disk_sizes.push((target.into(), source, bytes));
     }
 
     /// Takes `grow_disk` back.
     pub fn keep_disk_size(&mut self, target: &str) {
-        self.disk_sizes.retain(|(other, _)| other != target);
+        self.disk_sizes.retain(|(other, ..)| other != target);
+    }
+
+    /// Takes `grow_disk` back for disks that were removed or have another
+    /// image by now. Call it after each change of `definition`.
+    pub fn forget_old_disk_sizes(&mut self) {
+        let definition = &self.definition;
+        self.disk_sizes
+            .retain(|(target, source, _)| source_of(definition, target) == *source);
     }
 
     /// What `grow_disk` set.
     pub fn new_disk_size(&self, target: &str) -> Option<u64> {
         let mut sizes = self.disk_sizes.iter();
         sizes
-            .find(|(other, _)| other == target)
-            .map(|(_, size)| *size)
+            .find(|(other, ..)| other == target)
+            .map(|(.., size)| *size)
     }
 
     /// Creates an image for a new disk, if a disk still uses it by then.
@@ -302,7 +312,7 @@ pub fn apply(connect: &Connect, id: &VmId, edit: &DomainEdit) -> Result<ApplyRep
     let disks = edit
         .disk_sizes
         .iter()
-        .map(|(target, bytes)| {
+        .map(|(target, _, bytes)| {
             let result = grow_disk(connect, &domain, &wanted, active, target, *bytes);
             let outcome = result.map_or_else(Outcome::Failed, |()| Outcome::Applied);
             (target.clone(), outcome)
@@ -800,6 +810,11 @@ fn transplant(device: &Element, new: &Element, change: &Change) -> Element {
     result
 }
 
+fn source_of(definition: &DomainDef, target: &str) -> Option<DiskSource> {
+    let mut disks = definition.disks();
+    disks.find(|disk| disk.target() == Some(target))?.source()
+}
+
 fn grow_disk(
     connect: &Connect,
     domain: &Domain,
@@ -824,11 +839,7 @@ fn grow_disk(
             .block_resize(target, bytes, sys::VIR_DOMAIN_BLOCK_RESIZE_BYTES)
             .map_err(virt);
     }
-    let source = definition
-        .disks()
-        .find(|disk| disk.target() == Some(target))
-        .and_then(|disk| disk.source());
-    let volume = match source {
+    let volume = match source_of(definition, target) {
         Some(DiskSource::File(path) | DiskSource::Block(path)) => {
             connect.lookup_storage_vol_by_path(&path)
         }

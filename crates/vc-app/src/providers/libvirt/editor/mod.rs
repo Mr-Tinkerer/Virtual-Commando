@@ -567,6 +567,8 @@ impl VcHardwareEditor {
     pub fn change(&self, change: impl FnOnce(&mut DomainEdit)) {
         if let Some(edit) = &mut *self.imp().edit.borrow_mut() {
             change(edit);
+            // The next disk can get the name of this one.
+            edit.forget_old_disk_sizes();
         }
         self.edited();
     }

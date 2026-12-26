@@ -1259,6 +1259,46 @@ fn a_disk_gets_back_what_only_its_bus_has() {
 }
 
 #[gtk::test]
+fn only_the_same_image_grows() {
+    let setup = Setup::new(Some("disk 0"));
+    let place = DeviceRef::new("disk", 0);
+    let grow = |name: &str| {
+        let row: adw::SpinRow = setup.row("Grow by (GiB)");
+        assert_eq!(row.value(), 0.0);
+        row.set_value(100.0);
+        settle();
+        let size = setup.editor.read(|edit| edit.new_disk_size(name)).unwrap();
+        assert!(size.is_some());
+    };
+    let set_image = |path: &str| {
+        setup.editor.change(|edit| {
+            let disk = edit.definition.device_mut(&place).unwrap();
+            Disk(disk).set_source(Some(&DiskSource::File(path.into())));
+        });
+        settle();
+    };
+    grow("vda");
+    set_image("/images/other.qcow2");
+    assert!(setup.find_row::<adw::SpinRow>("Grow by (GiB)").is_none());
+    set_image("/images/web.qcow2");
+    assert!(!setup.editor.has_changes());
+
+    // Another bus gives the disk another name, but not another image.
+    grow("vda");
+    choose(&setup.row("Bus"), "SATA");
+    let row: adw::SpinRow = setup.row("Grow by (GiB)");
+    assert_eq!(row.value(), 100.0);
+
+    setup.editor.remove(&place);
+    let is_growing = |edit: &DomainEdit| {
+        ["vda", "sda", "sdb", "sdc"]
+            .iter()
+            .any(|name| edit.new_disk_size(name).is_some())
+    };
+    assert_eq!(setup.editor.read(is_growing), Some(false));
+}
+
+#[gtk::test]
 fn a_controller_has_ports_for_every_agent() {
     let setup = Setup::new(None);
     let place = setup.definition().controllers().count();
