@@ -937,6 +937,24 @@ fn a_socket_without_permission_is_explained() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// QEMU's software emulation cannot copy the processor of the host.
+#[test]
+#[ignore = "needs QEMU"]
+fn a_processor_that_needs_kvm_is_explained() {
+    let vm = TestVm::define();
+    let xml = vm.0.xml_desc(sys::VIR_DOMAIN_XML_INACTIVE).unwrap();
+    let mut definition = DomainDef::parse(xml.replace("type='kvm'", "type='qemu'")).unwrap();
+    definition.set_cpu(&CpuModel::HostPassthrough);
+    let connect_directly = Connect::open(Some(uri().as_str())).unwrap();
+    connect_directly
+        .define_domain_xml(&definition.xml())
+        .unwrap();
+    let (connection, _) = connect();
+    let error = block_on(connection.power(&vm.id(), PowerAction::Start)).unwrap_err();
+    let page = error.fix().and_then(|fix| fix.page.as_deref());
+    assert_eq!(page, Some("cpu"), "{error:?}");
+}
+
 /// Restart the libvirt service while this waits.
 /// Runs `qemu-img create` with these arguments.
 fn create_image(arguments: &[&str]) {

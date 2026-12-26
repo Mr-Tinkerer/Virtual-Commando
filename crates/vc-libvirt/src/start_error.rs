@@ -51,7 +51,7 @@ pub fn explain(connect: &Connect, domain: &Domain, error: &Error) -> Option<VcEr
         })
         .or_else(|| kvm(&definition).filter(|_| is_local))
         .or_else(|| no_access(&definition, error.message()))
-        .or_else(|| from_qemu(error.message()));
+        .or_else(|| from_qemu(&without_own_names(&definition, error.message())));
     reason.map(|reason| reason.with_detail(detail(error)))
 }
 
@@ -297,9 +297,58 @@ fn path_in(element: &Element, line: &str) -> Option<String> {
     })
 }
 
+/// The message without the names and paths that the user chose, because they
+/// can be the same as a word that `from_qemu` looks for.
+fn without_own_names(definition: &DomainDef, message: &str) -> String {
+    fn collect(element: &Element, found: &mut Vec<String>) {
+        let text = element.text();
+        let values = element.attributes().map(|(_, value)| value);
+        for value in values.chain([text.trim()]) {
+            // Devices of the host and programs have names that say something.
+            if value.starts_with('/') {
+                if value != "/" && !value.starts_with("/dev") && element.name() != "binary" {
+                    found.push(value.to_owned());
+                }
+            } else if !value.is_empty() && matches!(element.name(), "name" | "source") {
+                found.push(format!("'{value}'"));
+            }
+        }
+        element.elements().for_each(|child| collect(child, found));
+    }
+    let mut own = Vec::new();
+    collect(definition.element(), &mut own);
+    // A folder can be the start of another path.
+    own.sort_by_key(|value| std::cmp::Reverse(value.len()));
+    own.iter()
+        .fold(message.to_owned(), |text, value| text.replace(value, "…"))
+}
+
+/// Whether the message is about this program. Other words can contain its
+/// name, such as “passthrough”, and so can names of files and folders.
+fn is_about(message: &str, program: &str) -> bool {
+    let is_name = |c: char| c.is_alphanumeric() || "_-.".contains(c);
+    let is_word = message.match_indices(program).any(|(start, _)| {
+        let before = message[..start].chars().next_back();
+        let mut after = message[start + program.len()..].chars();
+        let ends = match after.next() {
+            Some('.') => !after.next().is_some_and(is_name),
+            next => !next.is_some_and(|c| is_name(c) || c == '/'),
+        };
+        ends && !before.is_some_and(|c| is_name(c) || c == '=')
+    });
+    // The folders for the sockets, data and logs of the programs that libvirt
+    // starts.
+    let folders = ["libvirt", "libvirt/qemu", "libvirt/qemu/run", "var/log"];
+    is_word
+        || folders
+            .iter()
+            .any(|folder| message.contains(&format!("/{folder}/{program}/")))
+}
+
 /// libvirt runs QEMU in English, so its messages are always the same.
 fn from_qemu(message: &str) -> Option<VcError> {
     let has = |text| message.contains(text);
+    let is_about = |program| is_about(message, program);
     let text = if has("spice graphics are not supported") {
         gettext(
             "QEMU on this computer has no support for SPICE, which shows the screen of this virtual machine. Install the package for it. On Ubuntu and Debian, that is qemu-system-modules-spice.",
@@ -312,13 +361,24 @@ fn from_qemu(message: &str) -> Option<VcError> {
         gettext(
             "QEMU may not open one of the disk images. Images in your home folder often have this problem. Move it to a storage pool, such as /var/lib/libvirt/images.",
         )
-    } else if has("virtiofsd") || has("id=chr-vu-fs") {
+    } else if has("CPU mode '") && has("is not supported by hypervisor") {
+        let error = failed(gettext(
+            "This computer cannot provide the kind of processor that the virtual machine uses.",
+        ));
+        return Some(error.with_fix(FixIt {
+            id: FIX_SETTINGS,
+            text: gettext(
+                "Choose another one under “Processor”, such as “Default”. “Same as the host” only works with hardware acceleration (KVM).",
+            ),
+            page: Some("cpu".into()),
+        }));
+    } else if is_about("virtiofsd") || has("id=chr-vu-fs") {
         return Some(settings(
             gettext("The program for shared folders (virtiofsd) stopped with a problem."),
             gettext("Check that the folder exists, or choose the method “9p”."),
             &DeviceRef::new("filesystem", 0),
         ));
-    } else if has("passt") {
+    } else if is_about("passt") {
         return Some(settings(
             gettext("The program for user mode networking (passt) stopped with a problem."),
             gettext("Choose “slirp” as the program, or another connection."),
@@ -352,7 +412,7 @@ fn from_qemu(message: &str) -> Option<VcError> {
             gettext("Choose the model “PCI” for the others."),
             &DeviceRef::new("serial", 4),
         ));
-    } else if has("swtpm") {
+    } else if is_about("swtpm") || is_about("swtpm_setup") {
         return Some(settings(
             gettext("The program for the emulated TPM (swtpm) reported a problem."),
             gettext("Check where the TPM stores its data and its profile under Advanced."),
@@ -603,6 +663,61 @@ mod tests {
         assert_eq!(from_qemu(&socket("other")), None);
     }
 
+    /// The messages are from QEMU 10.2 and libvirt 12.0.
+    #[test]
+    fn similar_words_and_own_names_are_no_reason() {
+        for message in [
+            "host doesn't support passthrough of host PCI devices",
+            "Cannot access backing file '/data/passt/base.qcow2' of storage file",
+            "unable to open /data/swtpm.img: No such file or directory",
+            "-name guest=virtiofsd,debug-threads=on: something new",
+        ] {
+            assert_eq!(from_qemu(message), None, "{message}");
+        }
+        for (message, wanted) in [
+            ("Could not start 'passt': exitstatus: 1", "interface 0"),
+            ("Could not get process ID of passt", "interface 0"),
+            (
+                "-netdev stream,addr.path=/run/libvirt/qemu/passt/1-a-net0.socket: Failed to connect",
+                "interface 0",
+            ),
+            ("virtiofsd died unexpectedly", "filesystem 0"),
+            (
+                "cannot create directory '/var/lib/libvirt/swtpm/a/tpm2': No space left on device",
+                "tpm 0",
+            ),
+            ("swtpm died and reported: something", "tpm 0"),
+            ("Child process (/usr/bin/swtpm socket) failed", "tpm 0"),
+        ] {
+            let error = from_qemu(message).unwrap();
+            assert_eq!(page(&error), Some(wanted), "{message}");
+        }
+
+        let definition = DomainDef::parse(
+            "<domain><name>swtpm</name><devices>\
+             <disk><source file='/data/OpenGL/passt'/></disk>\
+             <filesystem><source dir='/data'/></filesystem>\
+             <interface><source network='virtiofsd'/><backend type='passt'/></interface>\
+             <graphics><gl rendernode='/dev/dri/renderD128'/></graphics>\
+             </devices></domain>",
+        )
+        .unwrap();
+        let check = |message: &str| from_qemu(&without_own_names(&definition, message));
+        for message in [
+            "domain 'swtpm' has a new problem",
+            "Could not read '/data/OpenGL/passt': Input/output error",
+            "network 'virtiofsd' has a new problem",
+        ] {
+            assert_eq!(check(message), None, "{message}");
+        }
+        for (message, wanted) in [
+            ("Could not start 'passt': exitstatus: 1", "interface 0"),
+            ("cannot open '/dev/dri/renderD128'", "graphics 0"),
+        ] {
+            assert_eq!(page(&check(message).unwrap()), Some(wanted), "{message}");
+        }
+    }
+
     #[test]
     fn messages_of_qemu_are_explained() {
         let lock = "Failed to get \"write\" lock\nIs another process using the image [a.qcow2]?";
@@ -615,6 +730,10 @@ mod tests {
             (
                 "Could not run '/usr/bin/swtpm_setup'. exitstatus: 1",
                 "tpm 0",
+            ),
+            (
+                "unsupported configuration: CPU mode 'host-passthrough' for x86_64 qemu domain on x86_64 host is not supported by hypervisor",
+                "cpu",
             ),
             ("Unknown audio driver `pipewire'. Perhaps", "audio 0"),
             ("need rutabaga or udmabuf for blob resources", "video 0"),
