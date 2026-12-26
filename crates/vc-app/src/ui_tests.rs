@@ -13,6 +13,7 @@ mod password;
 mod vm_actions;
 mod vm_details;
 
+use std::cell::Cell;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -26,10 +27,12 @@ use gtk::{gio, glib};
 use virtual_commando_core::job::{self, JobSpec, JobStep};
 use virtual_commando_core::test_support::{FakeConnection, FakeProvider};
 use virtual_commando_core::{
-    Capabilities, ErrorDetail, ErrorKind, FixIt, ProviderRegistry, Uri, VcError, VmId, VmState,
+    AddressSource, Capabilities, ErrorDetail, ErrorKind, FixIt, GuestAddresses, ProviderRegistry,
+    Uri, VcError, VmId, VmState,
 };
 
-use crate::library::{ConnectionState, Library, Node, VcConnection, items};
+use crate::library::{ConnectionState, Library, Node, VcConnection, VcVm, items};
+use crate::library_page::VcLibraryPage;
 use crate::main_view::VcMainView;
 use crate::preferences::VcPreferences;
 use crate::providers::setup::{Check, CheckStatus, Fix};
@@ -425,6 +428,87 @@ fn changes_on_the_host_reach_home() {
     settings::app().set_string("vm-view", "list").unwrap();
     wait_until(|| has_text(&home, "Operating System"));
     assert!(has_text(&home, "Running"));
+}
+
+#[gtk::test]
+fn the_table_stays_sorted_when_vms_change() {
+    set_up();
+    settings::app().set_string("vm-view", "list").unwrap();
+    let app = App::new(FakeProvider::full_capabilities());
+    app.start();
+    let [a, b, c] = ["a", "b", "c"].map(|name| app.host.add_vm(name, VmState::Off));
+    settle();
+    let home = app.view.imp().tab_view.nth_page(0).child();
+    let page = home.first_child().and_downcast::<VcLibraryPage>();
+    let page = page.expect("Home");
+    let table = page.imp().table.get();
+    let model = table.model().expect("set up");
+    let names = || -> Vec<String> {
+        let vms = (0..model.n_items()).map(|index| model.item(index));
+        vms.map(|vm| vm.and_downcast::<VcVm>().unwrap().display_name())
+            .collect()
+    };
+    let sort_by = |title: &str| {
+        let columns = table.columns();
+        let mut columns = columns.iter::<gtk::ColumnViewColumn>().flatten();
+        let column = columns.find(|column| column.title().as_deref() == Some(title));
+        assert!(column.is_some());
+        table.sort_by_column(column.as_ref(), gtk::SortType::Ascending);
+    };
+    let moves = Rc::new(Cell::new(0));
+    model.connect_items_changed(glib::clone!(
+        #[strong]
+        moves,
+        move |_, _, _, _| moves.set(moves.get() + 1)
+    ));
+
+    sort_by("State");
+    app.host.change_vm(&c, |vm| vm.state = VmState::Running);
+    settle();
+    assert_eq!(names(), ["c", "a", "b"]);
+    // Those with the same state stay sorted by name.
+    app.host.change_vm(&b, |vm| vm.state = VmState::Running);
+    settle();
+    assert_eq!(names(), ["b", "c", "a"]);
+    app.host.change_vm(&b, |vm| vm.state = VmState::Off);
+    settle();
+    assert_eq!(names(), ["c", "a", "b"]);
+
+    // Other changes don't touch the rows.
+    moves.set(0);
+    app.host.change_vm(&a, |vm| vm.memory = Some(1 << 40));
+    settle();
+    assert_eq!(moves.get(), 0);
+
+    sort_by("Memory");
+    assert_eq!(names().last().map(String::as_str), Some("a"));
+    app.host.change_vm(&a, |vm| vm.memory = Some(1));
+    app.host.change_vm(&b, |vm| vm.memory = Some(2));
+    app.host.change_vm(&c, |vm| vm.memory = Some(3));
+    settle();
+    assert_eq!(names(), ["a", "b", "c"]);
+
+    // The addresses are only read after the table was sorted.
+    app.host.change_vm(&a, |vm| vm.state = VmState::Running);
+    settle();
+    sort_by("IP Address");
+    let vm = |id| app.connection.vm(id).expect("the VM");
+    for (id, address) in [(&a, "192.0.2.3"), (&c, "192.0.2.2")] {
+        let addresses = GuestAddresses {
+            addresses: vec![address.parse().unwrap()],
+            source: AddressSource::DhcpLease,
+        };
+        app.host.set_addresses(id, addresses);
+        vm(id).read_addresses();
+        wait_until(|| vm(id).addresses().is_some());
+    }
+    settle();
+    assert_eq!(names(), ["b", "c", "a"]);
+
+    // A VM that is gone from the table no longer matters to it.
+    app.host.remove_vm(&b);
+    settle();
+    assert_eq!(names(), ["c", "a"]);
 }
 
 #[gtk::test]

@@ -3,7 +3,7 @@
 
 //! The VMs as a table with columns to sort by.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -100,6 +100,55 @@ pub fn set_up(table: &gtk::ColumnView, vms: &gio::ListStore) {
 
     let sorted = gtk::SortListModel::new(Some(vms.clone()), table.sorter());
     table.set_model(Some(&gtk::NoSelection::new(Some(sorted))));
+    keep_sorted(table, vms);
+}
+
+/// A sort model does not see that a VM in it changed, so this tells it. Rows
+/// that are in the right place already stay as they are.
+fn keep_sorted(table: &gtk::ColumnView, vms: &gio::ListStore) {
+    let is_queued = Rc::new(Cell::new(false));
+    // Many VMs can change at once.
+    let queue = move |table: &gtk::ColumnView| {
+        if is_queued.replace(true) {
+            return;
+        }
+        glib::spawn_future_local(glib::clone!(
+            #[weak]
+            table,
+            #[strong]
+            is_queued,
+            async move {
+                is_queued.set(false);
+                if let Some(sorter) = table.sorter() {
+                    sorter.changed(gtk::SorterChange::Different);
+                }
+            }
+        ));
+    };
+    // One for each VM in `vms`, in the same order.
+    let handlers = RefCell::new(Vec::new());
+    vms.connect_items_changed(glib::clone!(
+        #[weak]
+        table,
+        move |vms, position, removed, added| {
+            let new = (position..position + added).map(|index| {
+                let vm = vms.item(index).and_downcast::<VcVm>().expect("a VM");
+                let queue = queue.clone();
+                // Gone with the table, because the VM can live longer.
+                let changed = glib::closure_local!(
+                    #[watch]
+                    table,
+                    move |_: VcVm| queue(table)
+                );
+                let handler = vm.connect_closure("changed", false, changed);
+                (vm, handler)
+            });
+            let old = position as usize..(position + removed) as usize;
+            for (vm, handler) in handlers.borrow_mut().splice(old, new) {
+                vm.disconnect(handler);
+            }
+        }
+    ));
 }
 
 fn text(text: &str) -> gtk::Label {
