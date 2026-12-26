@@ -840,7 +840,7 @@ impl VcLogsPage {
         let dialog = adw::AlertDialog::new(
             Some(&gettext("Delete All Logs?")),
             Some(&gettext(
-                "This deletes the logs of all sessions, and what was logged so far in this one.",
+                "This deletes the logs of all sessions, and what was logged so far in this one. Only a description of this session stays, such as the versions and the names of virtual machines. Reports need it to hide those names.",
             )),
         );
         dialog.add_responses(&[

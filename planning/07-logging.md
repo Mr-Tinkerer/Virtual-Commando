@@ -141,7 +141,7 @@ Spans don't cross threads and awaits by themselves. Three places take care of th
 - One file per run, named after its start: `2026-12-24T21-02-11Z.log`.
 - **A run is never cut,** so that a report of it is complete (the owner decided this, 2026-12-24).
 - **Limits:** 10 runs and 100 MB for all of them together, with the unlocked logs of QEMU (7.3). When there is more, the oldest runs are deleted whole, at the start and while the app runs. Polling only logs at `trace`, so a normal run stays far below that.
-- **If a single run reaches 100 MB,** which takes Detailed Logging for a long time or a bug, it stops writing `debug` and `trace`. Steps, changes and problems go on. A line says so, and the Logs page and the report repeat it.
+- **If a single run reaches 100 MB,** which takes Detailed Logging for a long time or a bug, it stops writing `debug` and `trace`. Steps, changes and problems go on, and so do new records that describe the session (4.3). A line says so, and the Logs page and the report repeat it.
 - Files are deleted on the log thread.
 - If the folder can't be written, or the disk is full, the app goes on without the file. The Logs page says so.
 
@@ -173,6 +173,7 @@ Plain text that a person can read, and that we can read back for the Logs page. 
 - The channel holds 10,000 records. If it is full, records are dropped and counted, and the count is logged.
 - The newest 5,000 records also stay in memory. The Logs page reads those. The file is only opened in `startup`, so that a second launch, which only wakes the first one, doesn't leave a file behind.
 - `panic::set_hook` logs message, place, thread and backtrace, then waits up to 1 s for the writer.
+- **Descriptions of the session** (`DESCRIPTIONS` in `file.rs`) say what it runs on and what names are of: `started`, `checked`, `connected`, `VM found`, `VM names`, `network found` and so on. Most come only once, and a report needs them to hide names. The log thread keeps each different one. Delete Logs… empties the file and puts them back, with their old times. A run that has reached the limit still gets new ones.
 
 ### 4.4 Terminal, journal and level
 
@@ -218,7 +219,7 @@ A tab like Networks and Storage. There are five ways to it:
 - **Earlier runs** are in the dropdown on the left. A run that didn't end properly is marked there.
 - **New lines appear at the bottom,** and the page follows them unless the user has scrolled up.
 - **Right-click or Ctrl+C** copies the chosen lines as they are in the file.
-- **Menu:** Detailed Logging, Open Log Folder, Delete Logs…, and Save Report where the window is too narrow for its button.
+- **Menu:** Detailed Logging, Open Log Folder, Delete Logs… (what stays is in 4.3), and Save Report where the window is too narrow for its button.
 - Times are in the user's time zone.
 - The English title in the file is also the key of its translation, so an unknown one, from another version, is shown as it is. `action` only picks the icon.
 - It is a `GtkListView`, with files read and parsed on a worker thread, because "Everything" can have tens of thousands of rows.
@@ -373,7 +374,7 @@ The path for system VMs, `/var/log/libvirt/qemu/<name>.log`, is checked on Ubunt
 - GLib and GTK messages come in through `glib::log_set_writer_func`, which can only be set once per process. The UI tests, which make GTK criticals fatal, don't set it.
 - `logging/` and the report have no GTK, except for the GLib writer, so their tests need no display.
 - **New dependencies:** `regex` for the stand-ins, and `glib-unix` for `SIGTERM`. Both licenses are on the list of doc 05.
-- **"VM found", "VM names", "VM hardware", "network found" and "pool found"** are records at `debug` after each connection. The report takes the types of the stand-ins and the summary of the VM from them.
+- **"VM found", "VM names", "VM hardware", "network found" and "pool found"** are records at `debug` after each connection. The report takes the types of the stand-ins and the summary of the VM from them. A new record of this kind has to be added to `DESCRIPTIONS` in `file.rs` (4.3).
 - **Fields called `vm`, `title`, `display_name` and `folder`** are always taken for names that have to be hidden, so don't use them for anything else. `names` belongs to the changes of the editor and to `VM names` (section 6).
 
 ## 9. Order of work
@@ -404,6 +405,7 @@ AGENTS.md says that every new or changed feature is part of the logs, and names 
 
 - **Format:** writing and reading back gives the same record, with `proptest` for line breaks, quotes and odd characters.
 - **Limits:** the 11th run removes the oldest file, and so does passing 100 MB. A long run stays whole. A run that reaches the limit alone still logs steps and problems. A folder that can't be written doesn't stop the app.
+- **Descriptions of the session** are in the file after Delete Logs and after the limit, and a report made from it hides the names.
 - **Report:** it has every record of the session's file, also when that has more than the 5,000 records in memory and while filters are set on the page.
 - **Steps:** on `test:///`, starting a VM that already runs gives an error whose lines all have the step's number, also with two steps at the same time.
 - **Panics** on the main, worker and job threads are in the file.

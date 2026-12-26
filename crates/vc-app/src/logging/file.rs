@@ -5,7 +5,7 @@
 //! for each run of the app (planning/07-logging.md, section 4). Only the thread
 //! `vc-log` touches the files, so nobody else waits for the disk.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -29,6 +29,24 @@ pub const UNLOCKED: &str = "log unlocked";
 pub const GONE: &str = "log gone";
 /// The area of all that comes from QEMU.
 pub const QEMU: &str = "qemu";
+
+/// Records that say what this session runs on and what names are of. Each comes
+/// only once or after a connection, and without them a report cannot hide the
+/// names in later records (`private.rs`) or say which versions were used. They
+/// stay when the logs are deleted, and are in the file of a very long run too.
+const DESCRIPTIONS: &[(&str, &str)] = &[
+    ("app", "started"),
+    ("first_run", "checked"),
+    ("libvirt", "connected"),
+    ("libvirt", "VM found"),
+    ("libvirt", "VM hardware"),
+    ("libvirt", "VM names"),
+    ("libvirt", "VM renamed"),
+    ("rename_dialog", "renaming"),
+    ("libvirt", "network found"),
+    ("libvirt", "network missing"),
+    ("libvirt", "pool found"),
+];
 
 /// How many records can wait for the disk.
 const QUEUE: usize = 10_000;
@@ -126,6 +144,8 @@ impl Log {
                     }
                 }),
                 next: 0,
+                descriptions: Vec::new(),
+                described: HashSet::new(),
                 waiting: String::new(),
                 open: None,
             }
@@ -197,7 +217,8 @@ impl Log {
         self.ask(|answer| Message::Unlock(finder, answer))?
     }
 
-    /// Deletes the other runs, and all records of this one. Blocks.
+    /// Deletes the other runs, and all records of this one except for the
+    /// `DESCRIPTIONS`. Blocks.
     pub fn delete_all(&self) -> io::Result<()> {
         self.ask(Message::Delete)?
     }
@@ -287,6 +308,10 @@ type Change<'a> = &'a mut dyn FnMut(&mut Recent);
 struct Writer {
     recent: Box<dyn Fn(Change) + Send>,
     next: u64,
+    /// The `DESCRIPTIONS` so far, each only once.
+    descriptions: Vec<Numbered>,
+    /// The areas and texts of `descriptions`.
+    described: HashSet<(String, String)>,
     /// Text that is not in the file yet.
     waiting: String,
     /// `None` until the app is known to be the only one.
@@ -343,12 +368,23 @@ impl Writer {
         (self.recent)(&mut change);
     }
 
-    fn add(&mut self, number: u64, record: &Record) {
+    fn add(&mut self, number: u64, record: &Arc<Record>) {
         self.next = number + 1;
+        let is_new = self.describe(number, record);
         let is_full = self.open.as_ref().is_some_and(|open| open.is_full);
-        if !is_full || record.level <= Level::INFO {
+        if !is_full || is_new || record.level <= Level::INFO {
             self.waiting.push_str(&record.to_string());
         }
+    }
+
+    /// Keeps it if it describes the session. Returns whether that was new.
+    fn describe(&mut self, number: u64, record: &Arc<Record>) -> bool {
+        let is_description = DESCRIPTIONS.contains(&(&record.area, &record.message));
+        let is_new = is_description && self.described.insert((record.area.clone(), record.text()));
+        if is_new {
+            self.descriptions.push((number, Arc::clone(record)));
+        }
+        is_new
     }
 
     fn write(&mut self) {
@@ -441,9 +477,10 @@ impl Writer {
     }
 
     fn delete_all(&mut self) -> io::Result<()> {
-        self.waiting.clear();
+        let descriptions = self.descriptions.iter();
+        self.waiting = descriptions.map(|(_, record)| record.to_string()).collect();
         self.change(|recent| {
-            recent.records.clear();
+            recent.records = self.descriptions.iter().cloned().collect();
             recent.is_full = false;
             recent.replaced();
         });
@@ -454,8 +491,11 @@ impl Writer {
         open.size = 0;
         open.is_full = false;
         open.check_at = CHECK_EVERY.min(open.limits.bytes);
-        for run in runs(&open.folder)? {
-            if run.path != open.path && !run.is_running {
+        let (folder, path) = (open.folder.clone(), open.path.clone());
+        // A crash must not leave the file without them.
+        self.write();
+        for run in runs(&folder)? {
+            if run.path != path && !run.is_running {
                 fs::remove_file(run.path)?;
             }
         }
@@ -892,6 +932,70 @@ mod tests {
         assert_eq!(records.last().unwrap().message, "a step");
     }
 
+    /// Descriptions of a session, as the app writes them.
+    const DESCRIBED: &str = r#"2026-12-24T10:00:00.000Z INFO  - app: started version=0.1.0 pid=4242
+2026-12-24T10:00:00.100Z INFO  - first_run: checked status=Ok name="libvirt service"
+2026-12-24T10:00:00.200Z INFO  - libvirt: connected uri=qemu:///system libvirt=12.0.0
+2026-12-24T10:00:00.300Z DEBUG - libvirt: VM found vm=puffin title="Puffin Title" os=http://microsoft.com/win/11
+2026-12-24T10:00:00.300Z DEBUG - libvirt: VM hardware vm=puffin vcpus=2
+2026-12-24T10:00:00.300Z DEBUG - libvirt: VM names vm=puffin names="host:walrus-nas"
+2026-12-24T10:00:00.400Z DEBUG - libvirt: network found name=marmot-net kind=nat
+2026-12-24T10:00:00.400Z DEBUG - libvirt: pool found name=otter-pool kind=dir
+"#;
+
+    fn add_described(log: &Log) -> Vec<Record> {
+        let described = Record::parse_all(DESCRIBED);
+        assert_eq!(described.len(), 8);
+        described.iter().for_each(|record| log.add(record.clone()));
+        described
+    }
+
+    /// A report must hide all names in it.
+    fn check_report(records: Vec<Record>) {
+        let mut records: Vec<_> = records.into_iter().map(Arc::new).collect();
+        records.push(Arc::new(info(
+            "“Puffin Title”: network 'marmot-net' is not active, no otter-pool on walrus-nas",
+        )));
+        assert_eq!(super::super::report::process_id(&records), Some(4242));
+        let now = Time::now();
+        let end = End::StillRunning;
+        let report = super::super::report::text(&records, &[], true, now, end, None);
+        for name in ["uffin", "marmot", "otter", "walrus"] {
+            assert!(!report.contains(name), "{name} is in {report}");
+        }
+        let expected = [
+            "version: 0.1.0",
+            "libvirt: 12.0.0",
+            "Checks of this",
+            "win11-1",
+        ];
+        for text in expected {
+            assert!(report.contains(text), "{text} is not in {report}");
+        }
+    }
+
+    #[test]
+    fn a_very_long_run_still_says_what_names_are_of() {
+        let folder = TestFolder::new("full-names");
+        let limits = Limits {
+            runs: 10,
+            bytes: 1000,
+        };
+        let (log, _) = open(&folder, limits);
+        log.add(info(&"x".repeat(1000)));
+        log.flush(PATIENCE);
+        assert!(log.is_full());
+        let described = add_described(&log);
+        // After a new connection.
+        add_described(&log);
+        log.flush(PATIENCE);
+        let records = read(&log.path().unwrap());
+        assert_eq!(records[2..10], described);
+        let is_detail = |record: &&Record| record.level == Level::DEBUG;
+        assert_eq!(records.iter().filter(is_detail).count(), 5, "only once");
+        check_report(records);
+    }
+
     #[test]
     fn without_a_folder_the_app_goes_on() {
         let folder = TestFolder::new("broken");
@@ -1001,5 +1105,29 @@ mod tests {
         assert_eq!(folder.names().len(), 1);
         assert_eq!(messages(&read(&log.path().unwrap())), ["new"]);
         assert_eq!(log.since(0).len(), 1);
+    }
+
+    #[test]
+    fn deleting_keeps_what_describes_this_session() {
+        let folder = TestFolder::new("delete-described");
+        let (log, _) = open(&folder, Limits::default());
+        let described = add_described(&log);
+        log.add(info("old"));
+        // After a new connection.
+        add_described(&log);
+        // The second time, there is nothing but them.
+        for _ in 0..2 {
+            log.delete_all().unwrap();
+            assert_eq!(read(&log.path().unwrap()), described);
+            let recent = log.since(0).into_iter();
+            let recent: Vec<_> = recent.map(|(_, record)| (*record).clone()).collect();
+            assert_eq!(recent, described);
+        }
+        log.add(info("new"));
+        let next = log.flush(PATIENCE).unwrap();
+        assert!(log.since(next).is_empty(), "the numbers go on");
+        let records = read(&log.path().unwrap());
+        assert_eq!(records.last().unwrap().message, "new");
+        check_report(records);
     }
 }
