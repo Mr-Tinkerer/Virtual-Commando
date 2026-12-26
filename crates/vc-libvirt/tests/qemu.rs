@@ -1023,6 +1023,36 @@ fn qemu_accepts_what_the_forms_write() {
     });
 }
 
+#[test]
+#[ignore = "needs QEMU"]
+fn memory_modules_are_not_added_to_the_new_size() {
+    const MIB: u64 = 1 << 20;
+    let vm = TestVm::define();
+    let xml = vm.0.xml_desc(sys::VIR_DOMAIN_XML_INACTIVE).unwrap();
+    let xml = xml
+        .replace("<memory ", "<maxMemory slots='4' unit='GiB'>4</maxMemory><memory ")
+        .replace(
+            "<devices>",
+            "<cpu><numa><cell id='0' cpus='0' memory='1' unit='GiB'/></numa></cpu><devices>\
+             <memory model='dimm'><target><size unit='MiB'>128</size><node>0</node></target></memory>",
+        );
+    let connect_directly = Connect::open(Some(uri().as_str())).unwrap();
+    connect_directly.define_domain_xml(&xml).unwrap();
+    let (connection, _model) = connect();
+    let settings = Settings {
+        vm: &vm,
+        connection,
+    };
+    let read = || block_on(settings.libvirt().edit(&vm.id())).unwrap();
+    assert_eq!(read().definition.max_memory(), Some(1152 * MIB));
+    for size in [1280, 1536, 512] {
+        settings.edit_now(|vm| vm.set_memory(size * MIB, size * MIB));
+        let definition = read().definition;
+        assert_eq!(definition.memory(), Some(size * MIB));
+        assert_eq!(definition.max_memory(), Some(size * MIB));
+    }
+}
+
 /// The firmware of some distributions, such as Arch, is built without messages.
 /// Then this only checks the address.
 #[test]

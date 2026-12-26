@@ -955,9 +955,27 @@ impl DomainDef {
             .or_else(|| self.max_memory())
     }
 
-    /// Both are in bytes, and `max` is at least `current`.
+    /// What all memory modules have together, in bytes. libvirt counts them as
+    /// part of the maximum.
+    fn module_memory(&self) -> u64 {
+        self.devices()
+            .filter(|device| device.name() == "memory")
+            .filter_map(|module| read_size(module.find("target/size")?, "KiB"))
+            .fold(0, u64::saturating_add)
+    }
+
+    /// Both are in bytes, and `max` is at least `current`. With memory
+    /// modules, it is also large enough to leave some memory besides them.
     pub fn set_memory(&mut self, current: u64, max: u64) {
-        let max = max.max(current);
+        const LEAST_BESIDES_MODULES: u64 = 64 << 20;
+        let modules = self.module_memory();
+        let mut max = max.max(current);
+        if modules > 0 {
+            let least = modules.saturating_add(LEAST_BESIDES_MODULES);
+            // It may have had less before.
+            let old = self.max_memory().filter(|&old| old > modules);
+            max = max.max(old.map_or(least, |old| old.min(least)));
+        }
         write_size(self.top_level("memory"), max, "KiB");
         write_size(self.top_level("currentMemory"), current, "KiB");
         let root = self.element_mut();
@@ -967,12 +985,12 @@ impl DomainDef {
         {
             write_size(limit, max, "KiB");
         }
-        // libvirt adds up the NUMA cells and ignores <memory>. How to divide
-        // it is only clear when there is one.
+        // libvirt adds up the NUMA cells and the modules, and ignores
+        // <memory>. How to divide it is only clear when there is one cell.
         if let Some(numa) = root.find_mut("cpu/numa") {
             let mut cells: Vec<_> = numa.all_mut("cell").collect();
             if let [cell] = cells.as_mut_slice() {
-                cell.set_attribute("memory", &max.div_ceil(1024).to_string());
+                cell.set_attribute("memory", &(max - modules).div_ceil(1024).to_string());
                 cell.set_attribute("unit", "KiB");
             }
         }
@@ -2112,6 +2130,43 @@ mod tests {
         assert!(domain.xml().contains("<memory unit='GiB'>8</memory>"));
         domain.set_memory(9 << 30, 1 << 30);
         assert_eq!(domain.max_memory(), Some(9 << 30));
+    }
+
+    #[test]
+    fn memory_modules_are_part_of_the_memory() {
+        const MIB: u64 = 1 << 20;
+        let mut domain = domain(
+            "<maxMemory slots='16' unit='KiB'>4194304</maxMemory>\
+             <memory unit='KiB'>1310720</memory>\
+             <cpu><numa><cell id='0' cpus='0' memory='1' unit='GiB'/></numa></cpu>\
+             <devices>\
+             <memory model='dimm'><target><size unit='MiB'>128</size></target></memory>\
+             <memory model='virtio-mem'><target><size>131072</size></target></memory>\
+             </devices>",
+        );
+        let cell = |domain: &DomainDef| {
+            let cell = domain.element().find("cpu/numa/cell").unwrap();
+            assert_eq!(cell.attribute("unit"), Some("KiB"));
+            cell.attribute("memory").unwrap().parse::<u64>().unwrap() / 1024
+        };
+        for _ in 0..2 {
+            domain.set_memory(1536 * MIB, 1536 * MIB);
+            assert_eq!(domain.memory(), Some(1536 * MIB));
+            assert_eq!(domain.max_memory(), Some(1536 * MIB));
+            assert_eq!(cell(&domain), 1280);
+        }
+
+        // The modules alone are not enough.
+        domain.set_memory(64 * MIB, 64 * MIB);
+        assert_eq!(domain.memory(), Some(64 * MIB));
+        assert_eq!(domain.max_memory(), Some(320 * MIB));
+        assert_eq!(cell(&domain), 64);
+
+        // A VM that has less keeps it.
+        domain.set_only_max_memory(272 * MIB);
+        domain.set_memory(128 * MIB, 272 * MIB);
+        assert_eq!(domain.max_memory(), Some(272 * MIB));
+        assert_eq!(cell(&domain), 16);
     }
 
     #[test]

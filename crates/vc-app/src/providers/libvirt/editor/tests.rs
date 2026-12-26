@@ -618,6 +618,22 @@ fn sliders_and_numbers_show_the_same() {
 }
 
 #[gtk::test]
+fn the_memory_is_never_less_than_its_modules() {
+    let setup = Setup::new(Some("memory"));
+    let module = "<memory model='dimm'><target><size unit='MiB'>512</size></target></memory>";
+    setup.editor.change(|edit| {
+        edit.definition.add_device(Element::parse(module).unwrap());
+    });
+    settle();
+    let max: adw::SpinRow = setup.row("Maximum (MiB)");
+    max.set_value(64.0);
+    settle();
+    assert_eq!(max.value(), 576.0);
+    assert_eq!(setup.definition().max_memory(), Some(576 << 20));
+    assert_eq!(setup.definition().memory(), Some(64 << 20));
+}
+
+#[gtk::test]
 fn another_image_format_needs_a_yes() {
     let setup = Setup::new(None);
     setup.show(Page::Device(DeviceRef::new("disk", 0)));
