@@ -74,7 +74,7 @@ pub struct Unlocked {
 enum Message {
     Record(u64, Arc<Record>),
     /// The answer is a run before this one that did not end properly.
-    Open(PathBuf, Limits, async_channel::Sender<Option<PathBuf>>),
+    Open(PathBuf, Limits, async_channel::Sender<Option<Unclean>>),
     /// The answer is the number of the next record.
     Flush(Sender<u64>),
     Unlock(Finder, Sender<io::Result<Unlocked>>),
@@ -178,7 +178,7 @@ impl Log {
         &self,
         folder: PathBuf,
         limits: Limits,
-    ) -> async_channel::Receiver<Option<PathBuf>> {
+    ) -> async_channel::Receiver<Option<Unclean>> {
         let (sender, answer) = async_channel::bounded(1);
         let _ = self.sender.send(Message::Open(folder, limits, sender));
         answer
@@ -381,12 +381,15 @@ impl Writer {
         }
     }
 
-    fn open(&mut self, folder: &Path, limits: Limits) -> Option<PathBuf> {
+    fn open(&mut self, folder: &Path, limits: Limits) -> Option<Unclean> {
         let unclean = runs(folder)
             .ok()
             .and_then(|runs| runs.into_iter().next())
             .filter(|run| !run.has_ended && !run.is_running)
-            .map(|run| run.path);
+            .map(|run| Unclean {
+                last_entry: last_entry(&run.path).ok().flatten(),
+                path: run.path,
+            });
         match Open::new(folder, limits) {
             Ok(mut open) => {
                 open.keep_limits();
@@ -556,6 +559,35 @@ pub struct Run {
     pub is_running: bool,
 }
 
+/// A run that did not end properly.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unclean {
+    pub path: PathBuf,
+    /// The time of the last entry, so it ended then or later.
+    pub last_entry: Option<Time>,
+}
+
+/// How a run ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    StillRunning,
+    Proper,
+    /// The app crashed or was killed, or the computer went off.
+    Missing,
+}
+
+/// Ask before reading the file. Otherwise the run can end in between.
+pub fn end_of(path: &Path) -> io::Result<End> {
+    let mut file = File::open(path)?;
+    Ok(if is_running(&file) {
+        End::StillRunning
+    } else if has_ended(&mut file)? {
+        End::Proper
+    } else {
+        End::Missing
+    })
+}
+
 /// Every run that is kept, newest first.
 pub fn runs(folder: &Path) -> io::Result<Vec<Run>> {
     let mut runs = Vec::new();
@@ -569,7 +601,7 @@ pub fn runs(folder: &Path) -> io::Result<Vec<Run>> {
             start,
             size: file.metadata()?.len(),
             has_ended: has_ended(&mut file).unwrap_or(false),
-            is_running: matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock)),
+            is_running: is_running(&file),
             path,
         });
     }
@@ -589,12 +621,27 @@ pub fn start_of(path: &Path) -> Option<Time> {
     Time::parse(&format!("{date}T{time}.000Z"))
 }
 
-fn has_ended(file: &mut File) -> io::Result<bool> {
+fn is_running(file: &File) -> bool {
+    matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock))
+}
+
+fn last_bytes(file: &mut File, count: u64) -> io::Result<String> {
     let size = file.seek(SeekFrom::End(0))?;
-    file.seek(SeekFrom::Start(size.saturating_sub(1000)))?;
+    file.seek(SeekFrom::Start(size.saturating_sub(count)))?;
     let mut end = Vec::new();
     file.read_to_end(&mut end)?;
-    let end = String::from_utf8_lossy(&end);
+    Ok(String::from_utf8_lossy(&end).into_owned())
+}
+
+/// The last entry can have many lines, such as those of a panic.
+fn last_entry(path: &Path) -> io::Result<Option<Time>> {
+    let end = last_bytes(&mut File::open(path)?, 256 * 1024)?;
+    let last = end.lines().rev().find_map(Record::parse_line);
+    Ok(last.map(|record| record.time))
+}
+
+fn has_ended(file: &mut File) -> io::Result<bool> {
+    let end = last_bytes(file, 1000)?;
     let last = end.lines().next_back().and_then(Record::parse_line);
     Ok(last.is_some_and(|record| record.area == "app" && record.message == SESSION_ENDED))
 }
@@ -712,7 +759,7 @@ mod tests {
         Record::new(Level::INFO, None, "app", text)
     }
 
-    fn open(folder: &TestFolder, limits: Limits) -> (Arc<Log>, Option<PathBuf>) {
+    fn open(folder: &TestFolder, limits: Limits) -> (Arc<Log>, Option<Unclean>) {
         let log = Log::new();
         let unclean = log.open(folder.0.clone(), limits).recv_blocking().unwrap();
         (log, unclean)
@@ -764,10 +811,21 @@ mod tests {
 
         let crashed = folder.add(
             "2026-01-01T00-00-00Z.log",
-            "2026-01-01T00:00:00.000Z INFO  - app: hello\n",
+            "2026-01-01T00:00:00.000Z INFO  - app: hello\n\
+             2026-01-01T00:00:07.000Z ERROR - app: panic: no\n    1: main\n",
         );
+        assert_eq!(end_of(&crashed).unwrap(), End::Missing);
         let (second, unclean) = open(&folder, Limits::default());
-        assert_eq!(unclean, Some(crashed));
+        let last_entry = Time::parse("2026-01-01T00:00:07.000Z");
+        assert_eq!(
+            unclean,
+            Some(Unclean {
+                path: crashed,
+                last_entry
+            })
+        );
+        let path = second.path().unwrap();
+        assert_eq!(end_of(&path).unwrap(), End::StillRunning);
         second.end(info(SESSION_ENDED), PATIENCE);
         second.add(info("too late"));
         drop(second);
@@ -775,6 +833,7 @@ mod tests {
         while runs(&folder.0).unwrap()[0].is_running {
             thread::yield_now();
         }
+        assert_eq!(end_of(&path).unwrap(), End::Proper);
         assert_eq!(open(&folder, Limits::default()).1, None);
     }
 

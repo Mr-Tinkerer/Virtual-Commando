@@ -56,10 +56,18 @@ mod imp {
                 #[weak]
                 app,
                 async move {
-                    if let Ok(Some(path)) = unclean.recv().await
-                        && let Some(view) = app.imp().view.get()
-                    {
-                        view.tell_of_unclean_end(path);
+                    let Ok(Some(last)) = unclean.recv().await else {
+                        return;
+                    };
+                    let log = last.path.file_name().map(|name| name.to_string_lossy());
+                    tracing::warn!(
+                        target: "virtual_commando::app",
+                        log = log.as_deref(),
+                        last_entry = last.last_entry.map(tracing::field::display),
+                        "the last session did not end properly"
+                    );
+                    if let Some(view) = app.imp().view.get() {
+                        view.tell_of_unclean_end(last.path);
                     }
                 }
             ));
@@ -105,7 +113,8 @@ impl VcApplication {
     }
 
     /// Logging out sends one of these. Without this, the app would end at once,
-    /// which looks like a crash.
+    /// which looks like a crash. If the compositor goes away first, GTK ends the
+    /// app, and `logging` writes the last line.
     fn follow_signals(&self) {
         for (number, name) in [(1, "SIGHUP"), (2, "SIGINT"), (15, "SIGTERM")] {
             let app = self.downgrade();
@@ -188,6 +197,8 @@ fn log_start() {
     tracing::info!(
         target: "virtual_commando::app",
         version = config::VERSION,
+        // Finds the crash report of the system.
+        pid = std::process::id(),
         system = glib::os_info("PRETTY_NAME").map(String::from),
         kernel = kernel.trim(),
         desktop = of("XDG_CURRENT_DESKTOP"),

@@ -81,12 +81,12 @@ Not a step: moving the pointer, typing in a search field, selecting a row, resiz
 
 ### 2.3 What happens by itself
 
-- The start of the app: version, distribution, kernel, desktop, Wayland or X11, GTK, libadwaita and libvirt versions, language.
+- The start of the app: version, process ID (to find the system's crash report), distribution, kernel, desktop, Wayland or X11, GTK, libadwaita and libvirt versions, language.
 - Each connection: libvirt and QEMU version, `Capabilities`, number of VMs. Lost connections and each retry.
 - VM state changes with libvirt's reason (`shut off: destroyed`), VMs added and removed.
 - GTK, GLib and libvirt's own messages.
 - Panics, with place and backtrace.
-- The end of the app, and what ended it.
+- The end of the app, and what ended it. If the session before it has no proper end, that too, with its file and the time of its last entry.
 
 ### 2.4 What is never logged
 
@@ -180,7 +180,16 @@ Plain text that a person can read, and that we can read back for the Logs page. 
 
 The last line of a file is `session ended`. If the newest older file lacks it, the app shows a toast after the start: "Virtual Commando did not close properly last time", with **Show Log**.
 
-This also covers crashes in C libraries, which no panic hook sees. Everything written before such a crash is still in the file. Logging out sends `SIGTERM`, which the app doesn't handle yet. It gets a handler that quits normally, or every logout would look like a crash.
+This also covers crashes in C libraries, which no panic hook sees. Everything written before such a crash is still in the file.
+
+**The new session logs it as well,** as a warning with the file of the bad run and the time of its last entry. A report says in the line "End of the session" at its top how the session ended: with the text of its last line, that it was still running, or that it did not end properly. `end_of` in `logging/file.rs` tells the three apart.
+
+**Logging out is a proper end.** It can reach the app in two ways:
+
+- **A signal comes first** (`SIGTERM`, `SIGHUP`). A handler quits normally: `session ended by=SIGTERM`.
+- **The compositor or X server goes away first.** GTK then logs a message and calls `_exit(1)`, so nothing else of the app runs. The GLib writer recognises these messages (`logging/display.rs`) and writes the last line itself: `session ended by=compositor reason="Lost connection to Wayland compositor."`, or `by="X server"`. It waits up to 1 s for the file. A compositor that crashed looks the same. That isn't the app's fault either, so there is no toast.
+
+**When the compositor throws the app out,** because of a protocol error, the run has no proper end. GTK often uses the same message for that. So before the app writes the last line, it reads what the compositor sent last (`unread_protocol_error` in `vc-console`). The error is logged with GTK's message, both at `error`, and the file is written before the app ends. An X error that ends the app is handled in the same way.
 
 ## 5. The Logs page
 
@@ -226,7 +235,7 @@ Recent Activity on Home stays as it is. The event log panel of P2 is a history o
 
 Writes one `.txt` file, named after the time in its "Created" line (`report-2026-12-24T21-11-47Z.txt`, in UTC like the log files), because it can be attached to a GitHub issue and read without tools. Nothing is ever sent by the app itself.
 
-**Contents:** versions and system, the last problem with the 20 steps before it, the state and hardware summary of the VM concerned, the first-run checks, then the whole log of the session.
+**Contents:** how the session ended, versions and system, the last problem with the 20 steps before it, the state and hardware summary of the VM concerned, the first-run checks, then the whole log of the session.
 
 **A report always has everything of that session,** from its start to the moment of saving: every level that was logged, every step, and all unlocked logs of QEMU. The filters and the search of the Logs page don't change it. The only choice is which session, this one or an earlier one. It is read from the file and not from the records in memory, which are only the newest. The log thread writes what is waiting first.
 
@@ -335,7 +344,7 @@ The path for system VMs, `/var/log/libvirt/qemu/<name>.log`, is checked on Ubunt
 |---|---|
 | `vc-core` | `job.rs`: span and log lines. `error.rs`: the step of an error. |
 | `vc-libvirt` | `workers.rs`: names, span, timing. `error.rs`: `virSetErrorFunc`, so that libvirt's messages go to `tracing` at `debug`, or at `trace` during a poll, instead of stderr. The handler is `unsafe`, runs on the thread of the call that failed, and must not call libvirt. A `command.rs` for running other programs, used by `rename.rs` and `setup.rs`. `qemu_log.rs` and `read_qemu_log.sh`, with an action in the polkit file. |
-| `vc-app` | `logging/`: `mod.rs` (outputs and filters), `record.rs` (write and read the format), `file.rs` (thread, limits, old files), `steps.rs`, `report.rs`, `private.rs` (stand-ins). `logs_page.rs` and `report_dialog.rs` for the UI. `errors.rs`: the steps. |
+| `vc-app` | `logging/`: `mod.rs` (outputs and filters), `record.rs` (write and read the format), `file.rs` (thread, limits, old files), `display.rs` (when GTK ends the app), `steps.rs`, `report.rs`, `private.rs` (stand-ins). `logs_page.rs` and `report_dialog.rs` for the UI. `errors.rs`: the steps. |
 
 - GLib and GTK messages come in through `glib::log_set_writer_func`, which can only be set once per process. The UI tests, which make GTK criticals fatal, don't set it.
 - `logging/` and the report have no GTK, except for the GLib writer, so their tests need no display.
@@ -379,7 +388,7 @@ AGENTS.md says that every new or changed feature is part of the logs, and names 
 - **The script for QEMU's log** refuses paths, links, folders and names such as `../x`. Its folder can be changed for the test only by editing the script's text, not by an argument.
 - **Private details:** a fixture with names, paths, addresses and messages of libvirt that contain them.
 - **UI:** the Logs page and the error dialog with `FakeProvider`, light and dark.
-- **Smoke test of the packages:** the log file exists and ends with `session ended`.
+- **Smoke test of the packages:** the log file exists and ends with `session ended`, also when the X server goes away under the app.
 - **Finding the part of QEMU's log:** fixtures with several starts, a VM that was running before the app, a part that is split over two files, and one that is gone.
 - **Unlocking** with several placeholders for two VMs in three files replaces all of them with one call of the script. Records that are written meanwhile are all there and in order. A failure in the middle leaves every file whole.
 - **By hand, on KVM:** a start that fails, a VM that crashes, a logout, `kill -9`, and QEMU's log for a user and a system VM.

@@ -3,9 +3,9 @@
 # SPDX-FileCopyrightText: 2026 Virtual Commando contributors
 #
 # Checks the installed app on a virtual X display: it starts through D-Bus
-# activation, opens one window, stays a single instance, remembers settings and
-# quits cleanly. Needs Xvfb, dbus, xwininfo and the gapplication, gdbus and
-# gsettings tools.
+# activation, opens one window, stays a single instance, remembers settings,
+# quits cleanly and notes in its log when the display goes away. Needs Xvfb,
+# dbus, xwininfo and the gapplication, gdbus and gsettings tools.
 # Usage: smoke-test.sh
 set -euo pipefail
 
@@ -21,7 +21,7 @@ if [[ -z ${SMOKE_TEST_INNER:-} ]]; then
     for _ in {1..50}; do [[ -s $home/display ]] && break; sleep 0.1; done
     mkdir -m 700 "$home/runtime"
     env -u WAYLAND_DISPLAY \
-        SMOKE_TEST_INNER=1 HOME="$home" XDG_RUNTIME_DIR="$home/runtime" \
+        SMOKE_TEST_INNER=1 SMOKE_TEST_XVFB=$xvfb HOME="$home" XDG_RUNTIME_DIR="$home/runtime" \
         XDG_CONFIG_HOME="$home/config" XDG_CACHE_HOME="$home/cache" \
         XDG_STATE_HOME="$home/state" \
         DISPLAY=":$(< "$home/display")" GDK_BACKEND=x11 GSK_RENDERER=cairo \
@@ -65,3 +65,10 @@ gsettings set "$app_id" window-width 1111
 [[ $(gsettings get "$app_id" window-width) == 1111 ]]
 [[ -s $XDG_CONFIG_HOME/dconf/user ]] || { echo "FAILED: settings are not saved by dconf" >&2; exit 1; }
 echo "ok: settings are saved"
+
+# Logging out can end the display before the app.
+gapplication launch "$app_id"
+wait_for "it starts again" one_window
+kill "$SMOKE_TEST_XVFB"
+lost_log() { tail -qn 1 "$XDG_STATE_HOME"/virtual-commando/logs/*.log | grep -q ' app: session ended by="X server"'; }
+wait_for "the log says that the display went away" lost_log

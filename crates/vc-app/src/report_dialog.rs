@@ -15,8 +15,8 @@ use gtk::{gio, glib};
 use virtual_commando_core::{ErrorDetail, ErrorKind, Time, VcError};
 
 use crate::library::{Library, VcVm, items};
-use crate::logging::report;
 use crate::logging::steps::{self, N_, Step};
+use crate::logging::{self, End, report};
 use crate::logs_page::{
     earlier_runs, locked, read_session, run_label, this_session, unlock_all, unreadable,
 };
@@ -287,9 +287,12 @@ impl VcReportDialog {
         let weak = self.downgrade();
         glib::spawn_future_local(async move {
             let result = gio::spawn_blocking(move || {
+                let end = run
+                    .as_deref()
+                    .map_or(Ok(End::StillRunning), logging::end_of)?;
                 let records = read_session(run.as_deref())?;
                 let created = Time::now();
-                let text = report::text(&records, &folders, hides_private, created);
+                let text = report::text(&records, &folders, hides_private, created, end);
                 std::io::Result::Ok((text, report::file_name(created), locked(&records)))
             })
             .await;

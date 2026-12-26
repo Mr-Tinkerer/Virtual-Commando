@@ -239,7 +239,7 @@ fn event(record: &Record) -> gtk::Widget {
             let text = gettext("Virtual Commando {} started").replace("{}", field("version"));
             (
                 text,
-                &["version", "kernel", "gtk", "libadwaita", "language"],
+                &["version", "pid", "kernel", "gtk", "libadwaita", "language"],
             )
         }
         ("libvirt", "state changed") => {

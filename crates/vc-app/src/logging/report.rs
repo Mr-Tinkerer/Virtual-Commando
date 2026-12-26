@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use tracing::Level;
 
+use super::file::{End, SESSION_ENDED};
 use super::private::{Owner, Private};
 use super::record::{Record, Time};
 use super::view::{self, Kind, Outcome};
@@ -27,9 +28,10 @@ pub fn text(
     folders: &[String],
     hides_private: bool,
     created: Time,
+    end: End,
 ) -> String {
     if !hides_private {
-        return write(records, false, created);
+        return write(records, false, created, end);
     }
     let mut private = Private::new(
         Owner::this(),
@@ -40,10 +42,10 @@ pub fn text(
         .iter()
         .map(|record| Arc::new(private.hide(record)))
         .collect();
-    write(&records, true, created)
+    write(&records, true, created, end)
 }
 
-fn write(records: &[Arc<Record>], hides_private: bool, created: Time) -> String {
+fn write(records: &[Arc<Record>], hides_private: bool, created: Time, end: End) -> String {
     let mut text = String::from("Virtual Commando report\n");
     let _ = writeln!(text, "Created: {created}");
     let _ = writeln!(
@@ -55,6 +57,7 @@ fn write(records: &[Arc<Record>], hides_private: bool, created: Time) -> String 
             "included"
         }
     );
+    let _ = writeln!(text, "End of the session: {}", how_it_ended(records, end));
 
     let is_app = |record: &&Arc<Record>| record.area == "app" && record.message == "started";
     if let Some(start) = records.iter().find(is_app) {
@@ -110,6 +113,20 @@ fn write(records: &[Arc<Record>], hides_private: bool, created: Time) -> String 
         text.push_str(&record.to_string());
     }
     text
+}
+
+fn how_it_ended(records: &[Arc<Record>], end: End) -> String {
+    let last = records.last();
+    match end {
+        End::StillRunning => "it was still running".into(),
+        End::Proper => last
+            .filter(|last| last.message == SESSION_ENDED)
+            .map_or_else(|| SESSION_ENDED.into(), |last| last.text()),
+        End::Missing => {
+            let time = last.map_or("the start".into(), |last| last.time.to_string());
+            format!("it did not end properly, and the log stops after {time}")
+        }
+    }
 }
 
 fn heading(text: &mut String, heading: &str) {
@@ -187,9 +204,13 @@ mod tests {
 "#;
 
     fn report(hides_private: bool) -> String {
-        let records = Record::parse_all(LOG);
+        report_of(LOG, hides_private, End::Missing)
+    }
+
+    fn report_of(log: &str, hides_private: bool, end: End) -> String {
+        let records = Record::parse_all(log);
         let records: Vec<_> = records.into_iter().map(Arc::new).collect();
-        text(&records, &[], hides_private, Time(0))
+        text(&records, &[], hides_private, Time(0), end)
     }
 
     #[test]
@@ -202,6 +223,25 @@ mod tests {
         assert!(report.contains("-> failed after 1400 ms"));
         let (_, vm) = report.split_once("=== The virtual machine").unwrap();
         assert!(vm.split("===").nth(1).unwrap().contains("VM found"));
+    }
+
+    #[test]
+    fn it_says_how_the_session_ended() {
+        let end = |log: &str, end| {
+            let report = report_of(log, true, end);
+            let line = report
+                .lines()
+                .find_map(|line| line.strip_prefix("End of the session: "));
+            line.unwrap().to_owned()
+        };
+        assert_eq!(
+            end(LOG, End::Missing),
+            "it did not end properly, and the log stops after 2026-12-24T10:00:05.000Z"
+        );
+        assert_eq!(end(LOG, End::StillRunning), "it was still running");
+        let last = "session ended by=compositor reason=\"Lost connection\"";
+        let log = format!("{LOG}2026-12-24T10:00:06.000Z INFO  - app: {last}\n");
+        assert_eq!(end(&log, End::Proper), last);
     }
 
     #[test]

@@ -7,6 +7,7 @@
 //!   what they get.
 //! - our own log, for the Logs page and the file of this run.
 
+mod display;
 mod file;
 mod layer;
 mod output;
@@ -26,11 +27,16 @@ use gtk::glib;
 use tracing::Level;
 use tracing_subscriber::prelude::*;
 
+use display::LastMessage;
 #[cfg(test)]
 pub use file::Limits;
-pub use file::{Found, GONE, LOCKED, Log, Run, SESSION_ENDED, Unlocked, is_locked, runs, start_of};
+pub use file::{
+    End, Found, GONE, LOCKED, Log, Run, SESSION_ENDED, Unclean, Unlocked, end_of, is_locked, runs,
+    start_of,
+};
 use layer::Collector;
 pub use record::Record;
+use virtual_commando_console::unread_protocol_error;
 
 /// How long the end of the app can wait for the disk.
 const PATIENCE: Duration = Duration::from_secs(1);
@@ -65,15 +71,42 @@ pub fn folder() -> PathBuf {
 
 /// Starts the file of this run. The answer is the last run if it did not end
 /// properly.
-pub fn open() -> async_channel::Receiver<Option<PathBuf>> {
+pub fn open() -> async_channel::Receiver<Option<Unclean>> {
     log().open(folder(), file::Limits::default())
 }
 
 /// Writes the last line. `by` is what ended the app.
 pub fn end(by: &str) {
+    end_because(by, None);
+}
+
+fn end_because(by: &str, reason: Option<&str>) {
     let mut record = Record::new(Level::INFO, None, "app", SESSION_ENDED);
     record.set_field("by", by.into());
+    if let Some(reason) = reason {
+        record.set_field("reason", reason.into());
+    }
     log().end(record, PATIENCE);
+}
+
+/// The last chance to write anything, because GTK ends the app after this.
+fn end_by_gtk(area: &str, message: &str, kind: LastMessage) {
+    let error = match kind {
+        LastMessage::Gone(by) => match unread_protocol_error() {
+            None => {
+                tracing::info!(target: "glib", area, "{message}");
+                return end_because(by, Some(display::reason(message)));
+            }
+            error => error,
+        },
+        LastMessage::Failed => None,
+    };
+    // Without the last line, so that it counts as a crash.
+    if let Some(error) = error {
+        tracing::error!(target: "glib", area, "{error}");
+    }
+    tracing::error!(target: "glib", area, "{message}");
+    log().flush(PATIENCE);
 }
 
 /// GLib and GTK print their messages themselves otherwise.
@@ -87,6 +120,14 @@ fn follow_glib() {
         };
         let (area, message) = (text("GLIB_DOMAIN"), text("MESSAGE"));
         let area = if area.is_empty() { "glib" } else { area };
+        if let Some(kind) = display::last_message(area, message) {
+            end_by_gtk(area, message, kind);
+            return glib::LogWriterOutput::Handled;
+        }
+        if display::is_protocol_error(area, message) {
+            tracing::error!(target: "glib", area, "{message}");
+            return glib::LogWriterOutput::Handled;
+        }
         match level {
             glib::LogLevel::Error => {
                 tracing::error!(target: "glib", area, "{message}");
