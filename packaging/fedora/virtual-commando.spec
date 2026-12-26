@@ -28,9 +28,14 @@ BuildRequires:  pkgconfig(spice-client-glib-2.0) >= 0.42
 Requires:       adwaita-icon-theme
 Requires:       dconf
 Requires:       hicolor-icon-theme
+# Brings QEMU with SPICE, UEFI, swtpm and dnsmasq.
+Requires:       libvirt-daemon-kvm
 Recommends:     /usr/bin/pkexec
 Recommends:     /usr/bin/qemu-img
 Recommends:     /usr/bin/xmllint
+Recommends:     libvirt-daemon-config-network
+Recommends:     passt
+Recommends:     virtiofsd
 
 %description
 Virtual Commando is a desktop app for managing QEMU/KVM virtual machines.

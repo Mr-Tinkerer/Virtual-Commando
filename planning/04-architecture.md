@@ -564,7 +564,7 @@ The provider returns a `SerialSource` (3.5): for libvirt, `vc-libvirt` opens `vi
 
 | Distro | Package | Notes |
 |---|---|---|
-| Fedora / RHEL-family | RPM spec, COPR repository for testing | Fedora is a natural first target: newest libvirt, libmks (Beta) likely packaged soonest. |
+| Fedora / RHEL-family | RPM spec, COPR repository for testing | Fedora is a natural first target: newest libvirt, libmks (Beta) likely packaged soonest. Depends on `libvirt-daemon-kvm`, which brings QEMU. |
 | Debian / Ubuntu | `.deb` via a PPA or our own apt repo | Debian 13 sets our minimum versions (below). Ubuntu support starts at 26.04 LTS. |
 | Arch | `PKGBUILD` in the AUR | Depends on `qemu-desktop`, because Arch's libvirt only suggests QEMU and the app cannot run a VM without it. Programs for single features, such as `swtpm`, are optional dependencies. |
 
