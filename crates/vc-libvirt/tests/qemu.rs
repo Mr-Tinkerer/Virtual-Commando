@@ -739,6 +739,47 @@ fn a_vm_starts_after_a_new_model_was_undone() {
     assert_eq!(pending_changes(&before, &settings.live()), []);
 }
 
+/// Two equal tablets stand for two equal devices of the host here.
+#[test]
+#[ignore = "needs QEMU"]
+fn the_right_one_of_two_equal_devices_is_unplugged() {
+    let vm = TestVm::define();
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    let settings = Settings {
+        vm: &vm,
+        connection: Arc::clone(&connection),
+    };
+    settings.edit_now(|vm| {
+        let usb = Element::new("controller").with("@type", "usb");
+        vm.add_device(usb.with("@model", "qemu-xhci"));
+        for port in ["1", "2"] {
+            let tablet = Element::new("input").with("@type", "tablet");
+            let tablet = tablet.with("@bus", "usb").with("address@type", "usb");
+            vm.add_device(tablet.with("address@bus", "0").with("address@port", port));
+        }
+    });
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    let ports = |vm: &DomainDef| -> Vec<String> {
+        let tablets = vm.devices().filter(|device| device.name() == "input");
+        tablets
+            .filter_map(|tablet| tablet.get("address@port").map(str::to_owned))
+            .collect()
+    };
+    assert_eq!(ports(&settings.live()), ["1", "2"]);
+
+    settings.edit_now(|vm| {
+        let first = vm
+            .devices()
+            .filter(|device| device.name() == "input")
+            .position(|device| device.get("address@port") == Some("1"));
+        vm.remove_device(&DeviceRef::new("input", first.unwrap()));
+    });
+    assert_eq!(ports(&settings.live()), ["2"]);
+    assert_eq!(pending(&model, &id), [""; 0]);
+}
+
 #[test]
 #[ignore = "needs QEMU"]
 fn a_removed_device_comes_back_as_it_was() {

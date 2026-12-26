@@ -748,7 +748,18 @@ fn match_tag(old: &DomainDef, new: &DomainDef, tag: &str) -> Vec<Pair> {
     let mut matches: Vec<Option<usize>> = vec![None; old.len()];
     let mut taken = vec![false; new.len()];
     // From the surest sign to the weakest.
-    let signs: [fn(&Element) -> Option<String>; 4] = [
+    let signs: [fn(&Element) -> Option<String>; 6] = [
+        // Several devices can have the same key.
+        |device| {
+            let place = device.get("source/address@device")?;
+            let bus = device.get("source/address@bus")?;
+            Some(format!("{} {bus} {place}", device_key(device)?))
+        },
+        |device| {
+            let address = device.find("address").map(flatten);
+            let values = lasting_values(device);
+            Some(format!("{} {address:?} {values:?}", device_key(device)?))
+        },
         device_key,
         second_key,
         |device| Some(format!("{:?}", flatten(device))),
@@ -833,6 +844,9 @@ fn device_key(device: &Element) -> Option<String> {
         // It has no bus, and a VM often has a keyboard and a mouse of this type.
         "input" if device.attribute("type") == Some("evdev") => {
             Some(format!("evdev {}", get("source@dev")?))
+        }
+        "input" if device.attribute("type") == Some("passthrough") => {
+            Some(format!("passthrough {}", get("source@evdev")?))
         }
         "input" => Some(format!("{} {}", get("@type")?, get("@bus")?)),
         "hostdev" => {
@@ -1115,6 +1129,61 @@ mod tests {
         let changes = pending_changes(&live, &inactive);
         assert_eq!(changes.len(), 2, "{:#?}", describe(&changes));
         assert!(changes[0].is_removed_device() && changes[1].is_added_device());
+    }
+
+    #[test]
+    fn removing_one_of_two_similar_devices_removes_that_one() {
+        let input = |name: &str| {
+            format!(
+                "<input type='passthrough' bus='virtio'><source evdev='/dev/input/{name}'/></input>"
+            )
+        };
+        let usb = |source: &str, more: &str| {
+            format!(
+                "<hostdev mode='subsystem' type='usb'><source><vendor id='0x1234'/>\
+                 <product id='0x5678'/>{source}</source>{more}</hostdev>"
+            )
+        };
+        let at = |device: u8| format!("<address bus='1' device='{device}'/>");
+        let tablet = |port: u8| {
+            format!(
+                "<input type='tablet' bus='usb'><address type='usb' bus='0' port='{port}'/></input>"
+            )
+        };
+        let pairs = [
+            [input("event1"), input("event2")],
+            [usb(&at(2), ""), usb(&at(3), "")],
+            [tablet(1), tablet(2)],
+        ];
+        for [first, second] in &pairs {
+            let [live, both] = started(&[first, second]);
+            assert_eq!(describe(&pending_changes(&live, &both)), [""; 0]);
+            for (gone, stays) in [(0, second), (1, first)] {
+                let [_, inactive] = started(&[stays]);
+                for changes in [diff(&both, &inactive), pending_changes(&live, &inactive)] {
+                    assert_eq!(changes.len(), 1, "{:#?}", describe(&changes));
+                    assert!(changes[0].is_removed_device());
+                    let Item::Device { old: Some(old), .. } = &changes[0].item else {
+                        panic!("{changes:?}");
+                    };
+                    assert_eq!(old.index, gone);
+                }
+            }
+        }
+
+        // The one that stays can change at the same time.
+        let [live, _] = started(&[&usb(&at(2), ""), &usb(&at(3), "")]);
+        let [_, inactive] = started(&[&usb(&at(3), "<boot order='1'/>")]);
+        assert_eq!(
+            match_devices(&live, &inactive)[0].1,
+            None,
+            "the first one is gone"
+        );
+
+        // libvirt adds the address to a device that is saved without it.
+        let [live, _] = started(&[&usb(&at(2), "")]);
+        let [_, inactive] = started(&[&usb("", "")]);
+        assert_eq!(describe(&pending_changes(&live, &inactive)), [""; 0]);
     }
 
     /// A VM with a virtiofs folder. It runs if it has `root`.
