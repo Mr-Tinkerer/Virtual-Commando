@@ -12,6 +12,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::LazyLock;
 
 use regex::Regex;
+use virtual_commando_libvirt::{is_usual_channel, qemu_log};
 
 use super::record::Record;
 
@@ -74,6 +75,8 @@ const KNOWN_FOLDERS: &[&str] = &[
     "/var",
     "/root",
 ];
+/// The record with the names in the settings of a VM, from `private_names.rs`.
+const VM_NAMES: &str = "VM names";
 /// Fields whose whole value is a name, even if nothing says of what.
 const NAMES: &[(&str, &str)] = &[
     ("vm", "vm"),
@@ -116,9 +119,23 @@ static QUOTED_PATH: LazyLock<Regex> = LazyLock::new(|| {
 /// A path in an argument of QEMU goes on until the next option, with spaces.
 static OPTION_PATH: LazyLock<Regex> =
     LazyLock::new(|| pattern(r#"=/(?:,,|'\\''|[^,'"\\\n])*[^,'"\\\s]"#));
-/// Names that only QEMU's arguments say what they are.
-static NAMED: LazyLock<Regex> =
-    LazyLock::new(|| pattern(r#""(?:mount_tag|tag|serial)":"(?:\\.|[^"\\\n])+""#));
+/// The same inside the shell's quotes, where only these end it.
+static QUOTED_OPTION_PATH: LazyLock<Regex> = LazyLock::new(|| pattern(r"=/(?:,,|'\\''|[^,'\n])*"));
+/// Names that only QEMU's arguments say what they are, as JSON and as options
+/// with and without the shell's quotes.
+static NAMED: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(
+        r#""(?:mount_tag|tag|serial|host|hostname|tls-hostname|portal|target|initiator-name|export|pool|image|volume|user|name)":"(?:\\.|[^"\\\n])+""#,
+    )
+});
+static QUOTED_OPTION: LazyLock<Regex> =
+    LazyLock::new(|| pattern(&format!(r"\b(?:{OPTIONS})=(?:,,|'\\''|[^,'\n])+")));
+static OPTION: LazyLock<Regex> =
+    LazyLock::new(|| pattern(&format!(r"\b(?:{OPTIONS})=(?:,,|[^,'\\\s])+")));
+const OPTIONS: &str =
+    "mount_tag|serial|asset|sku|family|location|host|hostname|localaddr|portal|initiator-name";
+static PCI: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"^(?:[0-9a-f]{4}:)?[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$"));
 /// Disk images without their folder.
 static IMAGE: LazyLock<Regex> = LazyLock::new(|| {
     pattern(&format!(
@@ -157,6 +174,8 @@ pub struct Private {
     /// The keys of `names` that are not of a VM, network, pool or folder. The
     /// name of a file never says that it belongs to one of these.
     others: HashSet<String>,
+    /// The keys of `names` that are folders of files.
+    folders: HashSet<String>,
     /// Names that could be anything elsewhere, such as "1".
     short: HashMap<String, String>,
     /// Every key of `names`, the longest first.
@@ -177,6 +196,7 @@ impl Private {
             names: HashMap::new(),
             found: HashMap::new(),
             others: HashSet::new(),
+            folders: HashSet::new(),
             short: HashMap::new(),
             pattern: None,
         };
@@ -206,6 +226,9 @@ impl Private {
             for escaped in escaped(&name) {
                 if this.others.contains(&name) {
                     this.others.insert(escaped.clone());
+                }
+                if this.folders.contains(&name) {
+                    this.folders.insert(escaped.clone());
                 }
                 this.names.entry(escaped).or_insert(stand_in.clone());
             }
@@ -241,6 +264,15 @@ impl Private {
         if stand_in == path {
             return;
         }
+        // Other files in a folder with spaces would be cut without it.
+        if let (Some((folder, _)), Some((short, _))) =
+            (path.rsplit_once('/'), stand_in.rsplit_once('/'))
+            && folder.contains(' ')
+            && !self.names.contains_key(folder)
+        {
+            self.folders.insert(folder.into());
+            self.names.insert(folder.into(), short.into());
+        }
         if let (true, Some((_, name)), Some((_, short))) =
             (with_name, path.rsplit_once('/'), stand_in.rsplit_once('/'))
         {
@@ -250,7 +282,8 @@ impl Private {
     }
 
     /// The editor says which names are in the values of a change, and what they
-    /// are of (`names` in `editor/changes.rs`).
+    /// are of (`names` in `editor/changes.rs`). `VM names` has those of the
+    /// settings of a VM.
     fn learn_change(&mut self, record: &Record) {
         for (kind, name) in names_of(record) {
             match kind {
@@ -274,12 +307,44 @@ impl Private {
                 "net" | "pool" => self.learn(name, kind),
                 kind => {
                     if !self.names.contains_key(name) && !self.short.contains_key(name) {
-                        let stand_in = self.next(kind);
+                        let stand_in = self.stand_in(group(kind), name, kind);
                         self.learn_other(name, stand_in);
                     }
                 }
             }
         }
+    }
+
+    /// Older logs have the names only here.
+    fn learn_arguments(&mut self, record: &Record) {
+        for line in record.lines.iter().filter(|line| line.starts_with('-')) {
+            for found in named(line).find_iter(line) {
+                if let Some((_, value, kind)) = named_value(line, found.as_str())
+                    && !self.names.contains_key(&value)
+                {
+                    let value = without_port(&value, found.as_str()).0;
+                    if let Some(stand_in) = self.named(value, kind) {
+                        self.learn_other(value, stand_in);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `None` if everybody has it.
+    fn named(&mut self, value: &str, kind: &'static str) -> Option<String> {
+        if let Some(known) = self.names.get(value).or(self.short.get(value)) {
+            return Some(known.clone());
+        }
+        if kind == "host" {
+            if COMMON.contains(&value) || PCI.is_match(value) {
+                return None;
+            }
+            if let Some(address) = self.address(value.trim_matches(['[', ']'])) {
+                return (address != value).then_some(address);
+            }
+        }
+        Some(self.stand_in(group(kind), value, kind))
     }
 
     /// Elsewhere in the text, the first thing with that name wins.
@@ -364,8 +429,11 @@ impl Private {
                 self.learn_path(value, has_clear_name(value));
             }
         }
-        if is_change(record) {
+        if is_change(record) || record.message == VM_NAMES {
             self.learn_change(record);
+        }
+        if record.area == "qemu" {
+            self.learn_arguments(record);
         }
         if record.message == "renaming" {
             // All of them are names of the same VM.
@@ -401,6 +469,12 @@ impl Private {
         let found = self.found.get(&(record.message.clone(), name)).cloned();
         if is_change(&record) {
             self.hide_change(&mut record);
+        }
+        if record.message == VM_NAMES {
+            record.fields.retain(|(key, _)| key != "names");
+        }
+        if record.area == "qemu" {
+            record.lines = qemu_log::without_secrets(&record.lines);
         }
         record.message = self.hide_text(&record.message);
         for (key, value) in &mut record.fields {
@@ -455,10 +529,18 @@ impl Private {
     pub fn hide_text(&mut self, text: &str) -> String {
         let mut pieces = whole(text);
         // Whole paths with spaces, which the pattern for paths would cut.
-        self.replace_names(&mut pieces, |name| name.starts_with('/'));
+        self.replace_names(&mut pieces, |name| {
+            name.starts_with('/') && !self.folders.contains(name)
+        });
         // Then what has a clear end, before something in it is replaced.
         if text.starts_with('-') {
-            replace(&mut pieces, &OPTION_PATH, |_, _, found| {
+            let is_quoted = text.contains(" '") && !text.contains(" '{");
+            let path = if is_quoted {
+                &QUOTED_OPTION_PATH
+            } else {
+                &OPTION_PATH
+            };
+            replace(&mut pieces, path, |_, _, found| {
                 let path = found[1..].replace(",,", ",").replace(r"'\''", "'");
                 Some(format!("={}", self.path(&path)))
             });
@@ -471,14 +553,16 @@ impl Private {
             // It can also be a command that starts with a program.
             (hidden != path).then(|| format!("{start}{hidden}{end}"))
         });
-        replace(&mut pieces, &NAMED, |_, _, found| {
-            let (key, value) = found.trim_matches('"').split_once("\":\"")?;
-            let value = unescaped(value);
-            let kind = if key == "serial" { "serial" } else { "share" };
-            let known = self.names.get(&value).or(self.short.get(&value)).cloned();
-            let hidden = known.unwrap_or_else(|| self.stand_in("named", &value, kind));
-            Some(format!("\"{key}\":\"{hidden}\""))
+        replace(&mut pieces, named(text), |_, _, found| {
+            let (start, value, kind) = named_value(text, found)?;
+            let (value, port) = without_port(&value, found);
+            let hidden = self.named(value, kind)?;
+            let end = if found.ends_with('"') { "\"" } else { "" };
+            Some(format!("{start}{hidden}{port}{end}"))
         });
+        // A host is only a part of an address.
+        replace(&mut pieces, &PUBLIC, |_, _, found| Some(found.into()));
+        replace(&mut pieces, &URI, |_, _, found| self.host(found));
         self.replace_names(&mut pieces, |name| {
             self.others.contains(name) || name.contains(' ')
         });
@@ -486,8 +570,6 @@ impl Private {
             let (quote, name) = (&found[..1], &found[1..found.len() - 1]);
             Some(format!("{quote}{}{quote}", self.file(name, name)))
         });
-        replace(&mut pieces, &PUBLIC, |_, _, found| Some(found.into()));
-        replace(&mut pieces, &URI, |_, _, found| self.host(found));
         replace(&mut pieces, &UUID, |_, _, found| {
             Some(self.stand_in("uuid", &found.to_lowercase(), "uuid"))
         });
@@ -681,6 +763,56 @@ fn is_named_device(device: &str) -> bool {
 fn has_clear_name(path: &str) -> bool {
     let name = path.rsplit('/').next();
     name.is_some_and(|name| name.contains(['.', ' ']))
+}
+
+/// Names of the same thing get the same stand-in, wherever they are found.
+fn group(kind: &str) -> &'static str {
+    if kind == "host" { "host" } else { "named" }
+}
+
+/// Finds the names in a line of QEMU's log. Only its arguments have options.
+fn named(line: &str) -> &'static Regex {
+    match line.starts_with('-') {
+        true if line.contains(" '{") => &NAMED,
+        true if line.contains(" '") => &QUOTED_OPTION,
+        true => &OPTION,
+        false => &NAMED,
+    }
+}
+
+/// What comes before the value that `named` found, the value and what it is of.
+fn named_value<'a>(line: &str, found: &'a str) -> Option<(&'a str, String, &'static str)> {
+    let is_json = found.starts_with('"');
+    let mark = if is_json { "\":\"" } else { "=" };
+    let at = found.find(mark)? + mark.len();
+    let (start, value) = found.split_at(at);
+    let key = start.strip_suffix(mark)?.trim_start_matches('"');
+    let value = if is_json {
+        unescaped(value.strip_suffix('"')?)
+    } else {
+        value.replace(",,", ",").replace(r"'\''", "'")
+    };
+    let kind = match key {
+        "serial" => "serial",
+        "asset" => "asset",
+        "mount_tag" | "tag" => "share",
+        "host" | "hostname" | "tls-hostname" | "localaddr" | "portal" => "host",
+        "target" | "initiator-name" => "iscsi",
+        "export" | "pool" | "image" | "volume" => "export",
+        "user" => "user",
+        // Other things have names that libvirt gives.
+        "name" if !line.contains("\"virtserialport\"") || is_usual_channel(&value) => return None,
+        "name" => "channel",
+        _ => "value",
+    };
+    Some((start, value, kind))
+}
+
+/// The portal of an iSCSI disk has a port, and the hosts of others do not.
+fn without_port<'a>(value: &'a str, found: &str) -> (&'a str, &'a str) {
+    let is_portal = found.trim_start_matches('"').starts_with("portal");
+    let port = value.rfind(':').filter(|_| is_portal);
+    port.map_or((value, ""), |at| value.split_at(at))
 }
 
 /// A setting that was changed in the editor.
@@ -1131,6 +1263,78 @@ mod tests {
             "\"serial\":\"serial-1\"",
             "path=/dev/fdset/0,append=on",
             "': No such file",
+        ] {
+            assert!(report.contains(kept), "{kept} not in {report}");
+        }
+    }
+
+    /// The lines are from libvirt 12.0 and QEMU 10.2.
+    const HOSTS: &str = r#"
+2026-12-24T10:00:03.500Z INFO  - qemu: log vm=web
+    -smbios type=1,manufacturer=Maker,serial=SYS-SERIAL-42 \
+    -smbios 'type=2,serial=BOARD,, 43,asset=ASSET-44' \
+    -smbios type=11,value=OEM-45 \
+    -append 'root=/dev/vda password=hunter2x
+    hostname=mypc' \
+    -chardev socket,id=charserial0,host=nas.example.lan,port=4567 \
+    -chardev socket,id=charserial1,host=127.0.0.1,port=4568 \
+    -blockdev '{"driver":"nbd","server":{"type":"inet","host":"store","port":"10809"},"export":"holiday","node-name":"libvirt-1-storage"}' \
+    -blockdev '{"driver":"iscsi","portal":"san.lan:3260","target":"iqn.2026-01.lan:vm","lun":1,"initiator-name":"iqn.2026-01.lan:pc"}' \
+    -device '{"driver":"virtserialport","chardev":"charchannel0","name":"org.my-name.agent.0"}' \
+    -device '{"driver":"virtserialport","chardev":"charchannel1","name":"org.qemu.guest_agent.0"}' \
+    -device '{"driver":"vfio-pci","host":"0000:01:00.0","id":"hostdev0"}' \
+    -fsdev 'local,security_model=mapped,id=fsdev-fs0,path=/home/me/Sam'\''s "Office",, Pictures' \
+2026-12-24T10:00:04.000Z WARN  #1 libvirt: call failed
+    address resolution failed for store:10809
+"#;
+
+    #[test]
+    fn hosts_and_serial_numbers_in_arguments_are_hidden() {
+        let report = report(HOSTS);
+        for secret in [
+            "SYS", "BOARD", "43", "ASSET", "OEM", "hunter2x", "mypc", "example", "store",
+            "holiday", "san", "iqn", "my-name", "Sam", "Office", "Pictures",
+        ] {
+            assert!(!report.contains(secret), "{secret} in {report}");
+        }
+        for kept in [
+            "type=1,manufacturer=Maker,serial=serial-1 ",
+            "serial=serial-2,asset=asset-1'",
+            "id=charserial0,host=host-1,port=4567",
+            "host=127.0.0.1,port=4568",
+            r#""host":"host-2","port":"10809"},"export":"export-1","node-name":"libvirt-1-storage""#,
+            r#""portal":"host-3:3260","target":"iscsi-1","lun":1,"initiator-name":"iscsi-2""#,
+            r#""name":"channel-1""#,
+            r#""name":"org.qemu.guest_agent.0""#,
+            r#""host":"0000:01:00.0""#,
+            "failed for host-2:10809",
+        ] {
+            assert!(report.contains(kept), "{kept} not in {report}");
+        }
+    }
+
+    /// A message can have any of them, and nothing marks them there.
+    #[test]
+    fn names_in_the_settings_of_a_vm_are_hidden() {
+        const LOG: &str = r#"
+2026-12-24T10:00:00.000Z DEBUG - libvirt: VM names vm=web names="path:/data/Secret project fw/x_CODE.fd\nhost:nas\nserial:SYS 42\nchannel:org.me.0"
+2026-12-24T10:00:02.000Z WARN  #1 libvirt: call failed
+    unable to find any master var store for loader: /data/Secret project fw/x_CODE.fd
+    cannot open /data/Secret project fw/other.fd
+    cannot open '/data/Secret project fw/one it's.fd'
+    address resolution failed for nas:10809, SYS 42, org.me.0
+    qemu+ssh://sam@nas/system
+"#;
+        let report = report(LOG);
+        for secret in [
+            "Secret", "project", "CODE", "nas", "SYS", "org.me", "other", "it's", "sam", "names=",
+        ] {
+            assert!(!report.contains(secret), "{secret} in {report}");
+        }
+        for kept in [
+            "loader: /dir-1/firmware-1.fd",
+            "failed for host-1:10809, serial-1, channel-1",
+            "qemu+ssh://user@host-1/system",
         ] {
             assert!(report.contains(kept), "{kept} not in {report}");
         }

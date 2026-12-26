@@ -155,7 +155,53 @@ pub fn part(log: &str, from: Option<Time>, to: Time) -> Option<Vec<String>> {
     while lines.last().is_some_and(|line| line.trim().is_empty()) {
         lines.pop();
     }
-    (!lines.is_empty()).then_some(lines)
+    (!lines.is_empty()).then(|| without_secrets(&lines))
+}
+
+/// Leaves out what can have passwords for the guest: the arguments of the
+/// kernel, and texts for its firmware and system. They can have line breaks.
+pub fn without_secrets(lines: &[String]) -> Vec<String> {
+    let mut result = Vec::new();
+    let mut lines = lines.iter();
+    while let Some(line) = lines.next() {
+        let has_oem = line.starts_with("-smbios ") && line.contains("type=11,");
+        let end = if line.starts_with("-append ") {
+            Some("-append ".len())
+        } else if has_oem {
+            line.find("type=11,").map(|at| at + "type=11,".len())
+        } else if line.starts_with("-fw_cfg ") {
+            line.find("string=").map(|at| at + "string=".len())
+        } else {
+            None
+        };
+        let Some(end) = end else {
+            result.push(line.clone());
+            continue;
+        };
+        let mut is_quoted = ends_quoted(line, false);
+        while is_quoted {
+            let Some(line) = lines.next() else { break };
+            is_quoted = ends_quoted(line, true);
+        }
+        let quote = if line[..end].contains('\'') { "'" } else { "" };
+        result.push(format!("{}(left out){quote} \\", &line[..end]));
+    }
+    result
+}
+
+/// Whether the shell's quotes are still open after `line`.
+fn ends_quoted(line: &str, mut is_quoted: bool) -> bool {
+    let mut chars = line.chars();
+    while let Some(char) = chars.next() {
+        match char {
+            '\'' => is_quoted = !is_quoted,
+            '\\' if !is_quoted => {
+                chars.next();
+            }
+            _ => {}
+        }
+    }
+    is_quoted
 }
 
 /// Where Meson installs the script. There is no other way to run it, because a
@@ -287,6 +333,35 @@ third
         );
         let lines = part(LOG, None, time("13:30:00")).unwrap();
         assert_eq!(lines.len(), 2, "without empty lines at the end");
+    }
+
+    #[test]
+    fn secrets_for_the_guest_are_left_out() {
+        let log = r"2026-12-24 12:00:00.000+0000: starting up libvirt version: 12.0.0
+-kernel /boot/vmlinuz \
+-append 'root=/dev/vda pass=it'\''s
+second=line
+third' \
+-append quiet \
+-smbios type=1,serial=X \
+-smbios 'type=11,value=a b,value=c' \
+-fw_cfg name=opt/x,string=abc \
+-fw_cfg name=opt/x,file=/x \
+qemu-system-x86_64: it's gone";
+        let lines = part(log, None, time("12:00:01")).unwrap();
+        let expected = [
+            r"-kernel /boot/vmlinuz \",
+            r"-append (left out) \",
+            r"-append (left out) \",
+            r"-smbios type=1,serial=X \",
+            r"-smbios 'type=11,(left out)' \",
+            r"-fw_cfg name=opt/x,string=(left out) \",
+            r"-fw_cfg name=opt/x,file=/x \",
+            "qemu-system-x86_64: it's gone",
+        ];
+        assert_eq!(lines[1..], expected);
+        // A report does it again, for the logs of older versions.
+        assert_eq!(without_secrets(&lines), lines);
     }
 
     #[test]

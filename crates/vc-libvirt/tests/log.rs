@@ -14,6 +14,7 @@ use virt::connect::Connect;
 use virtual_commando_core::test_support::block_on;
 use virtual_commando_core::{AuthBroker, Connection, PowerAction, Provider, Uri, VmId};
 use virtual_commando_libvirt::{LibvirtConnection, LibvirtProvider};
+use virtual_commando_xml::Element;
 
 const PASSWORD: &str = "hunter2x";
 
@@ -91,7 +92,7 @@ fn calls_keep_their_step_and_passwords_stay_out() {
     let domain = host
         .define_domain_xml(&format!(
             "<domain type='test'><name>log-secret</name><memory unit='MiB'>64</memory>\
-             <os><type>hvm</type></os>\
+             <os><type>hvm</type><cmdline>pass={PASSWORD}</cmdline></os>\
              <devices><graphics type='vnc' passwd='{PASSWORD}'/></devices></domain>"
         ))
         .unwrap();
@@ -102,9 +103,14 @@ fn calls_keep_their_step_and_passwords_stay_out() {
     let mut graphics = edit.definition.graphics_mut().next().unwrap();
     assert_eq!(graphics.password(), Some(PASSWORD));
     graphics.set_password(Some("n3wpass"));
+    let serial = "<serial type='tcp'><source mode='connect' host='store' service='1'/></serial>";
+    edit.definition.add_device(Element::parse(serial).unwrap());
     block_on(libvirt.apply_changes(&id, edit)).unwrap();
     domain.undefine().unwrap();
     let text = log.text();
     assert!(text.contains("log-secret"), "{text}");
+    // A report needs them to hide them in messages.
+    let names = |line: &&str| line.contains("VM names") && line.contains("host:store");
+    assert!(text.lines().any(|line| names(&line)), "{text}");
     assert!(!text.contains(PASSWORD) && !text.contains("n3wpass"));
 }

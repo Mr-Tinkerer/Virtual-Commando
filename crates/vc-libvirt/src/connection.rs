@@ -30,7 +30,7 @@ use crate::provider::PROVIDER_ID;
 use crate::rename;
 use crate::sync::{Message, Shared, Sync};
 use crate::workers::WorkerPool;
-use crate::{console, delete, host, image_format, manage, open, qemu_log, ssd};
+use crate::{console, delete, host, image_format, manage, open, private_names, qemu_log, ssd};
 
 /// Calls to one host that can run at the same time.
 const WORKERS: usize = 4;
@@ -98,6 +98,11 @@ impl LibvirtConnection {
         edit: DomainEdit,
     ) -> BoxFuture<'static, Result<ApplyReport, VcError>> {
         self.change("apply settings", vm, move |connect, id| {
+            // An error can have a name that no stored definition ever has.
+            let names = private_names::private_names(&edit.definition);
+            if names != private_names::private_names(edit.original()) {
+                private_names::log(edit.definition.name().unwrap_or_default(), &names);
+            }
             apply::apply(connect, id, &edit)
         })
     }

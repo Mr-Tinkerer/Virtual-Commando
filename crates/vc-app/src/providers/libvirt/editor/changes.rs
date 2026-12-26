@@ -6,6 +6,7 @@
 use adw::prelude::*;
 use gettextrs::{gettext, ngettext};
 use gtk::glib;
+use virtual_commando_libvirt::is_usual_channel;
 use virtual_commando_xml::{
     Audio, Change, CharDevice, Controller, Disk, DomainDef, Element, Filesystem, Graphics,
     HostDevice, Input, Interface, Item, MemoryBalloon, PCR_BANKS, Rng, Sound, Tpm, TpmBackend,
@@ -40,11 +41,26 @@ pub type PrivateName = (&'static str, String);
 
 impl Line {
     /// Whether the log only says that it changed. A description is a text for
-    /// the user, like the notes.
+    /// the user, like the notes. The others can have passwords for the guest.
     pub fn is_private(&self) -> bool {
-        let is_description = |change: &Change| change.item == Item::Setting("description".into());
+        let is_private = |(change, paths): &(Change, Option<Vec<String>>)| {
+            let Item::Setting(name) = &change.item else {
+                return false;
+            };
+            let has = |starts: &[&str]| {
+                let paths = paths.iter().flatten();
+                let mut paths = paths.flat_map(|path| starts.iter().map(move |s| (path, s)));
+                paths.any(|(path, start)| path.starts_with(start))
+            };
+            match name.as_str() {
+                "description" | "qemu:commandline" => true,
+                "os" => has(&["cmdline"]),
+                "sysinfo" => has(&["oemStrings", "entry"]),
+                _ => false,
+            }
+        };
         match &self.undo {
-            Undo::Values(changes) => changes.iter().any(|(change, _)| is_description(change)),
+            Undo::Values(changes) => changes.iter().any(is_private),
             Undo::BootOrder => false,
         }
     }
@@ -152,7 +168,7 @@ fn private_names(device: &Element) -> Vec<(&'static str, PrivateName)> {
             let name = device.get(place).filter(|name| !name.is_empty())?;
             // These come with libvirt or a guest's tools.
             let is_known = match kind {
-                "channel" => name.starts_with("org.") || name.starts_with("com."),
+                "channel" => is_usual_channel(name),
                 "profile" => !name.starts_with("local:"),
                 "host" => name.parse::<std::net::IpAddr>().is_ok(),
                 _ => false,
@@ -1460,6 +1476,27 @@ mod tests {
             panic!("{lines:#?}");
         };
         assert_eq!((line.old.as_str(), line.new.as_str()), ("", ""));
+    }
+
+    #[test]
+    fn the_log_does_not_have_what_the_guest_gets() {
+        let vm = |os: &str, more: &str| {
+            format!("<domain><os><type>hvm</type>{os}</os>{more}<devices/></domain>")
+        };
+        let line = |old: &str, new: &str| {
+            let lines = lines_between(old, new);
+            assert_eq!(lines.len(), 1, "{lines:#?}");
+            lines[0].is_private()
+        };
+        let cmdline = |text| vm(&format!("<cmdline>{text}</cmdline>"), "");
+        assert!(line(&cmdline("a=1"), &cmdline("password=hush")));
+        let oem = |text| {
+            let strings = format!("<oemStrings><entry>{text}</entry></oemStrings>");
+            vm("", &format!("<sysinfo type='smbios'>{strings}</sysinfo>"))
+        };
+        assert!(line(&oem("a"), &oem("hush")));
+        let kernel = |path| vm(&format!("<kernel>{path}</kernel>"), "");
+        assert!(!line(&kernel("/a"), &kernel("/b")));
     }
 
     #[test]

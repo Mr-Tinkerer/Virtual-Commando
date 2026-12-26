@@ -21,7 +21,7 @@ use crate::domain::{DomainState, lookup};
 use crate::error::from_virt;
 use crate::events::{CloseReason, DomainEvent, Event, Sink, Subscription};
 use crate::workers::WorkerPool;
-use crate::{options, qemu_log};
+use crate::{options, private_names, qemu_log};
 
 /// How long to collect events before reading what changed, so that a burst of
 /// them causes one update.
@@ -383,9 +383,16 @@ impl Sync {
                     devices = definition.devices().count(),
                     "VM hardware"
                 );
+                private_names::log(vm, &private_names::private_names(definition));
             }
             return;
         };
+        if old.definition() != new.definition() {
+            let names = |state: &DomainState| state.definition().map(private_names::private_names);
+            if let Some(names) = names(new).filter(|new| names(old).as_ref() != Some(new)) {
+                private_names::log(vm, &names);
+            }
+        }
         let title = |state: &DomainState| {
             let title = state.definition().and_then(|definition| definition.title());
             title.map(str::to_owned)

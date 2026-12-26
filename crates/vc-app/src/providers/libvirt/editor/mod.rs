@@ -1267,7 +1267,7 @@ fn log_changes(edit: &DomainEdit, vm: &str) -> Vec<(Vec<Change>, Span)> {
             } else {
                 (Some(line.old), Some(line.new))
             };
-            let names = line.names.iter();
+            let names = line.names.iter().filter(|_| old.is_some());
             let names: Vec<_> = names.map(|(kind, name)| format!("{kind}:{name}")).collect();
             let names = names.join("\n");
             tracing::info!(
