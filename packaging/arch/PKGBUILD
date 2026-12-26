@@ -7,10 +7,17 @@ pkgdesc='Manage QEMU/KVM virtual machines through libvirt'
 arch=(x86_64)
 url='https://github.com/Mr-Tinkerer/virtual-commando'
 license=(GPL-3.0-or-later)
-depends=(adwaita-icon-theme dconf glib2 glibc gtk4 gtksourceview5 hicolor-icon-theme libadwaita libgcc libusb libvirt mesa spice-gtk wayland)
-optdepends=('libxml2: check XML while you edit it'
+depends=(adwaita-icon-theme cairo dconf gdk-pixbuf2 glib2 glibc graphene gtk4 gtksourceview5
+         hicolor-icon-theme libadwaita libgcc libusb libvirt mesa pango spice-gtk wayland
+         # libvirt only suggests QEMU, and qemu-base has no SPICE. This one also
+         # brings qemu-img and virtiofsd.
+         qemu-desktop)
+optdepends=('dnsmasq: NAT and isolated networks'
+            'edk2-ovmf: VMs with UEFI'
+            'libxml2: check XML while you edit it'
+            'passt: user mode networks with passt'
             'polkit: change what needs the administrator'
-            'qemu-img: rename disks that have snapshots')
+            'swtpm: VMs with an emulated TPM')
 makedepends=(blueprint-compiler cargo desktop-file-utils gettext glib2-devel meson)
 checkdepends=(appstream)
 # Arch's LTO flags for C don't work with Cargo's own linking.
