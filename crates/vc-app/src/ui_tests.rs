@@ -33,6 +33,7 @@ use crate::library::{ConnectionState, Library, Node, VcConnection, items};
 use crate::main_view::VcMainView;
 use crate::preferences::VcPreferences;
 use crate::providers::setup::{Check, CheckStatus, Fix};
+use crate::widgets::VcVmCard;
 use crate::{config, errors, look, settings, shortcuts, window};
 
 /// With something that needs escaping in markup.
@@ -424,6 +425,46 @@ fn changes_on_the_host_reach_home() {
     settings::app().set_string("vm-view", "list").unwrap();
     wait_until(|| has_text(&home, "Operating System"));
     assert!(has_text(&home, "Running"));
+}
+
+#[gtk::test]
+fn long_names_do_not_make_the_cards_wider() {
+    set_up();
+    let app = App::new(FakeProvider::full_capabilities());
+    app.host.add_vm("web", VmState::Off);
+    let long = app.host.add_vm(&"W".repeat(80), VmState::Off);
+    app.start();
+    app.host.change_vm(&long, |vm| {
+        vm.vcpus = Some(128);
+        vm.memory = Some(1023 << 30);
+        vm.os = Some("An operating system with a very long name".repeat(2));
+    });
+    settle();
+
+    let home = app.view.imp().tab_view.nth_page(0).child();
+    let cards = cards(&home);
+    assert_eq!(cards.len(), 2);
+    let widths: Vec<_> = cards
+        .iter()
+        .map(|card| card.measure(gtk::Orientation::Horizontal, -1))
+        .map(|(minimum, natural, ..)| (minimum, natural))
+        .collect();
+    assert_eq!(widths[0], widths[1]);
+    // Two columns in a window of 1280 x 800, and one in the narrowest window.
+    assert!(widths[0].1 <= 290, "{widths:?}");
+}
+
+fn cards(widget: &gtk::Widget) -> Vec<VcVmCard> {
+    if let Some(card) = widget.downcast_ref::<VcVmCard>() {
+        return vec![card.clone()];
+    }
+    let mut found = Vec::new();
+    let mut child = widget.first_child();
+    while let Some(widget) = child {
+        found.extend(cards(&widget));
+        child = widget.next_sibling();
+    }
+    found
 }
 
 #[gtk::test]

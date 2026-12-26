@@ -104,7 +104,7 @@ There are three kinds of tabs:
 ![Home, dark](mockups/01-home-dark.png)
 
 - **No action tiles once you have VMs.** The VM grid starts right at the top of the tab. Create, Import and Connect stay one click away in the sidebar's "+" menu (and Ctrl+N / Ctrl+O).
-- **VM grid** with live thumbnails (`virDomainScreenshot` every few seconds while running, last frame kept when off). The state pill sits on the thumbnail. Hover shows a play button on stopped VMs, so starting a VM from Home is one click. A grid/list toggle switches to a dense list with columns (name, state, OS, vCPU, memory, IP, uptime).
+- **VM grid** with live thumbnails (`virDomainScreenshot` every few seconds while running, last frame kept when off). The state pill sits on the thumbnail. Hover shows a play button on stopped VMs, so starting a VM from Home is one click. A grid/list toggle switches to a dense list with columns (name, state, OS, vCPU, memory, IP, uptime). All cards ask for the same width, whatever the names in them are, because the widest one sets the number of columns. Longer texts end in "…".
 - **Host card:** CPU, memory and the default pool's fill level, plus a KVM check. Clicking it opens the Host tab (P2).
 - **Recent Activity:** the last few entries of the event log. "Show all" opens the full log (P2).
 - **Empty state:** with no VMs at all, Home shows a status page ("No Virtual Machines Yet") with three big action tiles: Create a Virtual Machine (Ctrl+N), Import a VM (Ctrl+O) and Connect to a Host, plus a hint that files can be dropped on the window. The tiles only appear here.
