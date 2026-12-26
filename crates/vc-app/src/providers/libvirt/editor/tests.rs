@@ -1161,6 +1161,59 @@ fn a_serial_port_can_go_to_many_places() {
 }
 
 #[gtk::test]
+fn a_hidden_field_with_a_wrong_value_blocks_nothing() {
+    let setup = Setup::new(None);
+    let imp = setup.editor.imp();
+    let is_blocked = || !imp.list.is_sensitive() && !imp.apply_button.is_sensitive();
+    let is_free = || imp.list.is_sensitive() && imp.apply_button.is_sensitive();
+    glib::MainContext::default().block_on(add::add(&setup.editor, Kind::SerialPort));
+    settle();
+    choose(&setup.row("Connected to"), "A file");
+    let path: adw::EntryRow = setup.row("Path on the host");
+    path.set_text("");
+    settle();
+    assert!(is_blocked() && path.has_css_class("error"));
+    // It is still there with this choice.
+    choose(&setup.row("Connected to"), "A socket");
+    assert!(is_blocked() && path.has_css_class("error"));
+    choose(&setup.row("Connected to"), "The network (TCP)");
+    assert!(is_free());
+    choose(&setup.row("Connected to"), "A file");
+    assert!(is_free() && !path.has_css_class("error"));
+    let stored = setup.device("serial").get("source@path").map(str::to_owned);
+    assert_eq!(Some(path.text().as_str()), stored.as_deref());
+
+    // Here, the whole Advanced row goes away.
+    setup.show(Page::Device(DeviceRef::new("tpm", 0)));
+    choose(&setup.row("Type"), "Emulated");
+    choose(&setup.row("Store the data in"), "Another folder");
+    let path: adw::EntryRow = setup.row("Path on the host");
+    path.set_text("/srv/documents");
+    settle();
+    assert!(is_blocked());
+    choose(&setup.row("Type"), "The host's TPM");
+    assert!(is_free());
+}
+
+#[gtk::test]
+fn a_wrong_value_is_used_when_another_setting_makes_it_right() {
+    let setup = Setup::new(Some("tpm 0"));
+    let imp = setup.editor.imp();
+    choose(&setup.row("Type"), "Emulated");
+    choose(&setup.row("Store the data in"), "Another folder");
+    let path: adw::EntryRow = setup.row("Path on the host");
+    path.set_text("/srv/data");
+    settle();
+    assert!(!imp.apply_button.is_sensitive());
+    // Only a folder needs "tpm" in its name.
+    choose(&setup.row("Store the data in"), "A file");
+    assert!(imp.apply_button.is_sensitive() && !path.has_css_class("error"));
+    assert_eq!(path.text(), "/srv/data");
+    let tpm = setup.device("tpm");
+    assert_eq!(tpm.get("backend/source@path"), Some("/srv/data"));
+}
+
+#[gtk::test]
 fn firmware_messages_use_the_address_of_the_firmware() {
     let setup = Setup::new(None);
     glib::MainContext::default().block_on(add::add(&setup.editor, Kind::SerialPort));
