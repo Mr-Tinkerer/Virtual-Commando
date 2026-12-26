@@ -518,3 +518,11 @@ Five agents read one crate each, and five used the app in as many ways as they c
 - **Cause:** A text field was only checked when its own text changed. Its error stayed when the field was hidden. It also stayed when another choice made the value right, such as a path that is wrong for the folder of a TPM but fine for a file.
 - **Fix:** After every change, the form looks again at the fields that have an error. A field that is hidden, also together with its "Advanced" row, forgets the wrong value and shows the stored one again. A field that still shows is checked again, and its value is used if it is right now. This is in `Form`, so it works for all text fields of the settings.
 - **Checked:** Two new widget tests, for a serial port and a TPM. Both failed before the fix.
+
+### #74 · Changes to other VMs hang while the app waits for the password to rename files
+
+- **Issue:** While the password dialog for renaming the files of a VM was open, no change to any other VM of that connection was stored. After four such changes, no VM could be started or stopped either.
+- **Cause:** One lock for the whole connection was held during every change and every job, also while the job waited for the password. Each change that waited for it kept a worker thread.
+- **Fix:** Together with #75. A change or a job now holds only its own VM. A change that has to wait stays in the queue and uses no worker. Jobs still run one after the other, because renaming and deleting look for files that several VMs use. While one moves files, another could take a file for unused and delete it. So deleting a second VM, or renaming its files, still waits until the dialog is answered.
+- **Checked:** A new unit test of the workers. In a temporary test with real libvirt 12.0 and QEMU, a stand-in for `pkexec` waited 10 seconds. The notes of five other VMs were stored and one of them started within 0.2 s, and the rename worked after that. The running app and a real password dialog were not tried.
+- **Left for a person:** Rename a running VM whose disk is in `/var/lib/libvirt/images`, shut it down and leave the password dialog open. Change the notes of other VMs and start one. Both must work at once.
