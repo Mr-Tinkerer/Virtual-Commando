@@ -173,7 +173,7 @@ Plain text that a person can read, and that we can read back for the Logs page. 
 - The channel holds 10,000 records. If it is full, records are dropped and counted, and the count is logged.
 - The newest 5,000 records also stay in memory. The Logs page reads those. The file is only opened in `startup`, so that a second launch, which only wakes the first one, doesn't leave a file behind.
 - `panic::set_hook` logs message, place, thread and backtrace, then waits up to 1 s for the writer.
-- **Descriptions of the session** (`DESCRIPTIONS` in `file.rs`) say what it runs on and what names are of: `started`, `checked`, `connected`, `VM found`, `VM names`, `network found` and so on. Most come only once, and a report needs them to hide names. The log thread keeps each different one. Delete Logs… empties the file and puts them back, with their old times. A run that has reached the limit still gets new ones.
+- **Descriptions of the session** (`DESCRIPTIONS` in `file.rs`) say what it runs on and what names are of: `started`, `checked`, `connected`, `VM found`, `VM names`, `network found` and so on. Most come only once, and a report needs them to hide names. The log thread keeps each different one. Delete Logs… empties the file and puts them back, with their old times. A run that has reached the limit still gets new ones. They also stay in memory when they are older than the newest 5,000 records, because a report is made from the memory when there is no file. If the disk was full, the missing ones are written as soon as writing works again.
 
 ### 4.4 Terminal, journal and level
 
@@ -242,7 +242,7 @@ Writes one `.txt` file, named after the time in its "Created" line (`report-2026
 
 **Contents:** how the session ended, the system's crash report if it did not end properly (section 6.1), versions and system, the last problem with the 20 steps before it, the state and hardware summary of the VM concerned, the first-run checks, then the whole log of the session.
 
-**A report always has everything of that session,** from its start to the moment of saving: every level that was logged, every step, and all unlocked logs of QEMU. The filters and the search of the Logs page don't change it. The only choice is which session, this one or an earlier one. It is read from the file and not from the records in memory, which are only the newest. The log thread writes what is waiting first.
+**A report always has everything of that session,** from its start to the moment of saving: every level that was logged, every step, and all unlocked logs of QEMU. The filters and the search of the Logs page don't change it. The only choice is which session, this one or an earlier one. It is read from the file and not from the records in memory, which are only the newest. If the log can't be saved, the report has only those and the descriptions of the session (4.3). The log thread writes what is waiting first.
 
 If logs of QEMU are still locked, the dialog says how many and offers **Unlock All…**. Without it, their placeholders stay in the report.
 
@@ -405,7 +405,7 @@ AGENTS.md says that every new or changed feature is part of the logs, and names 
 
 - **Format:** writing and reading back gives the same record, with `proptest` for line breaks, quotes and odd characters.
 - **Limits:** the 11th run removes the oldest file, and so does passing 100 MB. A long run stays whole. A run that reaches the limit alone still logs steps and problems. A folder that can't be written doesn't stop the app.
-- **Descriptions of the session** are in the file after Delete Logs and after the limit, and a report made from it hides the names.
+- **Descriptions of the session** are in the file after Delete Logs, after the limit and after the disk was full. Without a file, they are in memory after more than 5,000 records. A report made from them hides the names.
 - **Report:** it has every record of the session's file, also when that has more than the 5,000 records in memory and while filters are set on the page.
 - **Steps:** on `test:///`, starting a VM that already runs gives an error whose lines all have the step's number, also with two steps at the same time.
 - **Panics** on the main, worker and job threads are in the file.

@@ -33,7 +33,8 @@ pub const QEMU: &str = "qemu";
 /// Records that say what this session runs on and what names are of. Each comes
 /// only once or after a connection, and without them a report cannot hide the
 /// names in later records (`private.rs`) or say which versions were used. They
-/// stay when the logs are deleted, and are in the file of a very long run too.
+/// stay when the logs are deleted, are in the file of a very long run too, and
+/// stay in memory when there are more than `RECENT` records.
 const DESCRIPTIONS: &[(&str, &str)] = &[
     ("app", "started"),
     ("first_run", "checked"),
@@ -103,9 +104,31 @@ enum Message {
 /// One record in memory, with its number in this run.
 pub type Numbered = (u64, Arc<Record>);
 
+/// The `DESCRIPTIONS` among some records, each only once.
+#[derive(Default)]
+struct Descriptions {
+    records: Vec<Numbered>,
+    /// Their areas and texts.
+    known: HashSet<(String, String)>,
+}
+
+impl Descriptions {
+    /// Keeps it if it describes the session. Returns whether that was new.
+    fn add(&mut self, number: u64, record: &Arc<Record>) -> bool {
+        let is_description = DESCRIPTIONS.contains(&(&record.area, &record.message));
+        let is_new = is_description && self.known.insert((record.area.clone(), record.text()));
+        if is_new {
+            self.records.push((number, Arc::clone(record)));
+        }
+        is_new
+    }
+}
+
 #[derive(Default)]
 struct Recent {
     records: VecDeque<Numbered>,
+    /// Those that are not in `records` any more.
+    descriptions: Descriptions,
     next: u64,
     /// Records that did not fit into the queue.
     dropped: u64,
@@ -144,8 +167,8 @@ impl Log {
                     }
                 }),
                 next: 0,
-                descriptions: Vec::new(),
-                described: HashSet::new(),
+                descriptions: Descriptions::default(),
+                described: 0,
                 waiting: String::new(),
                 open: None,
                 has_failed: false,
@@ -187,8 +210,10 @@ impl Log {
         if is_sent {
             recent.next += 1;
             recent.records.push_back((number, record));
-            if recent.records.len() > RECENT {
-                recent.records.pop_front();
+            if recent.records.len() > RECENT
+                && let Some((number, old)) = recent.records.pop_front()
+            {
+                recent.descriptions.add(number, &old);
             }
         }
         is_sent
@@ -242,10 +267,12 @@ impl Log {
         }
     }
 
-    /// The records in memory from number `from` on.
+    /// The records in memory from number `from` on. These are the newest, and
+    /// before them the older `DESCRIPTIONS`.
     pub fn since(&self, from: u64) -> Vec<Numbered> {
         let recent = self.recent();
-        let new = recent.records.iter().rev();
+        let old = recent.descriptions.records.iter();
+        let new = old.chain(&recent.records).rev();
         let mut new: Vec<_> = new
             .take_while(|(number, _)| *number >= from)
             .cloned()
@@ -309,10 +336,10 @@ type Change<'a> = &'a mut dyn FnMut(&mut Recent);
 struct Writer {
     recent: Box<dyn Fn(Change) + Send>,
     next: u64,
-    /// The `DESCRIPTIONS` so far, each only once.
-    descriptions: Vec<Numbered>,
-    /// The areas and texts of `descriptions`.
-    described: HashSet<(String, String)>,
+    /// All so far.
+    descriptions: Descriptions,
+    /// How many of them are in the file.
+    described: usize,
     /// Text that is not in the file yet.
     waiting: String,
     /// `None` until the app is known to be the only one.
@@ -373,7 +400,7 @@ impl Writer {
 
     fn add(&mut self, number: u64, record: &Arc<Record>) {
         self.next = number + 1;
-        let is_new = self.describe(number, record);
+        let is_new = self.descriptions.add(number, record);
         if self.has_failed {
             return;
         }
@@ -383,16 +410,6 @@ impl Writer {
         }
     }
 
-    /// Keeps it if it describes the session. Returns whether that was new.
-    fn describe(&mut self, number: u64, record: &Arc<Record>) -> bool {
-        let is_description = DESCRIPTIONS.contains(&(&record.area, &record.message));
-        let is_new = is_description && self.described.insert((record.area.clone(), record.text()));
-        if is_new {
-            self.descriptions.push((number, Arc::clone(record)));
-        }
-        is_new
-    }
-
     fn write(&mut self) {
         let Some(open) = &mut self.open else { return };
         if self.waiting.is_empty() {
@@ -400,6 +417,15 @@ impl Writer {
         }
         let result = open.append(&self.waiting);
         self.waiting.clear();
+        let descriptions = &self.descriptions.records;
+        if result.is_ok() {
+            self.described = descriptions.len();
+        } else {
+            // A report needs them if writing works again.
+            let missing = descriptions[self.described..].iter();
+            self.waiting
+                .extend(missing.map(|(_, record)| record.to_string()));
+        }
         let had_problem = open.has_problem;
         open.has_problem = result.is_err();
         let mut became_full = false;
@@ -418,7 +444,7 @@ impl Writer {
                 "app",
                 "this run is very long, so details are left out from here on",
             );
-            self.waiting = record.to_string();
+            self.waiting.push_str(&record.to_string());
             self.write();
         }
     }
@@ -485,10 +511,11 @@ impl Writer {
     }
 
     fn delete_all(&mut self) -> io::Result<()> {
-        let descriptions = self.descriptions.iter();
+        let descriptions = self.descriptions.records.iter();
         self.waiting = descriptions.map(|(_, record)| record.to_string()).collect();
         self.change(|recent| {
-            recent.records = self.descriptions.iter().cloned().collect();
+            recent.records = self.descriptions.records.iter().cloned().collect();
+            recent.descriptions = Descriptions::default();
             recent.is_full = false;
             recent.replaced();
         });
@@ -496,6 +523,7 @@ impl Writer {
             return Ok(());
         };
         open.file.set_len(0)?;
+        self.described = 0;
         open.size = 0;
         open.is_full = false;
         open.check_at = CHECK_EVERY.min(open.limits.bytes);
@@ -1020,8 +1048,8 @@ mod tests {
         Writer {
             recent: Box::new(|_| {}),
             next: 0,
-            descriptions: Vec::new(),
-            described: HashSet::new(),
+            descriptions: Descriptions::default(),
+            described: 0,
             waiting: String::new(),
             open: None,
             has_failed: false,
@@ -1039,6 +1067,66 @@ mod tests {
         writer.add(1, &Arc::new(info("after")));
         assert_eq!(writer.waiting, "");
         assert_eq!(writer.next, 2);
+    }
+
+    #[test]
+    fn a_long_run_without_a_file_still_says_what_names_are_of() {
+        let folder = TestFolder::new("memory-names");
+        let file = folder.add("file", "");
+        let log = Log::new();
+        log.open(file, Limits::default()).recv_blocking().unwrap();
+        let described = add_described(&log);
+        let fill = || {
+            for number in 0..RECENT {
+                log.add(info(&format!("n {number}")));
+                // So that the queue is never full.
+                if number % 1000 == 0 {
+                    log.flush(PATIENCE);
+                }
+            }
+        };
+        let records = || -> Vec<_> {
+            let records = log.since(0).into_iter();
+            records.map(|(_, record)| (*record).clone()).collect()
+        };
+        fill();
+        // After a new connection.
+        add_described(&log);
+        fill();
+        let long = records();
+        assert_eq!(long.len(), described.len() + RECENT, "only once");
+        assert_eq!(long[..described.len()], described);
+        check_report(long);
+
+        log.delete_all().unwrap();
+        assert_eq!(records(), described);
+        fill();
+        check_report(records());
+    }
+
+    #[test]
+    fn descriptions_are_written_when_the_disk_has_room_again() {
+        let folder = TestFolder::new("room");
+        let mut writer = writer();
+        writer.open(&folder.0, Limits::default());
+        let full = OpenOptions::new().write(true).open("/dev/full").unwrap();
+        let file = std::mem::replace(&mut writer.open.as_mut().unwrap().file, full);
+        let described = Record::parse_all(DESCRIBED);
+        for (number, record) in (0..).zip(&described) {
+            writer.add(number, &Arc::new(record.clone()));
+            writer.add(100 + number, &Arc::new(info("lost")));
+            writer.write();
+        }
+        let open = writer.open.as_mut().unwrap();
+        assert!(open.has_problem);
+        open.file = file;
+        writer.add(200, &Arc::new(info("new")));
+        writer.write();
+        writer.add(201, &Arc::new(info("newer")));
+        writer.write();
+        let records = read(&writer.open.as_ref().unwrap().path);
+        assert_eq!(records[..described.len()], described);
+        assert_eq!(messages(&records[described.len()..]), ["new", "newer"]);
     }
 
     #[test]
