@@ -148,6 +148,7 @@ impl Log {
                 described: HashSet::new(),
                 waiting: String::new(),
                 open: None,
+                has_failed: false,
             }
             .run(&inbox);
         });
@@ -316,6 +317,8 @@ struct Writer {
     waiting: String,
     /// `None` until the app is known to be the only one.
     open: Option<Open>,
+    /// There is no file, so nothing must wait for it.
+    has_failed: bool,
 }
 
 struct Open {
@@ -371,6 +374,9 @@ impl Writer {
     fn add(&mut self, number: u64, record: &Arc<Record>) {
         self.next = number + 1;
         let is_new = self.describe(number, record);
+        if self.has_failed {
+            return;
+        }
         let is_full = self.open.as_ref().is_some_and(|open| open.is_full);
         if !is_full || is_new || record.level <= Level::INFO {
             self.waiting.push_str(&record.to_string());
@@ -431,10 +437,12 @@ impl Writer {
                 open.keep_limits();
                 self.change(|recent| recent.path = Some(open.path.clone()));
                 self.open = Some(open);
+                self.has_failed = false;
                 self.write();
             }
             Err(error) => {
                 self.waiting = String::new();
+                self.has_failed = true;
                 self.change(|recent| recent.problem = Some(error.to_string()));
             }
         }
@@ -1006,6 +1014,31 @@ mod tests {
         log.flush(PATIENCE);
         assert!(log.problem().is_some());
         assert_eq!(log.since(0).len(), 1);
+    }
+
+    fn writer() -> Writer {
+        Writer {
+            recent: Box::new(|_| {}),
+            next: 0,
+            descriptions: Vec::new(),
+            described: HashSet::new(),
+            waiting: String::new(),
+            open: None,
+            has_failed: false,
+        }
+    }
+
+    #[test]
+    fn without_a_folder_nothing_waits_for_the_file() {
+        let folder = TestFolder::new("no-wait");
+        let file = folder.add("file", "");
+        let mut writer = writer();
+        writer.add(0, &Arc::new(info("before")));
+        assert!(!writer.waiting.is_empty());
+        writer.open(&file, Limits::default());
+        writer.add(1, &Arc::new(info("after")));
+        assert_eq!(writer.waiting, "");
+        assert_eq!(writer.next, 2);
     }
 
     #[test]
