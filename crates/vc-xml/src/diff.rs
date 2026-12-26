@@ -281,7 +281,12 @@ fn is_runtime_value(live: &Element, value: &ValueChange) -> bool {
         }
         "channel" => &["target@state"],
         "tpm" => &["backend/profile@name"],
-        "hostdev" if live.attribute("type") == Some("usb") => &["source/address"],
+        // Without the IDs, the address is what the user has chosen.
+        "hostdev"
+            if live.attribute("type") == Some("usb") && live.get("source/vendor@id").is_some() =>
+        {
+            &["source/address"]
+        }
         _ => &[],
     };
     paths.iter().any(|runtime| is_under(path, runtime))
@@ -1446,6 +1451,31 @@ mod tests {
             "{:#?}",
             describe(&left)
         );
+    }
+
+    #[test]
+    fn a_removed_usb_device_comes_back_the_way_it_was_chosen() {
+        let usb = |source: &str| {
+            format!(
+                "<hostdev mode='subsystem' type='usb' managed='yes'>\
+                 <source>{source}</source></hostdev>"
+            )
+        };
+        let id = "<vendor id='0x1234'/><product id='0x5678'/>";
+        let address = "<address bus='1' device='4'/>";
+        for (saved, live) in [
+            (usb(address), usb(address)),
+            // libvirt adds where it found the device.
+            (usb(id), usb(&format!("{id}{address}"))),
+        ] {
+            let [live, _] = started(&[&live]);
+            let [_, saved] = started(&[&saved]);
+            assert_eq!(describe(&pending_changes(&live, &saved)), [""; 0]);
+            let mut edited = saved.clone();
+            edited.remove_device(&DeviceRef::new("hostdev", 0));
+            undo_all(&live, &mut edited, |edited| pending_changes(&live, edited));
+            assert_eq!(describe(&diff(&saved, &edited)), [""; 0]);
+        }
     }
 
     #[test]
