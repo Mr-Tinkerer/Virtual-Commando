@@ -10,7 +10,9 @@ use virt::sys;
 use virtual_commando_core::{
     Autostart, ConsoleKind, PowerAction, ProviderData, VcError, VmId, VmState, VmSummary,
 };
-use virtual_commando_xml::{Change, DomainDef, Firmware, Item, pending_changes, undo};
+use virtual_commando_xml::{
+    Change, DomainDef, Firmware, Item, forget_host_choices, pending_changes, undo,
+};
 
 use crate::error::{detail, from_virt, invalid_state};
 use crate::host::console_kind;
@@ -32,9 +34,10 @@ pub struct DomainState {
     pub live: Option<DomainDef>,
     /// The definition it starts with next time, unless it is transient.
     pub inactive: Option<DomainDef>,
-    /// `live` with the processor that it started with. While a VM runs,
-    /// libvirt lists every feature there. Compare this one with a definition
-    /// to see what is different.
+    /// `live` with the settings that it started with. While a VM runs, libvirt
+    /// lists every feature of the processor there, and fills in what the host
+    /// or a virtual network decides. Compare this one with a definition to see
+    /// what is different.
     pub running: Option<DomainDef>,
     /// What only changes after it shuts down.
     pub pending: Vec<Change>,
@@ -65,7 +68,7 @@ impl DomainState {
             None
         };
         let running = match (&live, &inactive) {
-            (Some(live), Some(inactive)) => Some(with_original_cpu(domain, live, inactive)),
+            (Some(live), Some(inactive)) => Some(with_original_settings(domain, live, inactive)),
             _ => live.clone(),
         };
         let pending = match (&running, &inactive) {
@@ -165,31 +168,32 @@ pub fn definition(domain: &Domain, flags: sys::virDomainXMLFlags) -> Result<Doma
 
 /// What of a running VM changes when it next starts.
 pub fn pending(domain: &Domain, live: &DomainDef, inactive: &DomainDef) -> Vec<Change> {
-    pending_changes(&with_original_cpu(domain, live, inactive), inactive)
+    pending_changes(&with_original_settings(domain, live, inactive), inactive)
 }
 
-/// `live` with the setting for the processor that it started with.
-fn with_original_cpu(domain: &Domain, live: &DomainDef, inactive: &DomainDef) -> DomainDef {
+/// `live` with the settings that it started with, where libvirt has replaced
+/// them or filled something in.
+fn with_original_settings(domain: &Domain, live: &DomainDef, inactive: &DomainDef) -> DomainDef {
     let cpu_changed = |live: &DomainDef| {
         pending_changes(live, inactive)
             .into_iter()
             .find(|change| change.item == Item::Setting("cpu".into()))
     };
     let mut running = live.clone();
-    let Some(change) = cpu_changed(live) else {
-        return running;
-    };
-    // The form for migration still has it.
+    // The form for migration still has them.
     match definition(domain, sys::VIR_DOMAIN_XML_MIGRATABLE) {
         Ok(original) => {
-            let source = match cpu_changed(&original) {
-                Some(_) => &original,
-                None => inactive,
-            };
-            undo(source, &mut running, &change, None);
+            forget_host_choices(&mut running, &original);
+            if let Some(change) = cpu_changed(live) {
+                let source = match cpu_changed(&original) {
+                    Some(_) => &original,
+                    None => inactive,
+                };
+                undo(source, &mut running, &change, None);
+            }
         }
         // Other drivers than QEMU do not have it.
-        Err(_) => tracing::debug!("Cannot read the processor that a VM started with"),
+        Err(_) => tracing::debug!("Cannot read the settings that a VM started with"),
     }
     running
 }

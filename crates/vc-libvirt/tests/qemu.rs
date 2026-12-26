@@ -739,6 +739,87 @@ fn a_vm_starts_after_a_new_model_was_undone() {
     assert_eq!(pending_changes(&before, &settings.live()), []);
 }
 
+#[test]
+#[ignore = "needs QEMU"]
+fn a_removed_device_comes_back_as_it_was() {
+    let vm = TestVm::define();
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    let settings = Settings {
+        vm: &vm,
+        connection: Arc::clone(&connection),
+    };
+    let own_socket = std::env::temp_dir().join(format!("{NAME}-{}.sock", std::process::id()));
+    settings.edit_now(|vm| {
+        let vnc = Element::new("graphics").with("@type", "vnc");
+        vm.add_device(vnc.with("@autoport", "yes"));
+        for (name, path) in [("automatic", None), ("own", own_socket.to_str())] {
+            let mut channel = Element::new("channel")
+                .with("@type", "unix")
+                .with("target@type", "virtio")
+                .with("target@name", name);
+            if let Some(path) = path {
+                channel = channel
+                    .with("source@mode", "bind")
+                    .with("source@path", path);
+            }
+            vm.add_device(channel);
+        }
+    });
+    let vnc = DeviceRef::new("graphics", 1);
+    let start = |model: &mut Model| {
+        block_on(connection.power(&id, PowerAction::Start)).unwrap();
+        model.wait_for_state(&id, VmState::Running);
+    };
+    let saved = || block_on(settings.libvirt().edit(&id)).unwrap().definition;
+
+    // The address and the path that libvirt picks are not the user's.
+    start(&mut model);
+    assert_eq!(pending(&model, &id), [""; 0]);
+    assert_eq!(saved().device(&vnc).unwrap().get("listen@address"), None);
+    block_on(connection.power(&id, PowerAction::ForceOff)).unwrap();
+    model.wait_for_state(&id, VmState::Off);
+
+    // This address is the user's, although libvirt would pick the same.
+    settings.edit_now(|vm| {
+        let vnc = vm.device_mut(&vnc).unwrap();
+        vnc.set("@listen", Some("127.0.0.1"));
+        vnc.set("listen@address", Some("127.0.0.1"));
+    });
+    start(&mut model);
+    assert_eq!(pending(&model, &id), [""; 0]);
+    let before = saved();
+    settings.edit(|edit| {
+        for device in [
+            vnc.clone(),
+            DeviceRef::new("channel", 1),
+            DeviceRef::new("channel", 0),
+        ] {
+            edit.definition.remove_device(&device);
+            edit.keep_until_shutdown(device);
+        }
+    });
+    model.wait_for("the removed devices", |model, _| {
+        pending(model, &id).len() == 3
+    });
+    let state = model.vms[&id].data.get::<DomainState>().unwrap().clone();
+    settings.edit(|edit| edit.undo_waiting(&state));
+    model.wait_for("no pending changes", |model, _| {
+        pending(model, &id).is_empty()
+    });
+    assert_eq!(diff(&before, &saved()), []);
+
+    // The display keeps its address until the VM shuts down.
+    settings.edit(|edit| {
+        let vnc = edit.definition.device_mut(&vnc).unwrap();
+        vnc.set("@listen", None);
+        vnc.set("listen@address", None);
+    });
+    model.wait_for("the pending address", |model, _| {
+        pending(model, &id) == ["graphics"]
+    });
+}
+
 /// Whether libvirt can find one for a PC. Arch has none.
 fn has_firmware_with_keys() -> bool {
     // A file in the first folder replaces the one with its name in the second.

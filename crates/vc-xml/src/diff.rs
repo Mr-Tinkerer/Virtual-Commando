@@ -120,8 +120,9 @@ pub fn diff(old: &DomainDef, new: &DomainDef) -> Vec<Change> {
 
 /// The settings of a running VM that will be different when it next starts.
 ///
-/// `live` and `inactive` are what libvirt returns for them. What libvirt only
-/// fills in while the VM runs does not count.
+/// `live` and `inactive` are what libvirt returns for them, after
+/// `forget_host_choices` for `live`. What libvirt only fills in while the VM
+/// runs does not count.
 pub fn pending_changes(live: &DomainDef, inactive: &DomainDef) -> Vec<Change> {
     let running = live;
     let mut changes = diff(live, inactive);
@@ -163,6 +164,41 @@ pub fn pending_changes(live: &DomainDef, inactive: &DomainDef) -> Vec<Change> {
     changes
 }
 
+/// Takes out of a running VM what comes from the settings of the host or of a
+/// virtual network: the address that a display listens on, and the VLAN and
+/// port profile of a network card. The values do not tell whether the user
+/// chose them, but `original` does, which is the form for migration.
+pub fn forget_host_choices(live: &mut DomainDef, original: &DomainDef) {
+    for pair in match_devices(live, original) {
+        let (Some(place), Some(place_in_original)) = pair else {
+            continue;
+        };
+        let (Some(device), Some(original)) =
+            (live.device_mut(&place), original.device(&place_in_original))
+        else {
+            continue;
+        };
+        match device.name() {
+            "graphics" => {
+                for path in ["@listen", "listen@address"] {
+                    if original.get(path).is_none() {
+                        device.set(path, None);
+                    }
+                }
+            }
+            "interface" if original.attribute("type") == Some("network") => {
+                for name in ["vlan", "virtualport"] {
+                    device.remove(name);
+                    if let Some(own) = original.find(name) {
+                        device.push(own.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn is_runtime_setting(name: &str, value: &ValueChange) -> bool {
     match name {
         // What the guest has at the moment. It changes right away.
@@ -197,6 +233,37 @@ fn is_runtime_value(live: &Element, value: &ValueChange) -> bool {
         // libvirt leaves the format out for an empty drive.
         return live.name() == "disk" && path == "driver@type" && live.find("source").is_none();
     }
+    // The user can set these too, but what libvirt picks looks different.
+    let old = value.old.as_deref().unwrap_or_default();
+    let is_of_libvirt = |path: &str| path.contains("/libvirt/qemu/");
+    match (live.name(), path) {
+        // libvirt does not store names like these. The name of a vhost-user
+        // card comes from Open vSwitch.
+        ("interface", "target@dev") => {
+            return live.attribute("type") == Some("vhostuser")
+                || ["vnet", "macvtap", "macvlan"]
+                    .iter()
+                    .any(|prefix| old.starts_with(prefix));
+        }
+        ("channel", "source@path" | "source@mode") => {
+            return live.attribute("type") == Some("pty")
+                || live.get("source@path").is_none_or(is_of_libvirt);
+        }
+        ("graphics", "@socket" | "listen@socket") => return is_of_libvirt(old),
+        // The address of the virtual network that the display listens on.
+        ("graphics", "@listen" | "listen@address") => {
+            return live.get("listen@type") == Some("network");
+        }
+        // The packages of distributions have it in different places. Only what
+        // is certainly not from a package is the user's.
+        ("filesystem", "binary@path") => {
+            return old.ends_with("/virtiofsd")
+                && !["/usr/local/", "/opt/", "/home/", "/root/"]
+                    .iter()
+                    .any(|folder| old.starts_with(folder));
+        }
+        _ => {}
+    }
     let paths: &[&str] = match live.name() {
         "disk" => &["source@index", "backingStore", "mirror", "target@tray"],
         "interface" => match live.attribute("type") {
@@ -205,22 +272,16 @@ fn is_runtime_value(live: &Element, value: &ValueChange) -> bool {
                 "source@bridge",
                 "source@dev",
                 "source@mode",
-                "target@dev",
-                "virtualport",
-                "vlan",
-                "mtu",
             ],
-            _ => &["target@dev", "mtu"],
+            _ => &[],
         },
         // Everywhere else, the user has chosen the path.
         "serial" | "parallel" | "console" if live.attribute("type") == Some("pty") => {
             &["@tty", "source@path"]
         }
-        "channel" => &["source@path", "source@mode", "target@state"],
-        "graphics" => &["@listen", "listen@address", "listen@socket"],
-        "tpm" => &["backend/profile"],
+        "channel" => &["target@state"],
+        "tpm" => &["backend/profile@name"],
         "hostdev" if live.attribute("type") == Some("usb") => &["source/address"],
-        "filesystem" => &["binary@path"],
         _ => &[],
     };
     paths.iter().any(|runtime| is_under(path, runtime))
@@ -520,7 +581,7 @@ fn without_runtime_parts(device: &Element) -> Element {
             result.remove(&value.path);
         }
     }
-    for name in ["alias", "backingStore", "mirror", "virtualport"] {
+    for name in ["alias", "backingStore", "mirror"] {
         if values.iter().any(|value| is_under(&value.path, name)) {
             result.remove(name);
         }
@@ -818,6 +879,14 @@ mod tests {
         DomainDef::parse(INACTIVE).unwrap()
     }
 
+    /// Two forms of a VM that runs since a moment ago, as the provider
+    /// compares them. The form for migration is like the saved one there.
+    fn running(live: &str, inactive: &str) -> [DomainDef; 2] {
+        let [mut live, inactive] = [live, inactive].map(|xml| DomainDef::parse(xml).unwrap());
+        forget_host_choices(&mut live, &inactive);
+        [live, inactive]
+    }
+
     /// `item: path old → new` for every value.
     fn describe(changes: &[Change]) -> Vec<String> {
         changes
@@ -922,7 +991,7 @@ mod tests {
             ),
         ];
         for (live, inactive) in pairs {
-            let [live, inactive] = [live, inactive].map(|xml| DomainDef::parse(xml).unwrap());
+            let [live, inactive] = running(live, inactive);
             let mut changes = pending_changes(&live, &inactive);
             // The provider asks libvirt for the processor in another way.
             changes.retain(|change| change.item != Item::Setting("cpu".into()));
@@ -932,8 +1001,7 @@ mod tests {
 
     #[test]
     fn real_changes_are_pending() {
-        let live = DomainDef::parse(LIVE).unwrap();
-        let mut inactive = inactive();
+        let [live, mut inactive] = running(LIVE, INACTIVE);
         inactive.set_cpu(&crate::CpuModel::HostPassthrough);
         let nic = Interface::new(&NicSource::Bridge("br0".into()), NicModel::Virtio);
         inactive.add_device(nic.0);
@@ -1025,7 +1093,8 @@ mod tests {
         assert_eq!(describe(&pending_changes(&live, &inactive)), [""; 0]);
 
         // A socket of libvirt's own.
-        let [live, _] = started(&["<channel type='unix'><source mode='bind' path='/run/x'/>\
+        let [live, _] = started(&["<channel type='unix'><source mode='bind' \
+                                   path='/run/libvirt/qemu/channel/1-vm/x'/>\
                                    <target type='virtio' state='disconnected'/></channel>"]);
         let [_, inactive] = started(&["<channel type='unix'><target type='virtio'/></channel>"]);
         assert_eq!(describe(&pending_changes(&live, &inactive)), [""; 0]);
@@ -1286,8 +1355,7 @@ mod tests {
 
     #[test]
     fn undoing_the_removal_of_a_running_device() {
-        let live = DomainDef::parse(LIVE).unwrap();
-        let mut edited = inactive();
+        let [live, mut edited] = running(LIVE, INACTIVE);
         for tag in ["disk", "interface", "graphics", "channel"] {
             edited.remove_device(&DeviceRef::new(tag, 0));
         }
@@ -1309,6 +1377,101 @@ mod tests {
             "{:#?}",
             describe(&left)
         );
+    }
+
+    #[test]
+    fn settings_of_the_user_are_not_taken_for_those_of_libvirt() {
+        let nic = |kind: &str, more: &str| {
+            format!(
+                "<interface type='{kind}'><mac address='52:54:00:11:22:33'/>\
+                 <source {kind}='x'/>{more}</interface>"
+            )
+        };
+        let channel = |source: &str| {
+            format!("<channel type='unix'>{source}<target type='virtio' name='x'/></channel>")
+        };
+        let folder = |binary: &str| {
+            format!(
+                "<filesystem type='mount'><driver type='virtiofs'/>{binary}\
+                 <source dir='/srv'/><target dir='share'/></filesystem>"
+            )
+        };
+        let display = |address: &str| {
+            let listen = address.replace("address=", "listen=");
+            format!(
+                "<graphics type='vnc' autoport='yes'{listen}>\
+                 <listen type='address'{address}/></graphics>"
+            )
+        };
+        let socket = |path: &str| {
+            format!("<graphics type='vnc'{path}><listen type='socket'{path}/></graphics>")
+        };
+        let tpm = |profile: &str| {
+            format!("<tpm model='tpm-crb'><backend type='emulator'>{profile}</backend></tpm>")
+        };
+        let vlan = "<vlan><tag id='42'/></vlan>";
+        let port = "<virtualport type='openvswitch'/>";
+        // Without the setting, with one of the user, and with one that only
+        // the running VM has.
+        for (without, own, automatic) in [
+            (
+                nic("bridge", ""),
+                nic("bridge", "<target dev='mytap'/><mtu size='9000'/>"),
+                nic("bridge", "<target dev='vnet3'/>"),
+            ),
+            (
+                nic("network", ""),
+                nic("network", &format!("{vlan}{port}")),
+                nic("network", &format!("<target dev='vnet3'/>{vlan}{port}")),
+            ),
+            (
+                channel(""),
+                channel("<source mode='connect' path='/tmp/x.sock'/>"),
+                channel("<source mode='bind' path='/run/libvirt/qemu/channel/1-vm/x'/>"),
+            ),
+            (
+                folder(""),
+                folder("<binary path='/opt/bin/virtiofsd'/>"),
+                folder("<binary path='/usr/libexec/virtiofsd'/>"),
+            ),
+            (
+                display(""),
+                display(" address='0.0.0.0'"),
+                display(" address='0.0.0.0'"),
+            ),
+            (
+                socket(""),
+                socket(" socket='/tmp/vnc.sock'"),
+                socket(" socket='/var/lib/libvirt/qemu/domain-1-vm/vnc.sock'"),
+            ),
+            (
+                tpm(""),
+                tpm("<profile source='local:restricted'/>"),
+                tpm("<profile name='default-v1'/>"),
+            ),
+        ] {
+            let vm = |device: &str| format!("<domain><devices>{device}</devices></domain>");
+            let [without, own, automatic] = [&without, &own, &automatic].map(|xml| vm(xml));
+            let removed = |live: &DomainDef| {
+                let mut edited = DomainDef::parse(vm("")).unwrap();
+                undo_all(live, &mut edited, |edited| pending_changes(live, edited));
+                edited
+            };
+
+            let [live, _] = running(&automatic, &without);
+            let without = DomainDef::parse(&without).unwrap();
+            assert_eq!(describe(&pending_changes(&live, &without)), [""; 0]);
+            assert_eq!(describe(&diff(&without, &removed(&live))), [""; 0]);
+
+            let [live, saved] = running(&own, &own);
+            assert_eq!(describe(&pending_changes(&live, &saved)), [""; 0]);
+            assert_eq!(describe(&diff(&saved, &removed(&live))), [""; 0]);
+            // Taking it away waits, and can be undone.
+            let mut edited = without;
+            assert_ne!(pending_changes(&live, &edited), [], "{own}");
+            undo_all(&live, &mut edited, |edited| pending_changes(&live, edited));
+            assert_eq!(describe(&diff(&saved, &edited)), [""; 0]);
+        }
     }
 
     #[test]
