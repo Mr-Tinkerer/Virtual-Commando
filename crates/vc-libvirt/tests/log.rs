@@ -6,6 +6,8 @@
 
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use tracing::Instrument;
 use virt::connect::Connect;
@@ -66,6 +68,24 @@ fn calls_keep_their_step_and_passwords_stay_out() {
         let step = format!("step{{n={n}}}");
         let failed = |line: &&str| line.contains(&step) && line.contains("call failed");
         assert_eq!(log.text().lines().filter(failed).count(), 1, "{n}");
+    }
+
+    // Each VM is read with a poll. The test driver does not have one of the
+    // functions for that, and libvirt says so.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !log.text().contains("call finished name=\"read VM\"") {
+        assert!(Instant::now() < deadline, "{}", log.text());
+        thread::sleep(Duration::from_millis(10));
+    }
+    let text = log.text();
+    for (message, level) in [
+        ("virDomainGetAutostartOnce", " TRACE "),
+        ("already running", " DEBUG "),
+    ] {
+        let said = |line: &&str| line.contains("libvirt says") && line.contains(message);
+        let lines: Vec<_> = text.lines().filter(said).collect();
+        assert!(!lines.is_empty(), "{text}");
+        assert!(lines.iter().all(|line| line.contains(level)), "{lines:?}");
     }
 
     let domain = host

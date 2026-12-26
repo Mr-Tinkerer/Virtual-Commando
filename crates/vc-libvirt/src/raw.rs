@@ -13,6 +13,8 @@ use virt::domain::Domain;
 use virt::error::Error;
 use virt::sys;
 
+use crate::call::is_polling;
+
 pub fn autostart_once(domain: &Domain) -> Result<bool, Error> {
     let mut once: c_int = 0;
     // SAFETY: the domain is valid, and `once` lives longer than the call.
@@ -60,7 +62,8 @@ pub fn follow_messages() {
     unsafe { sys::virSetErrorFunc(ptr::null_mut(), Some(on_message)) };
 }
 
-/// libvirt calls it on any thread, and it must not call libvirt itself.
+/// libvirt calls it on the thread of the call that failed. It must not call
+/// libvirt itself.
 unsafe extern "C" fn on_message(_: *mut c_void, error: sys::virErrorPtr) {
     // SAFETY: libvirt passes an error that is valid during this call.
     let message = unsafe {
@@ -71,10 +74,12 @@ unsafe extern "C" fn on_message(_: *mut c_void, error: sys::virErrorPtr) {
     };
     // Panics must not reach libvirt's C code.
     let _ = std::panic::catch_unwind(|| {
-        tracing::debug!(
-            "libvirt says: {}",
-            message.as_deref().unwrap_or("no message")
-        );
+        let message = message.as_deref().unwrap_or("no message");
+        if is_polling() {
+            tracing::trace!("libvirt says: {message}");
+        } else {
+            tracing::debug!("libvirt says: {message}");
+        }
     });
 }
 

@@ -108,7 +108,7 @@ The file on disk does hold names of VMs, paths and addresses, because the log is
 | `debug` | Reads, durations, subprocess output |
 | `trace` | Every libvirt event, polling, coalescing |
 
-Polling (host load, IP addresses, storage pools) logs at `trace`. If it fails, it logs one `warn` when it starts to fail and one `info` when it works again, not one each time.
+Polling (host load, IP addresses, storage pools) logs at `trace`. If it fails, it logs one `warn` when it starts to fail and one `info` when it works again, not one each time. What libvirt says by itself during a poll is also logged at `trace`, because it repeats with every poll, such as that the guest agent is not connected.
 
 **Log messages are in English and not translated,** so that whoever fixes the bug can read and search them. This is an exception to "make every user-visible string translatable". The titles of steps on the Logs page are translated (section 5).
 
@@ -333,7 +333,7 @@ The path for system VMs, `/var/log/libvirt/qemu/<name>.log`, is checked on Ubunt
 | Crate | New or changed |
 |---|---|
 | `vc-core` | `job.rs`: span and log lines. `error.rs`: the step of an error. |
-| `vc-libvirt` | `workers.rs`: names, span, timing. `error.rs`: `virSetErrorFunc`, so that libvirt's messages go to `tracing` at `debug` instead of stderr. The handler is `unsafe`, runs on any thread, and must not call libvirt. A `command.rs` for running other programs, used by `rename.rs` and `setup.rs`. `qemu_log.rs` and `read_qemu_log.sh`, with an action in the polkit file. |
+| `vc-libvirt` | `workers.rs`: names, span, timing. `error.rs`: `virSetErrorFunc`, so that libvirt's messages go to `tracing` at `debug`, or at `trace` during a poll, instead of stderr. The handler is `unsafe`, runs on the thread of the call that failed, and must not call libvirt. A `command.rs` for running other programs, used by `rename.rs` and `setup.rs`. `qemu_log.rs` and `read_qemu_log.sh`, with an action in the polkit file. |
 | `vc-app` | `logging/`: `mod.rs` (outputs and filters), `record.rs` (write and read the format), `file.rs` (thread, limits, old files), `steps.rs`, `report.rs`, `private.rs` (stand-ins). `logs_page.rs` and `report_dialog.rs` for the UI. `errors.rs`: the steps. |
 
 - GLib and GTK messages come in through `glib::log_set_writer_func`, which can only be set once per process. The UI tests, which make GTK criticals fatal, don't set it.
