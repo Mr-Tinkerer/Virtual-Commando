@@ -20,6 +20,7 @@ crates/vc-app/resources/xml-view.blp
 crates/vc-app/src/application.rs
 crates/vc-app/src/console.rs
 crates/vc-app/src/console/devices.rs
+crates/vc-app/src/console/login.rs
 crates/vc-app/src/console/recorder.rs
 crates/vc-app/src/console/send_keys.rs
 crates/vc-app/src/delete_dialog.rs

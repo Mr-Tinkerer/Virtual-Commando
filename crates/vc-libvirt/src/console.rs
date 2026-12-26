@@ -7,7 +7,6 @@ use std::os::fd::{FromRawFd, OwnedFd};
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 
-use virt::sys;
 use virtual_commando_core::{BoxFuture, ConsoleKind, ConsoleSource, VcError, VmId};
 
 use crate::call::Call;
@@ -32,12 +31,10 @@ pub fn source(
         let id = id.clone();
         let call = Call::change("open display").vm(shared.name_of(&id), id.as_str());
         call_on(&shared, call, move |connect| {
-            // Whoever may use the libvirt connection does not need the
-            // display's password.
+            // Without `VIR_DOMAIN_OPEN_GRAPHICS_SKIPAUTH`, so that the display
+            // asks for its password if it has one.
             let fd = lookup(connect, &id)
-                .and_then(|domain| {
-                    domain.open_graphics_fd(index, sys::VIR_DOMAIN_OPEN_GRAPHICS_SKIPAUTH)
-                })
+                .and_then(|domain| domain.open_graphics_fd(index, 0))
                 .map_err(|error| from_virt(&error))?;
             // SAFETY: libvirt has just opened it for us and keeps no copy.
             Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) })

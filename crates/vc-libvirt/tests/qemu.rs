@@ -8,6 +8,8 @@
 //!
 //! `VC_TEST_URI` picks the connection. The default is `qemu:///session`.
 
+use std::io::{Read, Write};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 
 use virt::connect::Connect;
@@ -113,6 +115,84 @@ fn spice_console_opens_several_times() {
     while recv_within(&updates, TIMEOUT).is_some() {}
     let error = block_on(open()).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::ConnectionLost, "{error:?}");
+}
+
+/// Encrypts a password for a SPICE display, with the program of OpenSSL.
+fn encrypted(password: &str, public_key: &[u8]) -> Vec<u8> {
+    let key = std::env::temp_dir().join(format!("{NAME}.der"));
+    std::fs::write(&key, public_key).unwrap();
+    let mut openssl = Command::new("openssl")
+        .args(["pkeyutl", "-encrypt", "-pubin", "-keyform", "DER"])
+        .args(["-pkeyopt", "rsa_padding_mode:oaep", "-inkey"])
+        .arg(&key)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("this test needs openssl");
+    let mut input = openssl.stdin.take().unwrap();
+    write!(input, "{password}\0").unwrap();
+    drop(input);
+    let output = openssl.wait_with_output().unwrap();
+    std::fs::remove_file(&key).unwrap();
+    assert!(output.status.success());
+    output.stdout
+}
+
+/// Starts the SPICE protocol. Returns whether the display takes the password.
+fn takes_password(display: std::os::fd::OwnedFd, password: &str) -> bool {
+    let mut socket = std::os::unix::net::UnixStream::from(display);
+    let mut number = [0; 4];
+    // The header, and a main channel without capabilities.
+    let mut hello = b"REDQ".to_vec();
+    for number in [2_u32, 2, 18, 0] {
+        hello.extend(number.to_le_bytes());
+    }
+    hello.extend([1, 0]);
+    for number in [0_u32, 0, 18] {
+        hello.extend(number.to_le_bytes());
+    }
+    socket.write_all(&hello).unwrap();
+    let mut header = [0; 12];
+    socket.read_exact(&mut header).unwrap();
+    socket.read_exact(&mut number).unwrap();
+    let mut reply = vec![0; u32::from_le_bytes(number) as usize];
+    socket.read_exact(&mut reply).unwrap();
+    assert_eq!(reply[..4], [0; 4], "the display does not talk to us");
+    socket
+        .write_all(&encrypted(password, &reply[4..166]))
+        .unwrap();
+    socket.read_exact(&mut number).unwrap();
+    number == [0; 4]
+}
+
+#[test]
+#[ignore = "needs QEMU"]
+fn a_console_needs_the_password_of_the_display() {
+    let vm = TestVm::define();
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    let settings = Settings {
+        vm: &vm,
+        connection: Arc::clone(&connection),
+    };
+    for password in [None, Some("secret")] {
+        settings.edit(|edit| {
+            let mut display = edit.definition.graphics_mut().next().unwrap();
+            display.set_password(password);
+        });
+        block_on(connection.power(&id, PowerAction::Start)).unwrap();
+        model.wait_for_state(&id, VmState::Running);
+        let source = block_on(connection.console_source(&id, ConsoleKind::Spice)).unwrap();
+        let ConsoleSource::Fd { open, .. } = source else {
+            panic!("not a local console");
+        };
+        let takes = |text| takes_password(block_on(open()).unwrap(), text);
+        assert_eq!(takes(""), password.is_none());
+        assert_eq!(takes("wrong"), password.is_none());
+        assert!(takes("secret"));
+        block_on(connection.power(&id, PowerAction::ForceOff)).unwrap();
+        model.wait_for_state(&id, VmState::Off);
+    }
 }
 
 /// Empty images in a folder of their own.

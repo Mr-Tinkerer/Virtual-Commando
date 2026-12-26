@@ -30,6 +30,11 @@ pub enum ConsoleState {
     Closed,
     Connecting,
     Connected,
+    /// The display wants a password, and got none or a wrong one.
+    NeedsPassword {
+        /// It also wants the name of a user.
+        user_name: bool,
+    },
     /// The VM ended the connection. There is an error if that was not in order.
     Disconnected(Option<VcError>),
 }

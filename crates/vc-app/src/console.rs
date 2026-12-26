@@ -5,6 +5,7 @@
 //! nothing to see, the status bar, and the toolbar in fullscreen.
 
 mod devices;
+mod login;
 mod recorder;
 mod send_keys;
 
@@ -56,6 +57,8 @@ mod imp {
         #[template_child]
         pub cover_text: TemplateChild<gtk::Label>,
         #[template_child]
+        pub login_place: TemplateChild<adw::Bin>,
+        #[template_child]
         pub cover_button: TemplateChild<gtk::Button>,
         #[template_child]
         pub start_paused: TemplateChild<gtk::Button>,
@@ -97,6 +100,7 @@ mod imp {
         pub vm: OnceCell<VcVm>,
         pub actions: gio::SimpleActionGroup,
         pub icons: devices::DeviceIcons,
+        pub login: login::LoginForm,
         pub power: PowerButtons,
         /// The header bar shows these, so they are not in the template.
         pub header: gtk::Box,
@@ -170,6 +174,8 @@ struct Cover {
     has_button: bool,
     /// The settings can help.
     has_settings: bool,
+    /// The form for the password.
+    has_login: bool,
 }
 
 /// How input is captured, from the preferences.
@@ -230,6 +236,7 @@ impl VcConsolePage {
         self.set_up_menus(vm);
         self.set_up_actions();
         self.set_up_toolbar();
+        self.set_up_login();
 
         imp.screen.connect_changed(glib::clone!(
             #[weak(rename_to = page)]
@@ -451,7 +458,7 @@ impl VcConsolePage {
         let is_new_try = imp.host_was_gone.take() || is_new_run;
         let is_closed = match state {
             ConsoleState::Closed => imp.error.borrow().is_none() || is_new_try,
-            ConsoleState::Disconnected(_) => is_new_try,
+            ConsoleState::NeedsPassword { .. } | ConsoleState::Disconnected(_) => is_new_try,
             _ => false,
         };
         if is_closed && self.is_mapped() && self.can_show() {
@@ -473,6 +480,8 @@ impl VcConsolePage {
         imp.error.take();
         imp.is_lost.set(false);
         imp.is_slow.set(false);
+        imp.login.reset();
+        imp.screen.set_login(self.vm().console_login());
         self.later(CONNECTING_IS_SLOW, |page| {
             page.imp().is_slow.set(true);
             page.update_cover();
@@ -571,10 +580,12 @@ impl VcConsolePage {
         let imp = self.imp();
         let state = imp.screen.state();
         let old = imp.last_state.replace(state.clone());
-        if old != state {
+        let is_new = old != state;
+        if is_new {
             let vm = self.vm().with(|vm| vm.name.clone());
             match &state {
                 ConsoleState::Closed | ConsoleState::Connecting => {}
+                ConsoleState::NeedsPassword { user_name } => self.password_needed(*user_name),
                 ConsoleState::Connected => {
                     tracing::info!(vm, "connected to the screen");
                     if imp.is_fullscreen.get() {
@@ -596,6 +607,9 @@ impl VcConsolePage {
         self.update_banner();
         self.update_hint();
         self.update_status();
+        if is_new {
+            self.move_login_focus(&old);
+        }
     }
 
     // What the user sees
@@ -675,6 +689,10 @@ impl VcConsolePage {
             }
             return Some(cover);
         }
+        // Before the cover of a paused VM, which has no screen without it.
+        if let Some(cover) = self.login_cover() {
+            return Some(cover);
+        }
         if matches!(status, Status::Paused | Status::Asleep) {
             return Some(Cover {
                 is_dim: true,
@@ -696,6 +714,8 @@ impl VcConsolePage {
         let imp = self.imp();
         let cover = self.cover();
         imp.cover.set_visible(cover.is_some());
+        let has_login = cover.as_ref().is_some_and(|cover| cover.has_login);
+        imp.login.show(has_login, self.is_checking_login());
         if cover.as_ref().is_some_and(|cover| cover.is_gray) {
             imp.screen.add_css_class("paused");
         } else {
@@ -736,14 +756,20 @@ impl VcConsolePage {
             connection.is_some_and(|connection| connection.state() == ConnectionState::Connected);
         let is_lost = imp.is_lost.get() && host_is_there && self.is_active();
         if is_lost {
-            let error = match imp.screen.state() {
-                ConsoleState::Disconnected(error) => error,
-                _ => imp.error.borrow().clone(),
+            let state = imp.screen.state();
+            let title = if let ConsoleState::NeedsPassword { .. } = state {
+                gettext("The screen needs a password")
+            } else {
+                let error = match state {
+                    ConsoleState::Disconnected(error) => error,
+                    _ => imp.error.borrow().clone(),
+                };
+                error.map_or_else(
+                    || gettext("The connection to the screen was lost"),
+                    |error| error.summary().to_owned(),
+                )
             };
-            imp.banner.set_title(&error.map_or_else(
-                || gettext("The connection to the screen was lost"),
-                |error| error.summary().to_owned(),
-            ));
+            imp.banner.set_title(&title);
         }
         imp.banner.set_revealed(is_lost);
     }

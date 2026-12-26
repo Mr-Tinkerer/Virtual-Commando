@@ -476,7 +476,7 @@ The app reads `features` to show or hide menu items. That is how "USB redirectio
 | Backend | How it gets a connection to QEMU (libvirt provider) |
 |---|---|
 | **libmks (Beta) (local)** | The VM's graphics device is `<graphics type='dbus' p2p='yes'/>`. `vc-libvirt` calls `virDomainOpenGraphicsFD` and returns `ConsoleSource::Fd`; `vc-console` wraps it in a `gio::DBusConnection`, and hands it to libmks (Beta). This works for both `qemu:///system` and `qemu:///session`, without the app needing access to QEMU's own sockets. libvirt documents `p2p` as "peer-to-peer connections, established through virDomainOpenGraphics() APIs" (since 8.4). |
-| **SPICE (local)** | Also `virDomainOpenGraphicsFD`, once per SPICE channel. Each FD goes to `spice-client-glib` through the channel's `open-fd` signal. This is how virt-manager does local SPICE. |
+| **SPICE (local)** | Also `virDomainOpenGraphicsFD`, once per SPICE channel. Each FD goes to `spice-client-glib` through the channel's `open-fd` signal, and the password through the session (7.4). This is how virt-manager does local SPICE. |
 | **SPICE (remote, P2)** | Read the SPICE port from the live XML, open an SSH tunnel to it (`ssh -W` over the same host the libvirt URI uses), and hand the tunnel's FD to spice-client-glib. Same approach as virt-manager. |
 
 **libmks (Beta) checked in M0 (2026-12-21, commit `103803f`):** it connects through `virDomainOpenGraphicsFD` on `qemu:///system` and shows the VM. What M12 needs to know:
@@ -519,6 +519,8 @@ The app reads `features` to show or hide menu items. That is how "USB redirectio
 
 - **It connects when the tab is first looked at** and stays connected while the tab is open, also when another tab is in front.
 - **When the connection breaks while the VM runs,** the last picture stays below a Reconnect banner. If the connection to the host was gone too, it reconnects by itself as soon as the host is back.
+- **A display with a password asks for it.** `virDomainOpenGraphicsFD` is called without `VIR_DOMAIN_OPEN_GRAPHICS_SKIPAUTH`, for every VM, because `qemu.conf` can set a password that the XML does not show. The first try has no password. If the display refuses that, the state is `ConsoleState::NeedsPassword`, and the form of `console/login.rs` covers the screen. With SASL it also asks for a user name (not tested with a real host yet).
+- **The password is remembered in memory, by the `VcVm`,** until the app closes or the display refuses it. So a restart of the VM, a Reconnect and a new tab don't ask again. It never goes to the disk or into the log.
 - **Fullscreen uses the same widget.** The window hides everything around it, so there is no second connection.
 - **What the status bar and the USB menu show comes from the `ProviderUi`** (`status_devices`, `quick_action`, `usb_devices`, `set_usb`), because only the provider can read its own configuration. For libvirt they go through the same `apply_changes` as the hardware editor.
 - **Activity icons** ask `Connection::device_activity` for byte counts every second while the console shows, and light up when a count changes.

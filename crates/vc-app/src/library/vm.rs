@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 
 use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, prelude::*};
-use virtual_commando_core::{GuestAddresses, VmId, VmSummary};
+use virtual_commando_core::{ConsoleLogin, GuestAddresses, VmId, VmSummary};
 
 use super::{ConnectionState, Status, VcConnection, pictures};
 use crate::os;
@@ -26,6 +26,8 @@ mod imp {
         pub(super) is_reading: Cell<bool>,
         /// The last picture of its screen, and the `VmSummary::run` it is of.
         pub(super) last_picture: RefCell<Option<(Option<String>, gdk::Texture)>>,
+        /// Never on the disk or in the log.
+        pub(super) console_login: RefCell<Option<ConsoleLogin>>,
     }
 
     #[glib::object_subclass]
@@ -182,6 +184,15 @@ impl VcVm {
         if self.status() == Status::Suspended {
             self.save_picture();
         }
+    }
+
+    /// What the user entered for its screen, until the app closes.
+    pub fn console_login(&self) -> Option<ConsoleLogin> {
+        self.imp().console_login.borrow().clone()
+    }
+
+    pub fn set_console_login(&self, login: Option<ConsoleLogin>) {
+        self.imp().console_login.replace(login);
     }
 
     /// Its IP addresses, as of the last `read_addresses`.

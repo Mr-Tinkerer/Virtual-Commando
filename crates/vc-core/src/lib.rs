@@ -21,7 +21,7 @@ mod uri;
 
 pub use auth::AuthBroker;
 pub use capabilities::{Capabilities, HotPlug, SnapshotSupport};
-pub use console::{ConsoleKind, ConsoleSource, OpenFd};
+pub use console::{ConsoleKind, ConsoleLogin, ConsoleSource, OpenFd};
 pub use error::{ErrorDetail, ErrorKind, FixIt, VcError};
 pub use files::{DeletePlan, KeepReason, NewName, RenameFile, VmFile, VmFileKind};
 pub use model::{

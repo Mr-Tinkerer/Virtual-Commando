@@ -15,7 +15,9 @@ use gtk::subclass::prelude::*;
 use gtk::{gdk, gio, glib, graphene};
 use spice_client_glib as spice;
 use spice_client_glib::prelude::ChannelExt;
-use virtual_commando_core::{ConsoleKind, ConsoleSource, ErrorDetail, ErrorKind, OpenFd, VcError};
+use virtual_commando_core::{
+    ConsoleKind, ConsoleLogin, ConsoleSource, ErrorDetail, ErrorKind, OpenFd, VcError,
+};
 
 use crate::Scaling;
 use crate::frames::{Frames, PixelFormat, Surface};
@@ -62,6 +64,8 @@ mod imp {
     #[derive(Default)]
     pub struct SpiceConsole {
         pub(super) channels: RefCell<Channels>,
+        /// For the next connection.
+        pub(super) login: RefCell<Option<ConsoleLogin>>,
         /// Tells the signals of an old connection from those of this one.
         pub(super) generation: Cell<u32>,
         pub(super) frames: RefCell<Frames>,
@@ -405,11 +409,15 @@ mod imp {
 
         /// Ends the connection and tells why.
         pub(super) fn finish(&self, error: Option<VcError>) {
+            self.finish_with(ConsoleState::Disconnected(error));
+        }
+
+        pub(super) fn finish_with(&self, state: ConsoleState) {
             self.close();
             let view = self.obj();
             let view = view.upcast_ref::<ConsoleView>();
             view.set_features(ConsoleFeatures::default());
-            view.set_state(ConsoleState::Disconnected(error));
+            view.set_state(state);
         }
     }
 
@@ -565,6 +573,11 @@ impl SpiceConsole {
         self.queue_draw();
     }
 
+    /// The password for the next `open`, if the display has one.
+    pub fn set_login(&self, login: Option<ConsoleLogin>) {
+        self.imp().login.replace(login);
+    }
+
     fn open_session(&self, open: OpenFd, graphics_card: Option<PathBuf>) {
         let graphics_card = graphics_card.map(GraphicsCard::new);
         self.imp().graphics_card.replace(graphics_card);
@@ -572,6 +585,10 @@ impl SpiceConsole {
         session.set_enable_audio(false);
         session.set_enable_usbredir(false);
         session.set_enable_smartcard(false);
+        if let Some(login) = &*self.imp().login.borrow() {
+            session.set_username(login.user_name.as_deref());
+            session.set_password(Some(login.password.reveal()));
+        }
         let view = self;
         session.connect_channel_new(current!(view, |_, channel| {
             view.add_channel(channel, &open);
@@ -664,7 +681,12 @@ impl SpiceConsole {
                     tracing::warn!("SPICE channel {name} failed: {event:?}");
                     return;
                 }
-                let message = channel.error().map(|error| error.message().to_string());
+                let error = channel.error();
+                if let Some(user_name) = error.as_ref().and_then(asks_for_user) {
+                    let state = ConsoleState::NeedsPassword { user_name };
+                    return self.imp().finish_with(state);
+                }
+                let message = error.map(|error| error.message().to_string());
                 let detail = ErrorDetail {
                     message: message.unwrap_or_else(|| format!("{event:?}")),
                     source: format!("SPICE {name}"),
@@ -1043,6 +1065,17 @@ impl SpiceConsole {
             total -= total.signum();
         }
         imp.scrolled.set((0.0, total));
+    }
+}
+
+/// Whether the display also wants the name of a user, if `error` is that it
+/// wants a password.
+fn asks_for_user(error: &glib::Error) -> Option<bool> {
+    match error.kind::<spice::ClientError>()? {
+        spice::ClientError::AuthNeedsPassword => Some(false),
+        spice::ClientError::AuthNeedsUsername
+        | spice::ClientError::AuthNeedsPasswordAndUsername => Some(true),
+        _ => None,
     }
 }
 
