@@ -9,6 +9,7 @@ use std::fmt::Write;
 use std::sync::Arc;
 
 use tracing::Level;
+use virtual_commando_libvirt::crash_report::{Crash, Dump, Search};
 
 use super::file::{End, SESSION_ENDED};
 use super::private::{Owner, Private};
@@ -22,16 +23,30 @@ pub fn file_name(created: Time) -> String {
     format!("report-{}.txt", created.for_file_name())
 }
 
-/// `folders` are the names of the folders in the sidebar.
+/// Starts a run in its log.
+fn is_start(record: &Record) -> bool {
+    record.area == "app" && record.message == "started"
+}
+
+/// The number that the process of the app had. Old logs do not have it.
+pub fn process_id(records: &[Arc<Record>]) -> Option<u32> {
+    let start = records.iter().find(|record| is_start(record))?;
+    start.field("pid")?.parse().ok()
+}
+
+/// `folders` are the names of the folders in the sidebar. `crash` is what the
+/// system has of a session that did not end properly, if it was asked.
 pub fn text(
     records: &[Arc<Record>],
     folders: &[String],
     hides_private: bool,
     created: Time,
     end: End,
+    crash: Option<&Search>,
 ) -> String {
+    let crash = crash.map(crash_lines).unwrap_or_default();
     if !hides_private {
-        return write(records, false, created, end);
+        return write(records, false, created, end, &crash);
     }
     let mut private = Private::new(
         Owner::this(),
@@ -42,10 +57,71 @@ pub fn text(
         .iter()
         .map(|record| Arc::new(private.hide(record)))
         .collect();
-    write(&records, true, created, end)
+    let crash: Vec<_> = crash.iter().map(|line| private.hide_text(line)).collect();
+    write(&records, true, created, end, &crash)
 }
 
-fn write(records: &[Arc<Record>], hides_private: bool, created: Time, end: End) -> String {
+/// The stack has paths of programs that were built at home, for example.
+fn crash_lines(search: &Search) -> Vec<String> {
+    let crash = match search {
+        Search::Found(crash) => crash,
+        Search::Nothing => {
+            return vec!["none found (systemd has none, or has already deleted it)".into()];
+        }
+        Search::NotInstalled => {
+            return vec!["none found (this system has no systemd-coredump)".into()];
+        }
+        Search::TooSlow => return vec!["not known (systemd did not answer in time)".into()],
+        Search::Failed(why) => {
+            let mut lines = vec!["not known".to_owned()];
+            lines.extend(why.lines().map(Into::into));
+            return lines;
+        }
+    };
+    let Crash {
+        signal,
+        time,
+        package,
+        stack,
+        dump,
+        ..
+    } = crash;
+    let size_of = |size: &Option<String>| {
+        size.as_ref()
+            .map_or_else(String::new, |size| format!(" ({size} compressed)"))
+    };
+    let mut lines = vec![format!("signal: {signal}"), format!("time: {time}")];
+    lines.extend(package.iter().map(|package| format!("package: {package}")));
+    lines.push(format!(
+        "memory dump: {}",
+        match dump {
+            Dump::Kept {
+                is_cut: false,
+                size,
+            } => format!("kept by the system{}", size_of(size)),
+            Dump::Kept { is_cut: true, size } => {
+                format!("only the start was kept by the system{}", size_of(size))
+            }
+            Dump::Deleted => "already deleted by the system".into(),
+            Dump::NotReadable => "not readable".into(),
+            Dump::NotKept => "not kept by the system".into(),
+        }
+    ));
+    lines.push(String::new());
+    if stack.is_empty() {
+        lines.push("The system has no stack of it.".into());
+    }
+    lines.extend(stack.iter().cloned());
+    lines
+}
+
+fn write(
+    records: &[Arc<Record>],
+    hides_private: bool,
+    created: Time,
+    end: End,
+    crash: &[String],
+) -> String {
     let mut text = String::from("Virtual Commando report\n");
     let _ = writeln!(text, "Created: {created}");
     let _ = writeln!(
@@ -59,8 +135,14 @@ fn write(records: &[Arc<Record>], hides_private: bool, created: Time, end: End) 
     );
     let _ = writeln!(text, "End of the session: {}", how_it_ended(records, end));
 
-    let is_app = |record: &&Arc<Record>| record.area == "app" && record.message == "started";
-    if let Some(start) = records.iter().find(is_app) {
+    if !crash.is_empty() {
+        heading(&mut text, "Crash report of the system");
+        for line in crash {
+            let _ = writeln!(text, "{line}");
+        }
+    }
+
+    if let Some(start) = records.iter().find(|record| is_start(record)) {
         heading(&mut text, "System");
         write_fields(&mut text, start);
         let connected = records
@@ -189,6 +271,10 @@ fn vm_of(records: &[Arc<Record>], problem: usize) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use virtual_commando_libvirt::crash_report::Coredumpctl;
+
     use super::*;
 
     const LOG: &str = r#"2026-12-24T10:00:00.000Z INFO  - app: started version=0.1.0 system=Arch
@@ -210,7 +296,7 @@ mod tests {
     fn report_of(log: &str, hides_private: bool, end: End) -> String {
         let records = Record::parse_all(log);
         let records: Vec<_> = records.into_iter().map(Arc::new).collect();
-        text(&records, &[], hides_private, Time(0), end)
+        text(&records, &[], hides_private, Time(0), end, None)
     }
 
     #[test]
@@ -242,6 +328,44 @@ mod tests {
         let last = "session ended by=compositor reason=\"Lost connection\"";
         let log = format!("{LOG}2026-12-24T10:00:06.000Z INFO  - app: {last}\n");
         assert_eq!(end(&log, End::Proper), last);
+    }
+
+    #[test]
+    fn it_has_the_crash_report_of_the_system() {
+        let log = LOG.replace("version=0.1.0", "version=0.1.0 pid=4242");
+        let records = Record::parse_all(&log);
+        let records: Vec<_> = records.into_iter().map(Arc::new).collect();
+        assert_eq!(process_id(&records), Some(4242));
+        let report =
+            |search: &Search| text(&records, &[], true, Time(0), End::Missing, Some(search));
+        let script = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../vc-libvirt/tests/coredumpctl.sh"
+        );
+        let tool = Coredumpctl::new(script, Duration::from_secs(30));
+        let found = report(&tool.find(4242, records[0].time, None));
+        for line in [
+            "=== Crash report of the system ===",
+            "signal: 11 (SEGV)",
+            "time: 2026-12-24T10:00:05.000Z",
+            "package: virtual-commando/0.1.0-1",
+            "memory dump: kept by the system (20.3M compressed)",
+            "Module libgtk-4.so.1 from rpm gtk4-4.22.1-1.fc44.x86_64",
+            "#1  0x000055555555528f main (virtual-commando + 0x128f)",
+        ] {
+            assert!(found.lines().any(|found| found == line), "{line}: {found}");
+        }
+        for private in ["libodd", "sam", "b0eb5a", "aae193", "1000.slice"] {
+            assert!(!found.contains(private), "{private}: {found}");
+        }
+        // What coredumpctl says when a dump is gone.
+        let file = "/var/lib/systemd/coredump/core.virtual-command.1000.b0eb5a5e52e04821b64e010fd9d9d5ae.4242.zst";
+        let gone = format!("Cannot access \"{file}\": No such file or directory");
+        let gone = report(&Search::Failed(gone));
+        assert!(gone.contains("No such file or directory"));
+        assert!(!gone.contains("b0eb5a"), "{gone}");
+        assert!(report(&Search::Nothing).contains("none found (systemd has none"));
+        assert!(report(&Search::NotInstalled).contains("no systemd-coredump"));
     }
 
     #[test]

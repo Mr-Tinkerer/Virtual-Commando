@@ -1271,7 +1271,7 @@ fn a_report_has_no_names_from_changed_settings() {
     let records: Vec<_> = records.map(|(_, record)| record).collect();
     let report = |hides| {
         let end = logging::End::StillRunning;
-        logging::report::text(&records, &[], hides, Time(0), end)
+        logging::report::text(&records, &[], hides, Time(0), end, None)
     };
     let (open, hidden) = (report(false), report(true));
     // All of them were there.

@@ -11,6 +11,7 @@ mod call;
 mod command;
 mod connection;
 mod console;
+pub mod crash_report;
 mod delete;
 mod domain;
 mod error;

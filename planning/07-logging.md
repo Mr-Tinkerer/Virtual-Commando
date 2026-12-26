@@ -97,6 +97,8 @@ Not a step: moving the pointer, typing in a search field, selecting a row, resiz
 - **Notes and descriptions of a VM.** Only that they changed.
 - **Environment variables and the command lines of other processes.**
 
+There is one deliberate exception, and it is not in the log: the memory dump of a crash (section 6.1). It has everything that was in the app's memory, so it can hold all of the above. It is only saved when the user chooses it for that report.
+
 The file on disk does hold names of VMs, paths and addresses, because the log is useless to its owner without them. They are replaced when a report is saved (section 6).
 
 ### 2.5 Levels
@@ -181,7 +183,7 @@ Plain text that a person can read, and that we can read back for the Logs page. 
 
 The last line of a file is `session ended`. If the newest older file lacks it, the app shows a toast after the start: "Virtual Commando did not close properly last time", with **Show Log**.
 
-This also covers crashes in C libraries, which no panic hook sees. Everything written before such a crash is still in the file.
+This also covers crashes in C libraries, which no panic hook sees. Everything written before such a crash is still in the file, and a report has what systemd knows about it (section 6.1).
 
 **The new session logs it as well,** as a warning with the file of the bad run and the time of its last entry. A report says in the line "End of the session" at its top how the session ended: with the text of its last line, that it was still running, or that it did not end properly. `end_of` in `logging/file.rs` tells the three apart.
 
@@ -236,7 +238,7 @@ Recent Activity on Home stays as it is. The event log panel of P2 is a history o
 
 Writes one `.txt` file, named after the time in its "Created" line (`report-2026-12-24T21-11-47Z.txt`, in UTC like the log files), because it can be attached to a GitHub issue and read without tools. Nothing is ever sent by the app itself.
 
-**Contents:** how the session ended, versions and system, the last problem with the 20 steps before it, the state and hardware summary of the VM concerned, the first-run checks, then the whole log of the session.
+**Contents:** how the session ended, the system's crash report if it did not end properly (section 6.1), versions and system, the last problem with the 20 steps before it, the state and hardware summary of the VM concerned, the first-run checks, then the whole log of the session.
 
 **A report always has everything of that session,** from its start to the moment of saving: every level that was logged, every step, and all unlocked logs of QEMU. The filters and the search of the Logs page don't change it. The only choice is which session, this one or an earlier one. It is read from the file and not from the records in memory, which are only the newest. The log thread writes what is waiting first.
 
@@ -274,6 +276,24 @@ If logs of QEMU are still locked, the dialog says how many and offers **Unlock A
 - **It can't be perfect,** so the dialog shows the whole text before it is saved and says so.
 
 The tests treat a leak as a bug of severity high.
+
+### 6.1 The crash report of the system
+
+A crash in a C library ends the app without a last word. With `systemd-coredump`, the system keeps its own report, and users can read those of their own programs without the administrator's password. The report of a session that did not end properly has the important part of it, below the line that says how the session ended (`crash_report.rs` in `vc-libvirt`).
+
+- **Finding it:** `coredumpctl info <process ID>` on a worker thread, for at most 15 s. The process ID is in the first line of the log. The crash must be of a program called `virtual-commando`, after the start of that session and before the start of the next one, because process numbers repeat. The process name is not used, because it is cut to 15 characters. The answer is kept while the dialog is open.
+- **What is taken:** the signal, the time, the package with its version (not all distributions have it), whether the memory dump is still there and its size, the list of libraries and the stack of each thread. Everything else stays out: the names of the computer and the user, the machine and boot ID, the command line, the control group and the path of the dump.
+- **"Hide Private Details" works on it too.** Paths of libraries can have the user's name.
+- **If there is none, the report says so,** and why: systemd has none or has deleted it, `systemd-coredump` is not installed, it did not answer in time, or the log is of an older version without the process ID. Ubuntu normally uses Apport instead, so nothing is found there.
+
+**Save the Memory Dump Too** is the one deliberate exception to the rules for private data. The owner asked for it.
+
+- **It is off each time,** also after another session is chosen, and is never remembered. It is only there if a crash was found, and greyed out with the reason if the system has no dump of it any more.
+- **The description says what the dump can contain,** that "Hide Private Details" can't clean it, and never to attach it to a public issue.
+- **It is a second file next to the report,** `report-….core.gz`. `coredumpctl dump` writes it unpacked, often more than 1 GB, so the app compresses it on the way. It never replaces a file.
+- **Only the user can read it** (mode `0600`, from the start). In a folder that can't do that, such as on some USB sticks, it is not saved.
+- **It is a job,** with how much was read so far and Cancel in the Jobs card. If it is cancelled or fails, the unfinished file is deleted. The report itself is saved before that and stays.
+- The log says that a dump was saved, where and how large, and nothing of what is in it.
 
 ## 7. QEMU's own log
 
@@ -345,8 +365,8 @@ The path for system VMs, `/var/log/libvirt/qemu/<name>.log`, is checked on Ubunt
 | Crate | New or changed |
 |---|---|
 | `vc-core` | `job.rs`: span and log lines. `error.rs`: the step of an error. |
-| `vc-libvirt` | `workers.rs`: names, span, timing. `error.rs`: `virSetErrorFunc`, so that libvirt's messages go to `tracing` at `debug`, or at `trace` during a poll, instead of stderr. The handler is `unsafe`, runs on the thread of the call that failed, and must not call libvirt. A `command.rs` for running other programs, used by `rename.rs` and `setup.rs`. `qemu_log.rs` and `read_qemu_log.sh`, with an action in the polkit file. |
-| `vc-app` | `logging/`: `mod.rs` (outputs and filters), `record.rs` (write and read the format), `file.rs` (thread, limits, old files), `display.rs` (when GTK ends the app), `steps.rs`, `report.rs`, `private.rs` (stand-ins). `logs_page.rs` and `report_dialog.rs` for the UI. `errors.rs`: the steps. |
+| `vc-libvirt` | `workers.rs`: names, span, timing. `error.rs`: `virSetErrorFunc`, so that libvirt's messages go to `tracing` at `debug`, or at `trace` during a poll, instead of stderr. The handler is `unsafe`, runs on the thread of the call that failed, and must not call libvirt. A `command.rs` for running other programs, used by `rename.rs` and `setup.rs`. `qemu_log.rs` and `read_qemu_log.sh`, with an action in the polkit file. `crash_report.rs` for the system's crash report. |
+| `vc-app` | `logging/`: `mod.rs` (outputs and filters), `record.rs` (write and read the format), `file.rs` (thread, limits, old files), `display.rs` (when GTK ends the app), `steps.rs`, `report.rs`, `private.rs` (stand-ins). `logs_page.rs` and `report_dialog.rs` for the UI. `crash_dump.rs`: saves the memory dump. `errors.rs`: the steps. |
 
 - GLib and GTK messages come in through `glib::log_set_writer_func`, which can only be set once per process. The UI tests, which make GTK criticals fatal, don't set it.
 - `logging/` and the report have no GTK, except for the GLib writer, so their tests need no display.
@@ -393,6 +413,7 @@ AGENTS.md says that every new or changed feature is part of the logs, and names 
 - **Smoke test of the packages:** the log file exists and ends with `session ended`, also when the X server goes away under the app.
 - **Finding the part of QEMU's log:** fixtures with several starts, a VM that was running before the app, a part that is split over two files, and one that is gone.
 - **Unlocking** with several placeholders for two VMs in three files replaces all of them with one call of the script. Records that are written meanwhile are all there and in order. A failure in the middle leaves every file whole.
+- **The system's crash report** with `tests/coredumpctl.sh`, which stands in for `coredumpctl`: a crash, none, an older and a later one with the same process ID, a deleted dump, one that breaks off, one that hangs, and no answer.
 - **By hand, on KVM:** a start that fails, a VM that crashes, a logout, `kill -9`, and QEMU's log for a user and a system VM.
 
 ## 11. Exit
@@ -420,4 +441,6 @@ On Ubuntu 26.04 with libvirt 12.0, QEMU 10.2 and polkit 127, with throwaway syst
 
 The owner checked a crash and the unlocking with a real KVM guest on Wayland, on a distro based on Arch with libvirt 12.10 and QEMU 11.2.
 
-Not checked yet: Debian and Fedora, a crash of a user VM, and desktops without a password dialog.
+The crash report was checked in a container on Ubuntu 26.04 with the programs of systemd 259: the kernel's part was done by hand, with a memory image of the running app.
+
+Not checked yet: Debian and Fedora, a crash of a user VM, desktops without a password dialog, and a real crash of the app on a desktop with `systemd-coredump`.

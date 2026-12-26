@@ -23,6 +23,7 @@ crates/vc-app/src/console/devices.rs
 crates/vc-app/src/console/login.rs
 crates/vc-app/src/console/recorder.rs
 crates/vc-app/src/console/send_keys.rs
+crates/vc-app/src/crash_dump.rs
 crates/vc-app/src/delete_dialog.rs
 crates/vc-app/src/detached.rs
 crates/vc-app/src/errors.rs
@@ -93,6 +94,7 @@ crates/vc-core/src/uri.rs
 crates/vc-libvirt/src/apply.rs
 crates/vc-libvirt/src/command.rs
 crates/vc-libvirt/src/connection.rs
+crates/vc-libvirt/src/crash_report.rs
 crates/vc-libvirt/src/delete.rs
 crates/vc-libvirt/src/error.rs
 crates/vc-libvirt/src/open.rs

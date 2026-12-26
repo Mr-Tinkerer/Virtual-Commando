@@ -4,6 +4,7 @@
 mod application;
 mod config;
 mod console;
+mod crash_dump;
 mod delete_dialog;
 mod detached;
 mod errors;

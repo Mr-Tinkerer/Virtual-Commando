@@ -4,23 +4,26 @@
 //! Writes everything of one session to a text file for a bug report
 //! (planning/07-logging.md, section 6). Nothing is sent anywhere.
 
-use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gettextrs::{gettext, ngettext};
 use gtk::{gio, glib};
+use tracing::Span;
 use virtual_commando_core::{ErrorDetail, ErrorKind, Time, VcError};
+use virtual_commando_libvirt::crash_report::{Coredumpctl, Crash, Dump, Search};
 
-use crate::library::{Library, VcVm, items};
+use crate::library::{JobStore, Library, VcVm, items};
 use crate::logging::steps::{self, N_, Step};
-use crate::logging::{self, End, report};
+use crate::logging::{self, End, Record, report};
 use crate::logs_page::{
     earlier_runs, locked, read_session, run_label, this_session, unlock_all, unreadable,
 };
-use crate::{errors, format};
+use crate::{crash_dump, errors, format};
 
 /// A long text makes the preview slow. The file has everything.
 const PREVIEW: usize = 200_000;
@@ -33,6 +36,7 @@ mod imp {
         pub session: adw::ComboRow,
         pub locked: adw::ActionRow,
         pub hides_private: adw::SwitchRow,
+        pub with_dump: adw::SwitchRow,
         pub size: gtk::Label,
         pub preview: gtk::TextView,
         pub copy: gtk::Button,
@@ -46,6 +50,11 @@ mod imp {
         pub file_name: RefCell<String>,
         /// Goes up with each time it loads, so that a slow one is not shown.
         pub loading: Cell<u32>,
+        pub coredumpctl: RefCell<Coredumpctl>,
+        /// What the system has of the crash that ended the session at this
+        /// path, so that it is only asked once.
+        pub crash: RefCell<Option<(PathBuf, Search)>>,
+        pub jobs: OnceCell<Rc<JobStore>>,
     }
 
     #[glib::object_subclass]
@@ -72,6 +81,7 @@ impl VcReportDialog {
         let dialog: Self = glib::Object::new();
         let imp = dialog.imp();
         imp.folders.replace(folders(library));
+        let _ = imp.jobs.set(Rc::clone(library.jobs()));
         let mut runs = vec![None];
         let mut labels = vec![this_session()];
         if let Some(run) = run {
@@ -152,6 +162,9 @@ impl VcReportDialog {
         imp.hides_private.set_subtitle(&gettext(
             "Replaces names of VMs, users, hosts and files, and IP and MAC addresses, with stand-ins that keep the type, such as win11-1",
         ));
+        imp.with_dump
+            .set_title(&gettext("Save the Memory Dump Too"));
+        imp.with_dump.set_visible(false);
         let options = adw::PreferencesGroup::builder()
             .description(gettext(
                 "The report has everything that was logged in the session.",
@@ -160,6 +173,7 @@ impl VcReportDialog {
         options.add(&imp.session);
         options.add(&imp.locked);
         options.add(&imp.hides_private);
+        options.add(&imp.with_dump);
 
         imp.preview.set_editable(false);
         imp.preview.set_monospace(true);
@@ -245,7 +259,11 @@ impl VcReportDialog {
         imp.session.connect_selected_notify(glib::clone!(
             #[weak(rename_to = dialog)]
             self,
-            move |_| dialog.load()
+            move |_| {
+                // It is a new choice for each session.
+                dialog.imp().with_dump.set_active(false);
+                dialog.load();
+            }
         ));
         imp.hides_private.connect_active_notify(glib::clone!(
             #[weak(rename_to = dialog)]
@@ -281,6 +299,11 @@ impl VcReportDialog {
         imp.loading.set(loading);
         imp.copy.set_sensitive(false);
         imp.save.set_sensitive(false);
+        // systemd can take a few seconds to look for a crash.
+        imp.size.set_label(&gettext("Loading…"));
+        let known = imp.crash.borrow().clone();
+        let coredumpctl = imp.coredumpctl.borrow().clone();
+        let span = Span::current();
         let run = self.run();
         let folders = imp.folders.borrow().clone();
         let hides_private = imp.hides_private.is_active();
@@ -291,9 +314,18 @@ impl VcReportDialog {
                     .as_deref()
                     .map_or(Ok(End::StillRunning), logging::end_of)?;
                 let records = read_session(run.as_deref())?;
+                let crash = run.filter(|_| end == End::Missing).map(|run| match known {
+                    Some((path, crash)) if path == run => (path, crash),
+                    _ => {
+                        let crash = span.in_scope(|| find_crash(&coredumpctl, &run, &records));
+                        (run, crash)
+                    }
+                });
                 let created = Time::now();
-                let text = report::text(&records, &folders, hides_private, created, end);
-                std::io::Result::Ok((text, report::file_name(created), locked(&records)))
+                let search = crash.as_ref().map(|(_, search)| search);
+                let text = report::text(&records, &folders, hides_private, created, end, search);
+                let name = report::file_name(created);
+                std::io::Result::Ok((text, name, locked(&records), crash))
             })
             .await;
             let Some(dialog) = weak.upgrade() else { return };
@@ -301,10 +333,44 @@ impl VcReportDialog {
                 return;
             }
             match result {
-                Ok(Ok((text, name, locked))) => dialog.show_text(text, name, locked),
-                Ok(Err(error)) => errors::show(&dialog, &unreadable(&error)),
+                Ok(Ok((text, name, locked, crash))) => {
+                    dialog.imp().crash.replace(crash);
+                    dialog.show_dump_choice();
+                    dialog.show_text(text, name, locked);
+                }
+                Ok(Err(error)) => {
+                    dialog.imp().size.set_label("");
+                    errors::show(&dialog, &unreadable(&error));
+                }
                 Err(_) => {}
             }
+        });
+    }
+
+    fn crash(&self) -> Option<Crash> {
+        match &*self.imp().crash.borrow() {
+            Some((_, Search::Found(crash))) => Some(crash.clone()),
+            _ => None,
+        }
+    }
+
+    fn show_dump_choice(&self) {
+        let row = &self.imp().with_dump;
+        let crash = self.crash();
+        row.set_visible(crash.is_some());
+        let dump = crash.map(|crash| crash.dump);
+        let can_save = matches!(dump, Some(Dump::Kept { .. }));
+        row.set_sensitive(can_save);
+        if !can_save {
+            row.set_active(false);
+        }
+        row.set_subtitle(&match dump {
+            Some(Dump::Kept { .. }) => gettext(
+                "A second file with everything that was in the app's memory when it crashed. It can have passwords, names and pictures of VM screens. “Hide Private Details” can't remove them. Never attach it to a public issue.",
+            ),
+            Some(Dump::Deleted) => gettext("The system has already deleted it"),
+            Some(Dump::NotReadable) => gettext("The system does not let you read it"),
+            Some(Dump::NotKept) | None => gettext("The system did not keep it"),
         });
     }
 
@@ -343,6 +409,8 @@ impl VcReportDialog {
     }
 
     async fn save(&self) {
+        let is_wanted = self.imp().with_dump.is_active();
+        let crash = self.crash().filter(|_| is_wanted);
         let window = self.root().and_downcast::<gtk::Window>();
         let chooser = gtk::FileDialog::builder()
             .title(gettext("Save Report"))
@@ -351,12 +419,25 @@ impl VcReportDialog {
         let Ok(file) = chooser.save_future(window.as_ref()).await else {
             return;
         };
+        let path = file.path();
+        if crash.is_some() && path.is_none() {
+            let text = gettext(
+                "The memory dump can only be saved on this computer. Choose another folder.",
+            );
+            errors::show(self, &VcError::new(ErrorKind::Unsupported, text));
+            return;
+        }
         let text = self.imp().text.borrow().as_bytes().to_vec();
         let flags = gio::FileCreateFlags::REPLACE_DESTINATION;
         let saved = file.replace_contents_future(text, None, false, flags).await;
         match saved {
             Ok(_) => {
-                tracing::info!("report saved");
+                tracing::info!(with_dump = crash.is_some(), "report saved");
+                if let (Some(crash), Some(path), Some(jobs)) = (crash, path, self.imp().jobs.get())
+                {
+                    let coredumpctl = self.imp().coredumpctl.borrow().clone();
+                    jobs.add(crash_dump::save(coredumpctl, crash, path), None);
+                }
                 let message = gettext("Report saved").to_variant();
                 let _ = self.activate_action("win.toast", Some(&message));
                 self.close();
@@ -382,4 +463,20 @@ fn folders(library: &Library) -> Vec<String> {
         folders.extend(vms.filter_map(|vm| vm.with(|vm| vm.folder.clone())));
     }
     folders
+}
+
+/// Asks the system about the crash that ended a session. Blocks.
+fn find_crash(coredumpctl: &Coredumpctl, run: &Path, records: &[Arc<Record>]) -> Search {
+    let start = logging::start_of(run).or_else(|| Some(records.first()?.time));
+    match (report::process_id(records), start) {
+        (Some(pid), Some(start)) => {
+            // Only one session runs at a time, so it crashed before the next.
+            let runs = run.parent().and_then(|folder| logging::runs(folder).ok());
+            let later = runs.into_iter().flatten().map(|run| run.start);
+            let next = later.filter(|later| *later > start).min();
+            coredumpctl.find(pid, start, next)
+        }
+        // Written by an older version.
+        _ => Search::Failed("the log does not have the process ID".into()),
+    }
 }
