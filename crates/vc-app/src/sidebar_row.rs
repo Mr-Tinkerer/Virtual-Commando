@@ -155,8 +155,10 @@ impl VcSidebarRow {
             #[weak]
             item,
             move |row| {
-                // The search expands everything.
-                if !tree.is_searching() {
+                // The search expands everything. GTK also says that a
+                // row is not expanded any more when it leaves the list. It
+                // can't expand then either.
+                if !tree.is_searching() && row.is_expandable() {
                     item.set_collapsed(!row.is_expanded());
                 }
             }

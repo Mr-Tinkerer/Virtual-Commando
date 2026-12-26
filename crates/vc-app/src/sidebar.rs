@@ -39,6 +39,7 @@ mod imp {
         /// The key of the current tab. Its row can appear later than the tab.
         pub current: RefCell<String>,
         pub select_queued: Cell<bool>,
+        pub restore_queued: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -131,7 +132,10 @@ impl VcSidebar {
         selection.connect_items_changed(glib::clone!(
             #[weak(rename_to = this)]
             self,
-            move |_, _, _, _| this.queue_select()
+            move |_, _, _, _| {
+                this.queue_restore();
+                this.queue_select();
+            }
         ));
 
         let factory = gtk::SignalListItemFactory::new();
@@ -221,19 +225,7 @@ impl VcSidebar {
         // Rows that appear and go must not open tabs.
         imp.is_syncing.set(true);
         tree.search(Query::parse(text));
-        let is_searching = tree.is_searching();
-        // The list grows while going through it.
-        let mut position = 0;
-        while let Some(row) = row_at(selection, position) {
-            if row.is_expandable()
-                && let Some(item) = row.item().and_downcast::<VcTreeItem>()
-            {
-                let collapsed = item.is_collapsed();
-                row.set_expanded(is_searching || !collapsed);
-                item.set_collapsed(collapsed);
-            }
-            position += 1;
-        }
+        self.restore_expanded();
         imp.is_syncing.set(false);
         let page = if selection.n_items() == 0 {
             "no-results"
@@ -241,6 +233,25 @@ impl VcSidebar {
             "tree"
         };
         imp.stack.set_visible_child_name(page);
+    }
+
+    /// Closes and opens the rows as the user left them. A search opens all.
+    fn restore_expanded(&self) {
+        let imp = self.imp();
+        let (Some(tree), Some(selection)) = (imp.tree.get(), imp.selection.get()) else {
+            return;
+        };
+        let is_searching = tree.is_searching();
+        // The list grows while going through it.
+        let mut position = 0;
+        while let Some(row) = row_at(selection, position) {
+            if row.is_expandable()
+                && let Some(item) = row.item().and_downcast::<VcTreeItem>()
+            {
+                row.set_expanded(is_searching || !item.is_collapsed());
+            }
+            position += 1;
+        }
     }
 
     /// Selects the row of the current tab, if it is there.
@@ -267,6 +278,30 @@ impl VcSidebar {
             async move {
                 this.imp().select_queued.set(false);
                 this.select_current();
+            }
+        ));
+    }
+
+    /// GTK opens all rows that are new, also when their items were there
+    /// before. They can't be closed while the rows are changing.
+    fn queue_restore(&self) {
+        if self.imp().restore_queued.replace(true) {
+            return;
+        }
+        glib::spawn_future_local(glib::clone!(
+            #[weak(rename_to = this)]
+            self,
+            async move {
+                let imp = this.imp();
+                imp.restore_queued.set(false);
+                // What the user closes during a search stays closed.
+                if imp.tree.get().is_some_and(|tree| tree.is_searching()) {
+                    return;
+                }
+                // Rows that go must not open tabs.
+                imp.is_syncing.set(true);
+                this.restore_expanded();
+                imp.is_syncing.set(false);
             }
         ));
     }

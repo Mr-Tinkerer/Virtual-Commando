@@ -391,3 +391,10 @@ Five agents read one crate each, and five used the app in as many ways as they c
 - **Cause:** The log thread collects text for the file in `Writer.waiting`. When opening the file failed, new records were still added to it. Without a file, `write` returns before it empties the text.
 - **Fix:** After opening failed, the log thread adds nothing to `waiting`. The newest records still stay in memory for the Logs page.
 - **Checked:** A new test lets opening fail and adds a record. Nothing may wait for the file. It fails without the fix. The memory use of the running app was not measured.
+
+### #119, #126 · After a search, the sidebar collapses the connection or folder of the VM that was found
+
+- **Issue:** After a search, the connection or folder of the VM that was found was closed, although nobody had closed it. Folders that the user had closed opened again when the folders changed, or when their connection was closed and opened (#126).
+- **Cause:** The sidebar stored every change of `expanded` of a `GtkTreeListRow` as the wish of the user. GTK also reports that change when an open row leaves the list, and after a search the rows are removed and added again. In the other direction, GTK opens every new row (`autoexpand`), also when its item was there before. Only a search applied what was stored.
+- **Fix:** A row that leaves the list is not stored any more. It is known by `is_expandable`, which is false then. Its item is still there at that moment, so that can't be used to tell. After each change of the rows, the sidebar closes and opens them as the user left them (`queue_restore`). This waits until GTK is done with the change, but happens before the next picture. During a search it does nothing, so that a row that the user closes there stays closed until the search changes.
+- **Checked:** A widget test with three folders searches, closes a folder, moves a VM to a new folder, and closes and opens the connection. It failed before the fix, and also with each half of the fix alone. It opens and closes the rows through GTK's API, not with a real pointer. The running app was not tried.

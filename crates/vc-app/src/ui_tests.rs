@@ -31,7 +31,7 @@ use virtual_commando_core::{
     Uri, VcError, VmId, VmState,
 };
 
-use crate::library::{ConnectionState, Library, Node, VcConnection, VcVm, items};
+use crate::library::{ConnectionState, Library, Node, VcConnection, VcTreeItem, VcVm, items};
 use crate::library_page::VcLibraryPage;
 use crate::main_view::VcMainView;
 use crate::preferences::VcPreferences;
@@ -628,6 +628,88 @@ fn a_hidden_sidebar_stays_hidden() {
     app.run("win.toggle-sidebar");
     assert!(split_view(&app).shows_sidebar());
     assert!(settings::app().boolean("show-sidebar"));
+}
+
+#[gtk::test]
+fn only_the_user_closes_and_opens_rows() {
+    set_up();
+    let app = App::new(FakeProvider::full_capabilities());
+    let ids = ["a", "b", "c"].map(|name| {
+        let id = app.host.add_vm(name, VmState::Off);
+        let folder = name.to_uppercase();
+        app.host.change_vm(&id, |vm| vm.folder = Some(folder));
+        id
+    });
+    app.start();
+    let sidebar = app.view.imp().sidebar.get();
+    let rows = || -> Vec<gtk::TreeListRow> {
+        let selection = sidebar.imp().selection.get().unwrap();
+        let rows = items::<glib::Object>(selection).into_iter();
+        rows.map(|row| row.downcast().unwrap()).collect()
+    };
+    // With a star at the closed ones. A closed connection shows none.
+    let folders = || -> Vec<String> {
+        rows()
+            .iter()
+            .filter_map(|row| {
+                let item = row.item().and_downcast::<VcTreeItem>().unwrap();
+                let Node::Folder(_, name) = item.node() else {
+                    return None;
+                };
+                let star = if row.is_expanded() { "" } else { "*" };
+                Some(format!("{name}{star}"))
+            })
+            .collect()
+    };
+    let toggle = |key: &str| {
+        let row = rows().into_iter().find(|row| {
+            let item = row.item().and_downcast::<VcTreeItem>().unwrap();
+            item.node().key() == key
+        });
+        let row = row.expect("the row");
+        row.set_expanded(!row.is_expanded());
+        settle();
+    };
+    let search = |text: &str| {
+        let entry = sidebar.imp().search.get();
+        entry.set_text(text);
+        entry.emit_by_name::<()>("search-changed", &[]);
+        settle();
+    };
+    let folder_key = |name: &str| Node::Folder(app.connection.clone(), name.into()).key();
+    let connection_key = Node::Connection(app.connection.clone()).key();
+    // The rows have to be on the screen, as they are when the user clicks.
+    wait_until(|| has_text(&sidebar, "c"));
+    assert_eq!(folders(), ["A", "B", "C"]);
+
+    search("b");
+    assert_eq!(folders(), ["B"]);
+    search("");
+    assert_eq!(folders(), ["A", "B", "C"]);
+
+    toggle(&folder_key("B"));
+    assert_eq!(folders(), ["A", "B*", "C"]);
+    search("b");
+    assert_eq!(folders(), ["B"]);
+    search("");
+    assert_eq!(folders(), ["A", "B*", "C"]);
+
+    // All folders are new rows after this.
+    app.host
+        .change_vm(&ids[0], |vm| vm.folder = Some("Z".into()));
+    settle();
+    assert_eq!(folders(), ["B*", "C", "Z"]);
+
+    toggle(&connection_key);
+    assert!(folders().is_empty());
+    search("c");
+    assert_eq!(folders(), ["C"]);
+    search("");
+    assert!(folders().is_empty());
+    toggle(&connection_key);
+    assert_eq!(folders(), ["B*", "C", "Z"]);
+    toggle(&folder_key("B"));
+    assert_eq!(folders(), ["B", "C", "Z"]);
 }
 
 #[gtk::test]
