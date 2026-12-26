@@ -12,6 +12,7 @@ use gettextrs::{gettext, ngettext};
 use gtk::glib;
 use virtual_commando_core::{DeletePlan, KeepReason, PowerAction, VmFile, VmFileKind};
 
+use crate::guest_wait::TICK;
 use crate::library::{Status, VcVm, watch};
 use crate::logging::steps::{self, N_, Step};
 use crate::main_view::VcMainView;
@@ -103,7 +104,6 @@ fn ask_what(view: &VcMainView, vm: &VcVm) {
     dialog.set_response_enabled("delete", false);
     dialog.present(Some(view));
 
-    let plan = provider.delete_plan(&vm.id());
     steps::spawn(glib::clone!(
         #[weak]
         view,
@@ -112,7 +112,15 @@ fn ask_what(view: &VcMainView, vm: &VcVm) {
         #[weak]
         dialog,
         async move {
-            match plan.await {
+            // If a new name waited until the VM is off, a job renames its files
+            // now. It started together with the news that the VM is off.
+            while vm.busy().is_some() {
+                glib::timeout_future(TICK).await;
+                if dialog.parent().is_none() {
+                    return;
+                }
+            }
+            match provider.delete_plan(&vm.id()).await {
                 Ok(plan) => show_plan(&dialog, &view, &vm, &plan),
                 Err(error) => {
                     dialog.force_close();

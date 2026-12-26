@@ -465,3 +465,11 @@ Five agents read one crate each, and five used the app in as many ways as they c
 - **Cause:** `apply` in the editor only returned whether libvirt stored the settings. A disk that cannot grow is not an error of that call, but a failed part of its report, which was shown and then ignored.
 - **Fix:** `apply` also returns false when a part of the report failed (`ApplyReport::has_failures`). Then the settings stay open with the error, and the VM is not restarted or shut down. What was applied stays applied. Changes that only wait for the shutdown do not count as failed, because the restart is what they need.
 - **Checked:** A widget test on libvirt's test driver, with a disk whose image is in no storage pool. Before the fix, the VM was marked as "Restarting…". "Shut Down Now" and the question before closing use the same result and were only read in the code. The running app was not opened.
+
+### #65 · Deleting a running VM with a waiting new name leaves its disk behind and says the disk does not exist
+
+- **Issue:** A running VM had a new name that waited for its shutdown. After Delete… and Force Off, the list showed the disk under its old name, not ticked, with "It does not exist any more". "Delete VM" then left the disk on the computer without a word.
+- **Cause:** When the VM turns off, a job renames its files. The delete dialog read the list of files at the same moment, and did not look at whether the VM was busy. The menu entry Delete… is grey for a busy VM, but the way through Force Off does not use the menu.
+- **Fix:** The dialog opens at once with its spinner, but reads the list only when nothing works on the VM any more. The job always starts together with the news that the VM is off, so there is no gap between the two. If the renaming fails, the list shows the files as they are then. Cancel ends the waiting. The list is still not read again if something else, such as `virsh`, changes the disks while it is open.
+- **Checked:** A widget test holds the renaming, looks at the dialog, and lets the renaming go on, once with success and once with an error. It failed before the fix. It uses a made-up host. It was not tried in the running app with real files.
+- **Left for a person:** The steps of the issue with a real VM: the dialog must list the disk with its new name, ticked, and "Delete VM and 1 Disk" must delete it.

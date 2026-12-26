@@ -429,6 +429,70 @@ fn deleting_asks_again_before_it_forces_the_next_run() {
     wait_until(|| vm.status() == Status::Off);
 }
 
+#[gtk::test]
+fn deleting_waits_for_the_new_names_of_the_files() {
+    let (app, vm) = app_with_vm(VmState::Running, FakeProvider::full_capabilities());
+    let set_files = |name: &str, keep| {
+        let disk = VmFile {
+            kind: VmFileKind::Disk("vda".into()),
+            path: format!("/images/{name}.qcow2"),
+            size: Some(1 << 30),
+            keep,
+            backing: None,
+        };
+        let plan = DeletePlan {
+            files: vec![disk],
+            snapshots: 0,
+        };
+        app.host.set_files(&vm.id(), plan);
+    };
+    app.host
+        .change_vm(&vm.id(), |vm| vm.pending_rename = Some("mail".into()));
+    app.host.hold_renames();
+    set_files("web", Some(KeepReason::Missing));
+    let release = || {
+        // Without the focus, the end of a job is a notification of the
+        // desktop, which the tests don't have.
+        app.window.present();
+        wait_until(|| app.window.is_active());
+        app.host.release_renames();
+    };
+    let ask = || {
+        app.vm_action("delete").activate(None);
+        settle();
+        answer(&app, "force-off");
+        wait_until(|| vm.status() == Status::Off && app.dialog().is_some());
+        // Long enough for a list that does not wait.
+        let start = Instant::now();
+        wait_until(|| start.elapsed() > Duration::from_millis(500));
+    };
+    ask();
+    assert_eq!(vm.busy().as_deref(), Some("Renaming…"));
+    let dialog = app.dialog().and_downcast::<adw::AlertDialog>().unwrap();
+    assert!(!has_text(&dialog, "web.qcow2"));
+    assert!(!dialog.is_response_enabled("delete"));
+
+    set_files("mail", None);
+    release();
+    wait_until(|| has_text(&dialog, "mail.qcow2"));
+    assert_eq!(dialog.response_label("delete"), "_Delete VM and 1 Disk");
+    answer(&app, "cancel");
+
+    // A name that fails does not keep the VM from being deleted.
+    app.host.add_vm("post", VmState::Off);
+    app.host.hold_renames();
+    app.host.change_vm(&vm.id(), |vm| {
+        vm.state = VmState::Running;
+        vm.pending_rename = Some("post".into());
+    });
+    wait_until(|| vm.status() == Status::Running);
+    ask();
+    let dialog = app.dialog().and_downcast::<adw::AlertDialog>().unwrap();
+    assert!(!has_text(&dialog, "mail.qcow2"));
+    release();
+    wait_until(|| has_text(&dialog, "mail.qcow2"));
+}
+
 fn lose_connection_for_a_moment(app: &App) {
     app.host.lose_connection();
     wait_until(|| app.connection.state() == ConnectionState::Lost);
