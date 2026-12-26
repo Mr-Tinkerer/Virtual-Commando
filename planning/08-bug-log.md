@@ -330,3 +330,10 @@ Five agents read one crate each, and five used the app in as many ways as they c
 - **Cause:** A `GtkSortListModel` only sorts again when items come or go, or when its sorter says that it changed. A `VcVm` stays the same object when it changes, and nobody told the sorter.
 - **Fix:** The table follows the `changed` signal of each VM in it and then tells its sorter (`keep_sorted` in `library_page/table.rs`). Changes that come at once lead to one sorting. GTK reports nothing when the order stays the same, so the rows don't jump or get built again for other changes. VMs with the same value stay sorted by name.
 - **Checked:** A new widget test sorts by State, Memory and IP Address and changes the VMs after that. It also checks that a change in another column does not touch the rows. It failed before the fix. The running app was not tried.
+
+### #125 · Closing the main window loses unapplied VM Settings in the window of a tab, without a question
+
+- **Issue:** VM Settings with changes that are not applied can be open in the window of a tab. When the user closed the main window or quit the app then, all windows closed at once and the changes were lost.
+- **Cause:** The main window destroyed the other windows. That skips the request to close, and with it the question of the settings. "Quit Anyway" in the question about running jobs did the same.
+- **Fix:** Before the main window closes, it looks for a dialog with changes in all windows (`asks_about_changes`). If there is one, nothing closes, that window comes to the front, and the dialog asks "Apply Changes?". This comes before the question about jobs, and is checked again after "Quit Anyway". After the answer, the user has to close the main window again, because the app also stays open when the settings are in the main window itself. A logout still ends the app without a question.
+- **Checked:** Two new widget tests, for closing the main window and for "Quit Anyway". Both failed without the fix. In the running app on X11 with openbox, a changed description was kept and the question came with the close button of the main window and with Ctrl+Q there. SIGTERM ended the app without a question.

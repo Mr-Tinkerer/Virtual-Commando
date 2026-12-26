@@ -14,6 +14,7 @@ use adw::subclass::prelude::*;
 use gettextrs::gettext;
 use gtk::{gdk, gio, glib};
 
+use crate::library::items;
 use crate::logging::steps::{N_, Step};
 use crate::main_view::VcMainView;
 use crate::tab::VcTab;
@@ -128,6 +129,32 @@ impl VcMainView {
             self.imp().tab_view.transfer_page(page, tab_view, end);
             main.present();
         });
+    }
+
+    /// Whether closing the main window, and all others with it, would lose
+    /// changes that are not applied, such as in the VM settings. Then their
+    /// dialog asks about them. For a single window, libadwaita does that.
+    pub fn asks_about_changes(&self) -> bool {
+        self.views().iter().any(Self::asks_about_own_changes)
+    }
+
+    fn asks_about_own_changes(&self) -> bool {
+        let Some(window) = self.window().and_downcast::<adw::ApplicationWindow>() else {
+            return false;
+        };
+        let dialogs = items::<adw::Dialog>(&window.dialogs());
+        let Some(dialog) = dialogs.iter().find(|dialog| !dialog.can_close()) else {
+            return false;
+        };
+        tracing::info!("the window stays open, because of changes that are not applied");
+        // It can be asking already.
+        let is_asking = |dialog: adw::Dialog| dialog.is::<adw::AlertDialog>();
+        if !window.visible_dialog().is_some_and(is_asking) {
+            dialog.close();
+        }
+        // The user can be in another window.
+        window.present();
+        true
     }
 
     /// Its tabs close with it. Their VMs keep running.

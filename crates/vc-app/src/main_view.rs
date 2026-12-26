@@ -321,10 +321,13 @@ impl VcMainView {
             &dialog,
             Step::new("app.quit", N_("Question: quit while jobs are running?")),
             glib::clone!(
+                #[weak(rename_to = view)]
+                self,
                 #[weak]
                 window,
                 move |answer| {
-                    if answer == "quit" {
+                    // Other windows could be used meanwhile.
+                    if answer == "quit" && !view.asks_about_changes() {
                         window.destroy();
                     }
                 }
