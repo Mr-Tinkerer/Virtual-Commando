@@ -8,11 +8,12 @@ use gettextrs::{gettext, ngettext};
 use gtk::glib;
 use virtual_commando_xml::{
     Audio, Change, CharDevice, Controller, Disk, DomainDef, Element, Filesystem, Graphics,
-    HostDevice, Input, Interface, Item, MemoryBalloon, PCR_BANKS, Rng, Sound, Tpm, Video, Watchdog,
+    HostDevice, Input, Interface, Item, MemoryBalloon, PCR_BANKS, Rng, Sound, Tpm, TpmBackend,
+    TpmStorage, Video, Watchdog,
 };
 
 use super::super::devices;
-use super::{Page, VcHardwareEditor};
+use super::{Page, VcHardwareEditor, character, other};
 use crate::logging::private::is_plain;
 
 /// How to take a line back.
@@ -133,6 +134,7 @@ fn private_places(tag: &str) -> &'static [(&'static str, &'static str)] {
         ],
         "tpm" => &[
             ("backend/device@path", "path"),
+            ("backend/source@path", "path"),
             ("backend/profile@source", "profile"),
         ],
         "rng" => &[("backend", "path"), ("backend/source@host", "host")],
@@ -194,11 +196,32 @@ fn unknown(value: Option<&str>) -> Option<PrivateName> {
     Some((kind, value.into()))
 }
 
-/// Values that belong together, so that they get one line.
+/// Values that belong together, so that they get one line. When its text stays
+/// the same, the line would not say what changed, so the values go on to the
+/// next rules.
 struct Rule {
     label: String,
     paths: &'static [&'static str],
-    show: fn(&Element) -> String,
+    /// `None` if the label has to be enough.
+    show: Option<fn(&Element) -> String>,
+}
+
+impl Rule {
+    fn new(label: String, paths: &'static [&'static str], show: fn(&Element) -> String) -> Self {
+        Self {
+            label,
+            paths,
+            show: Some(show),
+        }
+    }
+
+    fn only_label(label: String, paths: &'static [&'static str]) -> Self {
+        Self {
+            label,
+            paths,
+            show: None,
+        }
+    }
 }
 
 /// `changes` are those from `running` to `wanted`.
@@ -218,6 +241,8 @@ pub fn groups(running: &DomainDef, wanted: &DomainDef, changes: &[Change]) -> Ve
         }
     };
 
+    // The settings that have a line together.
+    let mut summed: Vec<&str> = Vec::new();
     for (names, title, page, label, show) in [
         (
             &["vcpu", "vcpus"][..],
@@ -239,7 +264,10 @@ pub fn groups(running: &DomainDef, wanted: &DomainDef, changes: &[Change]) -> Ve
             .filter(|change| matches!(&change.item, Item::Setting(name) if names.contains(&name.as_str())))
             .cloned()
             .collect();
-        if !parts.is_empty() {
+        let (old, new) = (show(running), show(wanted));
+        // Something else changed about them, such as `cpuset`.
+        if !parts.is_empty() && old != new {
+            summed.extend(names);
             let mut undo: Vec<_> = parts.into_iter().map(|change| (change, None)).collect();
             if page == Page::Cpu {
                 // The topology has to fit the count.
@@ -251,8 +279,8 @@ pub fn groups(running: &DomainDef, wanted: &DomainDef, changes: &[Change]) -> Ve
             }
             let line = Line {
                 label,
-                old: show(running),
-                new: show(wanted),
+                old,
+                new,
                 names: Vec::new(),
                 undo: Undo::Values(undo),
             };
@@ -263,15 +291,15 @@ pub fn groups(running: &DomainDef, wanted: &DomainDef, changes: &[Change]) -> Ve
     for change in changes {
         match &change.item {
             Item::Setting(name) => match name.as_str() {
-                "vcpu" | "vcpus" | "memory" | "currentMemory" | "maxMemory" => {}
+                name if summed.contains(&name) => {}
                 "os" => os_lines(running, wanted, change, &mut add),
                 "features" => {
                     // It comes and goes with Secure Boot.
-                    let rules = [Rule {
-                        label: gettext("Protected memory (SMM)"),
-                        paths: &["smm"],
-                        show: |features| on_off(features.get("smm@state")),
-                    }];
+                    let rules = [Rule::new(
+                        gettext("Protected memory (SMM)"),
+                        &["smm"],
+                        |features| on_off(features.get("smm@state")),
+                    )];
                     let lines = lines(
                         change,
                         &rules,
@@ -299,9 +327,7 @@ pub fn groups(running: &DomainDef, wanted: &DomainDef, changes: &[Change]) -> Ve
                         name,
                     );
                     // Its line is the one with the vCPUs.
-                    let has_count = changes
-                        .iter()
-                        .any(|change| change.item == Item::Setting("vcpu".into()));
+                    let has_count = summed.contains(&"vcpu");
                     if name == "cpu" && has_count {
                         lines.retain(|line| !line.is_only_about(name, "topology"));
                     }
@@ -345,7 +371,7 @@ pub fn groups(running: &DomainDef, wanted: &DomainDef, changes: &[Change]) -> Ve
                 };
                 let mut lines = match (old, new_device) {
                     (Some(_), Some(_)) => {
-                        let rules = device_rules(device.name());
+                        let rules = device_rules(device);
                         lines(change, &rules, old, new_device, "")
                     }
                     (None, _) => vec![whole(gettext("Added"), String::new(), summary)],
@@ -454,26 +480,19 @@ fn os_lines(
     change: &Change,
     add: &mut impl FnMut(String, Option<Page>, Vec<Line>),
 ) {
-    let boot_menu = Rule {
-        label: gettext("Boot menu"),
-        paths: &["bootmenu"],
-        show: |os| on_off(os.get("bootmenu@enable")),
-    };
-    let machine = Rule {
-        label: gettext("Machine type"),
-        paths: &["type@machine"],
-        show: |os| os.get("type@machine").unwrap_or_default().into(),
-    };
-    let ignored = Rule {
-        label: String::new(),
-        paths: &["boot"],
-        show: |_| String::new(),
-    };
+    let boot_menu = Rule::new(gettext("Boot menu"), &["bootmenu"], |os| {
+        on_off(os.get("bootmenu@enable"))
+    });
+    let machine = Rule::new(gettext("Machine type"), &["type@machine"], |os| {
+        text(os, "type@machine")
+    });
+    let ignored = Rule::only_label(String::new(), &["boot"]);
     let (old, new) = (running.element().find("os"), wanted.element().find("os"));
     let mut settings = Vec::new();
     let is_firmware = |value: &&virtual_commando_xml::ValueChange| {
         FIRMWARE.iter().any(|path| value.is_under(path))
     };
+    let mut has_firmware_line = false;
     if change.values.iter().any(|value| is_firmware(&value)) {
         let name = |domain: &DomainDef| {
             domain
@@ -482,7 +501,9 @@ fn os_lines(
         };
         let nvram = |domain: &DomainDef| domain.nvram().unwrap_or_default().to_owned();
         let same = running.firmware() == wanted.firmware();
-        settings.push(Line {
+        // Otherwise it is about something else, such as the template.
+        has_firmware_line = !same || nvram(running) != nvram(wanted);
+        let line = Line {
             label: if same {
                 gettext("UEFI settings file")
             } else {
@@ -501,14 +522,15 @@ fn os_lines(
                 change.clone(),
                 Some(FIRMWARE.iter().map(|&path| path.into()).collect()),
             )]),
-        });
+        };
+        settings.extend(has_firmware_line.then_some(line));
     }
     let rest = Change {
         item: change.item.clone(),
         values: change
             .values
             .iter()
-            .filter(|value| !is_firmware(value))
+            .filter(|value| !has_firmware_line || !is_firmware(value))
             .cloned()
             .collect(),
     };
@@ -535,11 +557,16 @@ fn lines(
     let mut left: Vec<_> = change.values.iter().collect();
     let mut result = Vec::new();
     for rule in rules {
+        let (old_text, new_text) = rule
+            .show
+            .map_or_else(Default::default, |show| (show(old), show(new)));
+        if rule.show.is_some() && old_text == new_text {
+            continue;
+        }
         let before = left.len();
         left.retain(|value| !rule.paths.iter().any(|path| value.is_under(path)));
         if left.len() < before {
             let paths = rule.paths.iter().map(|&path| path.into()).collect();
-            let (old_text, new_text) = ((rule.show)(old), (rule.show)(new));
             let is_title = change.item == Item::Setting("title".into());
             let names: Vec<_> = if is_title {
                 let titles = [&old_text, &new_text].into_iter();
@@ -603,7 +630,7 @@ fn text(element: &Element, path: &str) -> String {
 }
 
 fn setting_rules(name: &str) -> Vec<Rule> {
-    let rule = |label, paths, show| Rule { label, paths, show };
+    let rule = Rule::new;
     let whole: &[&str] = &[""];
     let own_text = |label| rule(label, whole, |element| element.text().trim().to_owned());
     match name {
@@ -655,11 +682,9 @@ fn setting_rules(name: &str) -> Vec<Rule> {
     }
 }
 
-fn device_rules(tag: &str) -> Vec<Rule> {
-    let rule = |label, paths, show| Rule { label, paths, show };
-    // It is on the page with the boot order.
-    let mut rules = vec![];
-    rules.extend(match tag {
+fn device_rules(device: &Element) -> Vec<Rule> {
+    let rule = Rule::new;
+    let mut rules = match device.name() {
         "disk" => vec![
             rule(
                 gettext("Image"),
@@ -669,6 +694,12 @@ fn device_rules(tag: &str) -> Vec<Rule> {
                     source.map_or_else(|| gettext("Empty"), |source| devices::source_name(&source))
                 },
             ),
+            // In another folder, but with the same name.
+            rule(gettext("Image"), &["source@file"], |disk| {
+                text(disk, "source@file")
+            }),
+            // They can have a password.
+            Rule::only_label("source/cookies".into(), &["source/cookies"]),
             rule(
                 gettext("Bus"),
                 &["target@bus", "target@dev", "@model"],
@@ -754,6 +785,7 @@ fn device_rules(tag: &str) -> Vec<Rule> {
                     None => gettext("None"),
                 },
             ),
+            Rule::only_label(gettext("Password"), &["@passwd"]),
             rule(
                 gettext("Address"),
                 &["@listen", "listen", "@port", "@tlsPort", "@autoport"],
@@ -860,8 +892,8 @@ fn device_rules(tag: &str) -> Vec<Rule> {
                 text(audio, "@runtimeDir")
             }),
             rule(gettext("File"), &["@path"], |audio| text(audio, "@path")),
-            rule(gettext("Playing"), &["output"], |_| String::new()),
-            rule(gettext("Recording"), &["input"], |_| String::new()),
+            Rule::only_label(gettext("Playing"), &["output"]),
+            Rule::only_label(gettext("Recording"), &["input"]),
         ],
         "input" => vec![
             rule(gettext("Type"), &["@type"], |input| {
@@ -902,6 +934,19 @@ fn device_rules(tag: &str) -> Vec<Rule> {
                     ])
                 },
             ),
+            rule(gettext("Connection"), &["source@mode"], |device| {
+                let device = CharDevice(device);
+                device.mode().map_or_else(String::new, character::mode_name)
+            }),
+            rule(
+                gettext("Keep the old contents"),
+                &["source@append"],
+                |device| on_off(device.get("source@append")),
+            ),
+            rule("Telnet".into(), &["protocol"], |device| {
+                let is_telnet = CharDevice(device).protocol() == Some("telnet");
+                on_off(is_telnet.then_some("on"))
+            }),
             rule(gettext("Model"), &["target@type"], |device| {
                 let model = CharDevice(device).serial_model();
                 model.map_or_else(String::new, |model| devices::serial_name(&model))
@@ -909,6 +954,12 @@ fn device_rules(tag: &str) -> Vec<Rule> {
             rule(gettext("Log file"), &["log"], |device| {
                 text(device, "log@file")
             }),
+            rule(
+                gettext("Keep the old contents"),
+                &["log@append"],
+                // The default of virtlogd.
+                |device| on_off(device.get("log@append").or(Some("on"))),
+            ),
         ],
         "watchdog" => vec![
             rule(gettext("Model"), &["@model"], |watchdog| {
@@ -942,6 +993,29 @@ fn device_rules(tag: &str) -> Vec<Rule> {
             ),
         ],
         "tpm" => vec![
+            // Nothing of the old one stays with another type.
+            rule(gettext("Type"), &["backend"], |tpm| {
+                other::tpm_kind(&Tpm(tpm).backend())
+            }),
+            rule(gettext("Version"), &["backend@version"], |tpm| {
+                text(tpm, "backend@version")
+            }),
+            rule(gettext("Device"), &["backend/device"], |tpm| {
+                text(tpm, "backend/device@path")
+            }),
+            match Tpm(device).backend() {
+                TpmBackend::External(_) => rule(gettext("Socket"), &["backend/source"], |tpm| {
+                    text(tpm, "backend/source@path")
+                }),
+                _ => rule(
+                    gettext("Store the data in"),
+                    &["backend/source"],
+                    |tpm| match Tpm(tpm).storage() {
+                        Some(TpmStorage::File(path) | TpmStorage::Folder(path)) => path,
+                        None => gettext("libvirt's folder"),
+                    },
+                ),
+            },
             rule(
                 gettext("Keep the data"),
                 &["backend@persistent_state"],
@@ -950,6 +1024,11 @@ fn device_rules(tag: &str) -> Vec<Rule> {
             rule(gettext("Profile"), &["backend/profile"], |tpm| {
                 text(tpm, "backend/profile@source")
             }),
+            rule(
+                gettext("Algorithms that the host has turned off"),
+                &["backend/profile@removeDisabled"],
+                |tpm| text(tpm, "backend/profile@removeDisabled"),
+            ),
             rule(gettext("PCR banks"), &["backend/active_pcr_banks"], |tpm| {
                 let banks = PCR_BANKS.iter().filter(|bank| Tpm(tpm).has_pcr_bank(bank));
                 let banks: Vec<_> = banks.map(|bank| bank.replace("sha", "SHA-")).collect();
@@ -957,10 +1036,6 @@ fn device_rules(tag: &str) -> Vec<Rule> {
             }),
             rule(gettext("Details in the log"), &["backend@debug"], |tpm| {
                 text(tpm, "backend@debug")
-            }),
-            rule(gettext("Type"), &["backend"], |tpm| {
-                devices::describe(Tpm(tpm).element())
-                    .map_or_else(String::new, |description| description.summary)
             }),
             rule(gettext("Model"), &["@model"], |tpm| text(tpm, "@model")),
         ],
@@ -990,6 +1065,9 @@ fn device_rules(tag: &str) -> Vec<Rule> {
                     driver => driver.to_string(),
                 },
             ),
+            rule(gettext("Permissions"), &["@accessmode"], |folder| {
+                text(folder, "@accessmode")
+            }),
         ],
         "hostdev" => vec![rule(gettext("Device"), &["source"], |device| {
             HostDevice(device)
@@ -997,8 +1075,9 @@ fn device_rules(tag: &str) -> Vec<Rule> {
                 .map_or_else(String::new, |usb| devices::usb_name(&usb))
         })],
         _ => Vec::new(),
-    });
-    rules.push(rule(String::new(), &["boot"], |_| String::new()));
+    };
+    // It is on the page with the boot order.
+    rules.push(Rule::only_label(String::new(), &["boot"]));
     rules
 }
 
@@ -1127,5 +1206,284 @@ impl Line {
         matches!(&self.undo, Undo::Values(parts) if parts.iter().any(|(change, _)| {
             change.is_added_device() || change.is_removed_device()
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use virtual_commando_xml::diff;
+
+    use super::*;
+
+    /// Everything here with a form, and some things without one.
+    const VM: &str = "<domain type='kvm'><name>web</name><title>Web</title>
+        <memory unit='KiB'>2097152</memory>
+        <maxMemory slots='16' unit='KiB'>4194304</maxMemory>
+        <currentMemory unit='KiB'>1048576</currentMemory>
+        <memoryBacking><source type='memfd'/><access mode='shared'/></memoryBacking>
+        <vcpu placement='static' cpuset='1' current='2'>4</vcpu>
+        <os firmware='efi'>
+          <type arch='x86_64' machine='q35'>hvm</type>
+          <firmware><feature enabled='no' name='secure-boot'/></firmware>
+          <loader readonly='yes' type='pflash'>/usr/share/OVMF.fd</loader>
+          <nvram template='/usr/share/VARS.fd'>/data/vars.fd</nvram>
+          <bootmenu enable='yes' timeout='3000'/>
+        </os>
+        <features><acpi/><smm state='on'><tseg unit='MiB'>48</tseg></smm></features>
+        <cpu mode='custom' match='exact' check='partial'>
+          <model fallback='allow'>Nehalem</model>
+          <topology sockets='1' dies='1' cores='4' threads='1'/>
+          <feature policy='require' name='vmx'/>
+        </cpu>
+        <devices>
+        <disk type='file' device='disk' model='virtio'>
+          <driver name='qemu' type='qcow2' cache='none' io='native' discard='unmap'/>
+          <source file='/data/web.qcow2' startupPolicy='optional'/>
+          <backingStore type='file'><format type='raw'/><source file='/data/base.img'/></backingStore>
+          <target dev='vda' bus='virtio'/><serial>abc</serial><boot order='1'/></disk>
+        <disk type='block' device='disk'><source dev='/dev/sdx'/><target dev='vdb' bus='virtio'/></disk>
+        <disk type='volume' device='disk'><source pool='a' volume='b'/><target dev='vdc' bus='virtio'/></disk>
+        <disk type='network' device='disk'>
+          <source protocol='nbd' name='x'><host name='example.org' port='10809'/></source>
+          <target dev='vdd' bus='virtio'/></disk>
+        <controller type='usb' index='0' model='qemu-xhci' ports='15'/>
+        <controller type='scsi' index='0' model='virtio-scsi'><driver queues='4' iothread='1'/></controller>
+        <filesystem type='mount' accessmode='mapped'><driver type='path' wrpolicy='immediate'/>
+          <binary path='/usr/bin/virtiofsd'/><source dir='/data/share'/><target dir='share'/></filesystem>
+        <interface type='network'><mac address='52:54:00:11:22:33' type='static'/>
+          <source network='default' portgroup='lab'/><model type='virtio'/><link state='down'/></interface>
+        <interface type='direct'><source dev='eth0' mode='bridge'/><model type='virtio'/></interface>
+        <interface type='user'><backend type='passt' logFile='/tmp/passt.log'/>
+          <portForward proto='tcp'><range start='2222' to='22'/></portForward></interface>
+        <serial type='file'><source path='/tmp/a' append='off'/>
+          <target type='isa-serial' port='0'><model name='isa-serial'/></target>
+          <log file='/tmp/b' append='on'/></serial>
+        <parallel type='unix'><source mode='bind' path='/tmp/c'/><target port='0'/></parallel>
+        <console type='tcp'><source mode='bind' host='127.0.0.1' service='4555' tls='no'/>
+          <protocol type='raw'/><target type='virtio' port='1'/></console>
+        <redirdev bus='usb' type='tcp'><source mode='connect' host='127.0.0.1' service='4556'/></redirdev>
+        <channel type='unix'><source mode='bind' path='/tmp/d'/><target type='virtio' name='org.a'/></channel>
+        <input type='tablet' bus='usb'/>
+        <input type='evdev'><source dev='/dev/input/event1' grab='all' grabToggle='ctrl-ctrl' repeat='on'/></input>
+        <tpm model='tpm-crb'><backend type='emulator' version='2.0' persistent_state='yes' debug='3'>
+          <source type='dir' path='/data/tpm'/><encryption secret='6695eb01'/>
+          <active_pcr_banks><sha256/></active_pcr_banks>
+          <profile source='custom' name='custom:a' removeDisabled='check'/></backend></tpm>
+        <tpm model='tpm-tis'><backend type='passthrough'><device path='/dev/tpm3'/></backend></tpm>
+        <tpm model='tpm-crb'><backend type='external'><source type='unix' mode='connect' path='/run/a.sock'/></backend></tpm>
+        <graphics type='vnc' port='5901' autoport='no' listen='127.0.0.1' passwd='secret' keymap='de'>
+          <listen type='address' address='127.0.0.1'/></graphics>
+        <graphics type='spice' port='5902' tlsPort='5903' autoport='no'>
+          <listen type='none'/><gl enable='yes' rendernode='/dev/dri/renderD128'/></graphics>
+        <sound model='ich9' multichannel='yes' streams='2'><codec type='micro'/><codec type='duplex'/><audio id='1'/></sound>
+        <audio id='1' type='pulseaudio' serverName='a' runtimeDir='/run/a' timerPeriod='10'>
+          <input mixingEngine='yes' latency='1'/><output mixingEngine='yes'/></audio>
+        <audio id='2' type='file' path='/tmp/a.wav'/>
+        <video><model type='qxl' ram='65536' vram='65536' vgamem='16384' heads='2' primary='yes' blob='on'>
+          <acceleration accel3d='yes' accel2d='yes'/><resolution x='800' y='600'/></model><driver name='qemu'/></video>
+        <hostdev mode='subsystem' type='usb' managed='yes'>
+          <source startupPolicy='optional'><vendor id='0x046d'/><product id='0xc52b'/></source></hostdev>
+        <hostdev mode='subsystem' type='pci' managed='yes'>
+          <source><address domain='0x0000' bus='0x01' slot='0x00' function='0x0'/></source></hostdev>
+        <watchdog model='itco' action='reset'/>
+        <memballoon model='virtio' autodeflate='on' freePageReporting='on'><stats period='5'/></memballoon>
+        <rng model='virtio'><rate bytes='1024' period='2000'/>
+          <backend model='egd' type='tcp'><source mode='connect' host='10.0.0.1' service='708'/></backend></rng>
+        <rng model='virtio'><backend model='random'>/dev/random</backend></rng>
+        <panic model='isa'/><vsock model='virtio'><cid auto='no' address='3'/></vsock>
+        </devices></domain>";
+
+    fn lines_between(old: &str, new: &str) -> Vec<Line> {
+        let parse = |xml| DomainDef::parse(xml).unwrap();
+        let (old, new) = (parse(old), parse(new));
+        let groups = groups(&old, &new, &diff(&old, &new));
+        groups.into_iter().flat_map(|group| group.lines).collect()
+    }
+
+    /// Changes every value of the VM, one at a time.
+    #[test]
+    fn no_change_shows_the_same_value_twice() {
+        // These never say more.
+        let only_label = [
+            gettext("Password"),
+            gettext("Playing"),
+            gettext("Recording"),
+        ];
+        let mut wrong = Vec::new();
+        let mut check = |new: &str, what: &str| {
+            for line in lines_between(VM, new) {
+                // Another type can make it another device.
+                if line.is_whole_device() {
+                    continue;
+                }
+                let is_enough = line.new.is_empty() && only_label.contains(&line.label);
+                // The boot order has a page of its own.
+                let is_boot = what.starts_with("<boot order");
+                if line.old == line.new && !is_enough && !is_boot {
+                    wrong.push(format!("{what}: {} {:?}", line.label, line.old));
+                }
+                if what.contains("passwd=") {
+                    assert!(!line.old.contains("secret") && !line.new.contains("secret"));
+                }
+            }
+        };
+        // Attributes are in quotes, and texts between tags.
+        for (start, end) in [('\'', '\''), ('>', '<')] {
+            let mut at = 0;
+            while let Some(from) = VM[at..].find(start).map(|found| at + found + 1) {
+                let to = from + VM[from..].find(end).unwrap_or(VM.len() - from);
+                at = to + usize::from(start == end);
+                let value = &VM[from..to];
+                if value.trim().is_empty() {
+                    continue;
+                }
+                let tag = VM[..from].rfind('<').unwrap();
+                let what = &VM[tag..to];
+                let other = match value {
+                    "yes" => "no".to_owned(),
+                    "no" => "yes".to_owned(),
+                    "on" => "off".to_owned(),
+                    "off" => "on".to_owned(),
+                    _ if value.parse::<u64>().is_ok() => format!("{value}1"),
+                    _ if value.starts_with('/') => format!("/other{value}"),
+                    _ => format!("{value}1"),
+                };
+                check(&format!("{}{other}{}", &VM[..from], &VM[to..]), what);
+                if start == '\'' {
+                    // Without the whole attribute.
+                    let name = VM[..from].rfind(char::is_whitespace).unwrap();
+                    check(&format!("{}{}", &VM[..name], &VM[to + 1..]), what);
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn a_setting_of_a_form_is_named_like_its_row() {
+        for (old, new, expected) in [
+            (
+                "/run/a.sock",
+                "/run/b.sock",
+                ["Socket", "/run/a.sock", "/run/b.sock"],
+            ),
+            (
+                "/dev/tpm3",
+                "/dev/tpm4",
+                ["Device", "/dev/tpm3", "/dev/tpm4"],
+            ),
+            (
+                "/data/tpm",
+                "/data/tpm2",
+                ["Store the data in", "/data/tpm", "/data/tpm2"],
+            ),
+            ("version='2.0'", "version='1.2'", ["Version", "2.0", "1.2"]),
+            (
+                "removeDisabled='check'",
+                "removeDisabled='fips-host'",
+                [
+                    "Algorithms that the host has turned off",
+                    "check",
+                    "fips-host",
+                ],
+            ),
+            (
+                "/data/web.qcow2",
+                "/new/web.qcow2",
+                ["Image", "/data/web.qcow2", "/new/web.qcow2"],
+            ),
+            ("'mapped'", "'squash'", ["Permissions", "mapped", "squash"]),
+            (
+                "mode='bind' path='/tmp/c'",
+                "mode='connect' path='/tmp/c'",
+                ["Connection", "Wait for one", "Make one"],
+            ),
+            (
+                "append='off'",
+                "append='on'",
+                ["Keep the old contents", "Off", "On"],
+            ),
+            (
+                "/tmp/b' append='on'",
+                "/tmp/b' append='off'",
+                ["Keep the old contents", "On", "Off"],
+            ),
+            (
+                "'raw'/><target",
+                "'telnet'/><target",
+                ["Telnet", "Off", "On"],
+            ),
+            (
+                "renderD128",
+                "renderD129",
+                [
+                    "Host's graphics card",
+                    "/dev/dri/renderD128",
+                    "/dev/dri/renderD129",
+                ],
+            ),
+            ("'secret'", "'other'", ["Password", "", ""]),
+            ("cpuset='1'", "cpuset='2'", ["vcpu @cpuset", "1", "2"]),
+        ] {
+            assert_eq!(VM.matches(old).count(), 1, "{old}");
+            let lines = lines_between(VM, &VM.replace(old, new));
+            let shown: Vec<_> = lines
+                .iter()
+                .map(|line| [line.label.as_str(), &line.old, &line.new])
+                .collect();
+            assert_eq!(shown, [expected]);
+        }
+    }
+
+    /// A balloon changes the memory of the running VM, which is no change here.
+    #[test]
+    fn what_is_no_change_has_no_line() {
+        let parse = |xml: &str| DomainDef::parse(xml).unwrap();
+        let other = VM.replace(">1048576<", ">524288<");
+        assert_eq!(groups(&parse(&other), &parse(VM), &[]), []);
+    }
+
+    #[test]
+    fn a_cookie_of_a_disk_is_never_shown() {
+        let cookie = |value| {
+            let new =
+                format!("<cookies><cookie name='a'>{value}</cookie></cookies><host name='example");
+            VM.replace("<host name='example", &new)
+        };
+        let lines = lines_between(&cookie("hush"), &cookie("hush2"));
+        let [line] = lines.as_slice() else {
+            panic!("{lines:#?}");
+        };
+        assert_eq!((line.old.as_str(), line.new.as_str()), ("", ""));
+    }
+
+    #[test]
+    fn the_log_knows_the_names_in_a_changed_path() {
+        for (old, new, kind) in [
+            ("/run/a.sock", "/run/b.sock", "path"),
+            ("/data/tpm", "/data/other", "path"),
+            ("/data/web.qcow2", "/new/web.qcow2", "file"),
+        ] {
+            let lines = lines_between(VM, &VM.replace(old, new));
+            let names = [(kind, old.to_owned()), (kind, new.to_owned())];
+            assert_eq!(lines[0].names, names);
+        }
+    }
+
+    #[test]
+    fn another_type_of_tpm_is_one_change() {
+        let tpm = |backend: &str| {
+            format!("<domain><devices><tpm model='tpm-crb'>{backend}</tpm></devices></domain>")
+        };
+        let emulated = "<backend type='emulator' version='2.0'><profile source='null'/></backend>";
+        let external = "<backend type='external'><source type='unix' path='/run/a'/></backend>";
+        let lines = lines_between(&tpm(emulated), &tpm(external));
+        let [line] = lines.as_slice() else {
+            panic!("{lines:#?}");
+        };
+        assert_eq!(
+            [&line.label, &line.old, &line.new],
+            ["Type", "Emulated", "Another program"]
+        );
     }
 }

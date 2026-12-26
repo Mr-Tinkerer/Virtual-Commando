@@ -183,11 +183,7 @@ fn other_end(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef, kind
         |mode: &String| help::char_mode(mode),
         key(&["source@mode"]),
         vec!["bind".to_owned(), "connect".to_owned()],
-        |mode| match mode.as_str() {
-            "bind" => gettext("Wait for one"),
-            "connect" => gettext("Make one"),
-            other => other.to_owned(),
-        },
+        |mode| mode_name(mode),
         get(place, |device| {
             // What libvirt does when nothing is set.
             CharDevice(device).mode().unwrap_or("connect").to_owned()
@@ -260,6 +256,15 @@ fn other_end(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef, kind
             move |edit, on| set_telnet(edit, &on),
         );
         form.show_if(&telnet, is(&[CharKind::Tcp]));
+    }
+}
+
+/// Who makes the connection.
+pub fn mode_name(mode: &str) -> String {
+    match mode {
+        "bind" => gettext("Wait for one"),
+        "connect" => gettext("Make one"),
+        other => other.to_owned(),
     }
 }
 

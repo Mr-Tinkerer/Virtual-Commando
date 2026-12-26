@@ -253,6 +253,7 @@ If logs of QEMU are still locked, the dialog says how many and offers **Unlock A
 - **Changed types:** a thing keeps the stand-in of the type it had first in the report.
 - **Names come from fields and from the library,** and are then replaced everywhere, also inside messages of libvirt. That is why names have to be logged as fields (`vm = %name`) and not only in the text.
 - **A changed setting says which names are in its old and new value,** in the field `names`: one per line, with the kind in front, such as `file:/data/example.iso`. The values are texts for the user, with the file name alone, and only the editor knows what is a name in them (`private_places` in `editor/changes.rs`). A new form for a device adds its names there. The report learns from the field and leaves it out.
+- **A changed setting never shows the same value twice.** When the text of a rule in `editor/changes.rs` is the same before and after, the next rules get the change, and at last it is logged with its path in the XML, such as `target@dev`. Of a password or a cookie, only the label is logged.
 - **If the app can't tell, it hides the value.** That covers settings without a form of their own, except numbers and on or off, and all changed values in logs of versions that did not write `names`.
 - **Names of one or two characters** are only replaced in the values of the change.
 - **File names with the ending of a disk image** (`.iso`, `.qcow2`, `.img` and the like) are always replaced, even if nothing else says what they are.
