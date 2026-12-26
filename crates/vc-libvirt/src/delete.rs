@@ -335,7 +335,9 @@ impl Users {
     /// it still reads the others.
     fn add_volumes(&mut self, pool: &StoragePool) -> Result<(), Error> {
         let mut result = Ok(());
+        let mut names = HashSet::new();
         for volume in pool.list_all_volumes(0)? {
+            names.extend(volume.name());
             match read_volume(&volume) {
                 Ok(Some((path, backing, state))) => {
                     self.known.insert(self.normal(&path), state);
@@ -350,7 +352,40 @@ impl Users {
                 Err(error) => result = Err(error),
             }
         }
+        let definition = PoolDef::parse(pool.xml_desc(0)?).ok();
+        if let Some(folder) = definition.as_ref().and_then(PoolDef::path)
+            && let Some(path) = self.left_out(Path::new(folder), &names)
+        {
+            tracing::warn!("libvirt leaves out a file that it can't read");
+            self.unknown = Some(KeepReason::Unchecked(path));
+        }
         result
+    }
+
+    /// A file in the folder of a pool that is not among the `names` of its
+    /// volumes. libvirt says nothing about files that it may not read, and one
+    /// of them can be an overlay. Always the same one, because `delete`
+    /// compares the plans.
+    fn left_out(&self, folder: &Path, names: &HashSet<String>) -> Option<String> {
+        // libvirt has no way to list all files on another host.
+        if !self.is_local {
+            return None;
+        }
+        // If only the app can't look into it, as is normal for the images of
+        // system VMs, that is no reason for a doubt: root can read them all.
+        let entries = std::fs::read_dir(folder).ok()?.flatten();
+        let others = entries.filter(|entry| {
+            let name = entry.file_name();
+            !names.contains(&*name.to_string_lossy())
+                // libvirt follows links too. It also leaves out sockets and
+                // links to nowhere, and an empty file is no overlay.
+                && match std::fs::metadata(entry.path()) {
+                    Ok(file) => file.is_file() && file.len() > 0,
+                    Err(error) => error.kind() == io::ErrorKind::PermissionDenied,
+                }
+        });
+        let first = others.map(|entry| entry.path()).min()?;
+        Some(first.to_string_lossy().into_owned())
     }
 
     /// Returns the paths of its disks only, because the rest has no backing files.

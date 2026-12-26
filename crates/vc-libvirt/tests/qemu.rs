@@ -1445,6 +1445,63 @@ fn a_new_overlay_in_a_pool_protects_its_base() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// libvirt says nothing about files that it may not read.
+#[test]
+#[ignore = "needs QEMU, and must not run as root"]
+fn an_overlay_that_libvirt_may_not_read_protects_its_base() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let folder = std::env::temp_dir().join(format!("{NAME}-unreadable"));
+    // From a run that failed.
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = |name: &str| folder.join(name).to_str().unwrap().to_owned();
+    let (base, overlay) = (path("base.qcow2"), path("overlay.qcow2"));
+    create_image(&[&base, "16M"]);
+    create_image(&["-F", "qcow2", "-b", &base, &overlay]);
+    let allow = |path: &str, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    allow(&overlay, 0o000);
+    // libvirt leaves these out too, but none of them can be an overlay.
+    std::os::unix::fs::symlink("nowhere", path("a-link")).unwrap();
+    let _socket = std::os::unix::net::UnixListener::bind(path("a-socket")).unwrap();
+    std::fs::write(path("an-empty-file"), "").unwrap();
+    allow(&path("an-empty-file"), 0o000);
+
+    let xml = format!(
+        "<domain type='qemu'><name>{NAME}-unreadable</name><memory unit='MiB'>64</memory>\
+         <os><type machine='q35'>hvm</type></os><devices>\
+         <disk type='file' device='disk'><driver name='qemu' type='qcow2'/>\
+         <source file='{base}'/><target dev='vda' bus='virtio'/></disk></devices></domain>"
+    );
+    let connect_directly = Connect::open(Some(uri().as_str())).unwrap();
+    let vm = TestVm(connect_directly.define_domain_xml(&xml).unwrap());
+    let (connection, _model) = connect();
+    let plans = || {
+        let deleted = block_on(connection.delete_plan(&vm.id())).unwrap();
+        let renamed = block_on(connection.rename_plan(&vm.id(), "any")).unwrap();
+        (deleted.files[0].keep.clone(), renamed.len())
+    };
+    // Outside of the pools, and then in one.
+    let doubt = Some(KeepReason::Unchecked(overlay.clone()));
+    assert_eq!(plans(), (doubt.clone(), 0));
+    let pool = PoolDef::new_directory(&format!("{NAME}-unreadable"), folder.to_str().unwrap());
+    let pool = connect_directly.create_storage_pool_xml(&pool.xml(), 0);
+    let in_pool = plans();
+    pool.unwrap().destroy().unwrap();
+    assert_eq!(in_pool, (doubt, 0));
+
+    allow(&overlay, 0o600);
+    let known = Some(KeepReason::BackingFileOf("overlay.qcow2".into()));
+    assert_eq!(plans(), (known, 0));
+    std::fs::remove_file(&overlay).unwrap();
+    assert_eq!(plans(), (None, 1));
+
+    drop(vm);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 /// The images are in different folders, and none of them is in a pool.
 #[test]
 #[ignore = "needs QEMU"]

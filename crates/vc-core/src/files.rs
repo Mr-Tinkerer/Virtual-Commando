@@ -53,7 +53,8 @@ pub enum KeepReason {
     Shareable,
     /// It is a disk or partition of the host, and not a file.
     HostDisk,
-    /// The provider could not find out whether the VM with this name needs it.
+    /// The provider could not find out whether the VM with this name, or the
+    /// file with this path, needs it.
     Unchecked(String),
     /// The provider could not find out whether a file in this storage pool or
     /// folder needs it.
