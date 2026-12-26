@@ -838,6 +838,58 @@ fn the_editor_finds_its_way_around() {
     std::fs::remove_file(old).unwrap();
 }
 
+/// The text must not say that the other program is not running.
+#[test]
+#[ignore = "needs QEMU"]
+fn a_socket_without_permission_is_explained() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let vm = TestVm::define();
+    let folder = std::env::temp_dir().join(format!("vc-socket-{}", std::process::id()));
+    std::fs::create_dir(&folder).unwrap();
+    let path = folder.join("tpm.sock");
+    let _program = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let source = format!(
+        "<source type='unix' mode='connect' path='{}'/>",
+        path.display()
+    );
+    let tpm = format!("<tpm model='tpm-crb'><backend type='external'>{source}</backend></tpm>");
+    let serial = format!("<serial type='unix'>{source}</serial>");
+    let channel =
+        format!("<channel type='unix'>{source}<target type='virtio' name='a.example'/></channel>");
+    let vhost_user = format!(
+        "<interface type='vhostuser'>{}<model type='virtio'/></interface>",
+        source.replace("connect", "client")
+    );
+    let connect_directly = Connect::open(Some(uri().as_str())).unwrap();
+    let xml = vm.0.xml_desc(sys::VIR_DOMAIN_XML_INACTIVE).unwrap();
+    // The network card needs it.
+    let shared = "<memoryBacking><source type='memfd'/><access mode='shared'/></memoryBacking><os>";
+    let xml = xml.replace("<os>", shared);
+    let (connection, _) = connect();
+    // libvirt itself gives QEMU access to the sockets of serial ports and
+    // channels, but never to the folders above them.
+    for (closed, device, page) in [
+        (&path, &tpm, "tpm 0"),
+        (&path, &vhost_user, "interface 0"),
+        (&folder, &tpm, "tpm 0"),
+        (&folder, &serial, "serial 0"),
+        (&folder, &channel, "channel "),
+        (&folder, &vhost_user, "interface 0"),
+    ] {
+        let xml = xml.replace("</devices>", &format!("{device}</devices>"));
+        connect_directly.define_domain_xml(&xml).unwrap();
+        let before = std::fs::metadata(closed).unwrap().permissions();
+        std::fs::set_permissions(closed, PermissionsExt::from_mode(0o000)).unwrap();
+        let error = block_on(connection.power(&vm.id(), PowerAction::Start)).unwrap_err();
+        std::fs::set_permissions(closed, before).unwrap();
+        assert!(error.summary().contains("may not use it"), "{error:?}");
+        let found = error.fix().unwrap().page.as_deref().unwrap();
+        assert!(found.starts_with(page), "{found} instead of {page}");
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 /// Restart the libvirt service while this waits.
 /// Runs `qemu-img create` with these arguments.
 fn create_image(arguments: &[&str]) {

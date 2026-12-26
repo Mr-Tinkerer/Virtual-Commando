@@ -78,6 +78,7 @@ Not a step: moving the pointer, typing in a search field, selecting a row, resiz
 - **Jobs:** start, each step of the plan, end, and why it ended.
 - **Other programs** (`pkexec`, `sh`, `qemu-img`, `xmllint`): program, arguments, exit code, duration, stderr.
 - **Errors:** kind, the summary the user saw, the provider's message, source and code, and the fix that was offered.
+  The record `error shown` has the heading of the dialog, and below it the plain text that the user read, then what the provider said. So a report shows when an explanation was wrong.
 
 ### 2.3 What happens by itself
 
@@ -261,6 +262,7 @@ If logs of QEMU are still locked, the dialog says how many and offers **Unlock A
 - **The type comes from what the app knows,** such as the libosinfo ID of the VM and the forward mode of the network, and never from the name. A VM called `win11-dev` that runs Fedora becomes `fedora44-1`.
 - **Changed types:** a thing keeps the stand-in of the type it had first in the report.
 - **Names come from fields and from the library,** and are then replaced everywhere, also inside messages of libvirt. That is why names have to be logged as fields (`vm = %name`) and not only in the text.
+- **A text for the user has paths in “these quotes”,** so that a path with spaces is hidden as a whole. The log has these texts below `error shown`. If it has another name that the app has not logged yet, that is logged first, such as `network missing` for a network that a VM uses but the host does not have.
 - **A changed setting says which names are in its old and new value,** in the field `names`: one per line, with the kind in front, such as `file:/data/example.iso`. The values are texts for the user, with the file name alone, and only the editor knows what is a name in them (`private_places` in `editor/changes.rs`). A new form for a device adds its names there. The report learns from the field and leaves it out.
 - **A changed setting never shows the same value twice.** When the text of a rule in `editor/changes.rs` is the same before and after, the next rules get the change, and at last it is logged with its path in the XML, such as `target@dev`. Of a password or a cookie, only the label is logged.
 - **If the app can't tell, it hides the value.** That covers settings without a form of their own, except numbers and on or off, and all changed values in logs of versions that did not write `names`.

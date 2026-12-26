@@ -485,7 +485,8 @@ pub fn delete(
     let Some((_, first)) = failed.first() else {
         return Ok(());
     };
-    let paths: Vec<_> = failed.iter().map(|(path, _)| path.as_str()).collect();
+    // With quotes, a report finds the end of a path with spaces.
+    let paths: Vec<_> = failed.iter().map(|(path, _)| format!("“{path}”")).collect();
     let text = gettext("The virtual machine is deleted, but these files are still there:");
     let error = VcError::new(ErrorKind::Failed, format!("{text}\n{}", paths.join("\n")));
     Err(match first.detail() {

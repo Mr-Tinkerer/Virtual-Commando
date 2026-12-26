@@ -238,6 +238,38 @@ fn an_error_leads_to_its_step() {
     wait_until(|| texts(&page).iter().any(|text| text.contains("error shown")));
 }
 
+/// Without it, nobody can see in a report that an explanation was wrong.
+#[gtk::test]
+fn the_log_has_what_an_error_said() {
+    set_up();
+    let _log = TestLog::new();
+    let app = App::new(FakeProvider::full_capabilities());
+    app.start();
+    let detail = ErrorDetail {
+        message: "Permission denied".into(),
+        source: "libvirt".into(),
+        code: "1".into(),
+    };
+    let fix = FixIt {
+        id: "none",
+        text: "Give it access.".into(),
+        page: None,
+    };
+    let error = VcError::new(ErrorKind::Failed, "It may not use the socket.").with_fix(fix);
+    errors::show_with_heading(&app.view, "Could Not Start", &error);
+    errors::show_with_heading(&app.view, "Could Not Start", &error.with_detail(detail));
+    let records = logging::log().since(0).into_iter();
+    let shown = records.filter(|(_, record)| record.message == "error shown");
+    let lines: Vec<_> = shown.map(|(_, record)| record.lines.clone()).collect();
+    let plain = ["It may not use the socket.", "Give it access."];
+    assert_eq!(lines[0], plain);
+    assert_eq!(lines[1][..2], plain);
+    assert_eq!(
+        lines[1][2..],
+        ["source=\"libvirt\" code=\"1\"", "Permission denied"]
+    );
+}
+
 fn find_button(widget: &gtk::Widget, label: &str) -> Option<gtk::Button> {
     if let Some(button) = widget.downcast_ref::<gtk::Button>()
         && button.label().as_deref() == Some(label)

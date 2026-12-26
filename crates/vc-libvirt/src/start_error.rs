@@ -50,6 +50,7 @@ pub fn explain(connect: &Connect, domain: &Domain, error: &Error) -> Option<VcEr
             _ => None,
         })
         .or_else(|| kvm(&definition).filter(|_| is_local))
+        .or_else(|| no_access(&definition, error.message()))
         .or_else(|| from_qemu(error.message()));
     reason.map(|reason| reason.with_detail(detail(error)))
 }
@@ -114,10 +115,14 @@ fn network(connect: &Connect, nic: &Interface<&Element>, place: &DeviceRef) -> O
                 "Choose another network, or start this one with “virsh -c {uri} net-start {name}”.",
             ),
         ),
-        Err(error) if error.code().is(ErrorNumber::NoNetwork) => (
-            gettext("The virtual network “{name}” does not exist."),
-            gettext("Choose another network."),
-        ),
+        Err(error) if error.code().is(ErrorNumber::NoNetwork) => {
+            // Without this, a report could not hide the name in the text.
+            tracing::debug!(name, "network missing");
+            (
+                gettext("The virtual network “{name}” does not exist."),
+                gettext("Choose another network."),
+            )
+        }
         Err(_) => return None,
     };
     // Without it, virsh may look at the networks of the user's own VMs.
@@ -243,6 +248,55 @@ fn kvm(definition: &DomainDef) -> Option<VcError> {
     })
 }
 
+/// QEMU may not use a socket, a device or a folder of the host. The definition
+/// says what it is for, because the messages are the same for all of them.
+fn no_access(definition: &DomainDef, message: &str) -> Option<VcError> {
+    let mut denied = message
+        .lines()
+        .filter(|line| line.contains("Permission denied"));
+    denied.find_map(|line| {
+        let is_socket = line.contains("Failed to connect to");
+        let mut devices = definition.device_refs();
+        let (place, path) = devices.find_map(|(place, device)| {
+            // Files of a disk have an explanation of their own.
+            let is_other = is_socket || place.tag != "disk";
+            let path = is_other.then(|| path_in(device, line)).flatten()?;
+            Some((place, path))
+        })?;
+        let summary = if is_socket {
+            gettext(
+                "The virtual machine connects to another program through the socket “{path}”, but QEMU may not use it.",
+            )
+        } else {
+            gettext("QEMU may not use “{path}”, which the virtual machine needs.")
+        };
+        Some(settings(
+            summary.replace("{path}", &path),
+            gettext(
+                "Give the user that QEMU runs as access to it and to all folders above it. For “User VMs” that is you, otherwise often “qemu” or “libvirt-qemu”.",
+            ),
+            &place,
+        ))
+    })
+}
+
+/// The path in the settings of a device that `line` is about.
+fn path_in(element: &Element, line: &str) -> Option<String> {
+    let text = element.text();
+    let mut values = element
+        .attributes()
+        .map(|(_, value)| value)
+        .chain([text.trim()]);
+    let is_meant = |path: &&str| {
+        path.starts_with('/')
+            && (line.contains(&format!("'{path}'")) || line.contains(&format!(" {path}: ")))
+    };
+    values.find(is_meant).map(str::to_owned).or_else(|| {
+        let mut children = element.elements();
+        children.find_map(|child| path_in(child, line))
+    })
+}
+
 /// libvirt runs QEMU in English, so its messages are always the same.
 fn from_qemu(message: &str) -> Option<VcError> {
     let has = |text| message.contains(text);
@@ -288,7 +342,7 @@ fn from_qemu(message: &str) -> Option<VcError> {
             gettext("Turn the TPM on in the firmware settings, or choose the type “Emulated”."),
             &DeviceRef::new("tpm", 0),
         ));
-    } else if has("-chardev") && has("Failed to connect to") {
+    } else if has("-chardev") && has("Failed to connect to") && !has("Permission denied") {
         gettext(
             "The virtual machine connects to another program, but nothing answers there. Start that program first.",
         )
@@ -454,6 +508,99 @@ mod tests {
         ] {
             assert_eq!(check(other, message, None), None);
         }
+    }
+
+    /// The messages are from QEMU 10.2 and libvirt 12.0.
+    #[test]
+    fn a_missing_permission_is_explained() {
+        let unix = "<source type='unix' mode='connect' path='/a/b.sock'/>";
+        let check = |device: &str, message: &str| {
+            let xml = format!(
+                "<domain><devices><tpm><backend type='emulator'/></tpm>\
+                 <disk type='file'><source file='/a/b'/></disk>{device}</devices></domain>"
+            );
+            let message = format!("internal error: process exited\nqemu: {message}\n");
+            no_access(&DomainDef::parse(&xml).unwrap(), &message)
+        };
+        let socket = |id: &str| {
+            format!(
+                "-chardev socket,id={id},path=/a/b.sock: Failed to connect to '/a/b.sock': Permission denied"
+            )
+        };
+        for (device, message, wanted) in [
+            (
+                format!("<tpm><backend type='external'>{unix}</backend></tpm>"),
+                socket("chrtpm"),
+                "tpm 1",
+            ),
+            (
+                format!("<serial type='unix'>{unix}</serial>"),
+                socket("charserial0"),
+                "serial 0",
+            ),
+            (
+                format!("<channel type='unix'>{unix}</channel>"),
+                socket("charchannel0"),
+                "channel 0",
+            ),
+            (
+                format!("<interface type='vhostuser'>{unix}</interface>"),
+                socket("charnet0"),
+                "interface 0",
+            ),
+            (
+                "<filesystem><source socket='/a/b.sock'/></filesystem>".into(),
+                socket("chr-vu-fs0"),
+                "filesystem 0",
+            ),
+            (
+                format!("<disk type='vhostuser'>{unix}</disk>"),
+                socket("chr-vu-virtio-disk0"),
+                "disk 1",
+            ),
+        ] {
+            let error = check(&device, &message).unwrap();
+            assert_eq!(page(&error), Some(wanted));
+            assert!(error.summary().contains("socket “/a/b.sock”"), "{device}");
+            assert!(error.fix().unwrap().text.contains("folders above it"));
+            // It is not running, which has another explanation.
+            let refused = message.replace("Permission denied", "Connection refused");
+            assert_eq!(check(&device, &refused), None);
+        }
+        for (device, message, wanted) in [
+            (
+                "<input type='evdev'><source dev='/dev/x'/></input>",
+                "Could not open '/dev/x': Permission denied",
+                "input 0",
+            ),
+            (
+                "<serial type='dev'><source path='/dev/x'/></serial>",
+                "-chardev serial,id=charserial0,path=/dev/x: Could not open '/dev/x': Permission denied",
+                "serial 0",
+            ),
+            (
+                "<rng><backend model='random'>/dev/x</backend></rng>",
+                "Could not open '/dev/x': Permission denied",
+                "rng 0",
+            ),
+            (
+                "<tpm><backend type='passthrough'><device path='/dev/x'/></backend></tpm>",
+                "Could not open TPM device /dev/x: Permission denied",
+                "tpm 1",
+            ),
+            (
+                "<filesystem><source dir='/dev/x'/><target dir='x'/></filesystem>",
+                "cannot initialize fsdev 'fsdev-fs0': failed to open '/dev/x': Permission denied",
+                "filesystem 0",
+            ),
+        ] {
+            let error = check(device, message).unwrap();
+            assert_eq!(page(&error), Some(wanted));
+            assert!(error.summary().contains("“/dev/x”"), "{device}");
+        }
+        assert_eq!(check("", "Could not open '/a/b': Permission denied"), None);
+        assert_eq!(check("", &socket("other")), None);
+        assert_eq!(from_qemu(&socket("other")), None);
     }
 
     #[test]

@@ -109,8 +109,10 @@ static PATH: LazyLock<Regex> = LazyLock::new(|| {
 });
 /// A quoted path can have spaces, and quotes as a shell or JSON writes them.
 /// libvirt's messages do not escape them, but there a letter comes after most.
-static QUOTED_PATH: LazyLock<Regex> =
-    LazyLock::new(|| pattern(r#"'[/~](?:'\\''|'\w|[^'\n])*'|"[/~](?:\\.|[^"\\\n])*""#));
+/// The app's own messages have “these”.
+static QUOTED_PATH: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(r#"'[/~](?:'\\''|'\w|[^'\n])*'|"[/~](?:\\.|[^"\\\n])*"|“[/~][^”\n]*”"#)
+});
 /// A path in an argument of QEMU goes on until the next option, with spaces.
 static OPTION_PATH: LazyLock<Regex> =
     LazyLock::new(|| pattern(r#"=/(?:,,|'\\''|[^,'"\\\n])*[^,'"\\\s]"#));
@@ -306,6 +308,7 @@ impl Private {
                 self.learn(field("vm"), &os_name(field("os")));
                 self.learn_title(record);
             }
+            "network missing" => self.learn_found(record, "net"),
             "network found" => {
                 let kind = match field("kind") {
                     "" => "net",
@@ -461,11 +464,12 @@ impl Private {
             });
         }
         replace(&mut pieces, &QUOTED_PATH, |_, _, found| {
-            let (quote, path) = (&found[..1], &found[1..found.len() - 1]);
-            let path = unescaped(path);
+            let mut chars = found.chars();
+            let (start, end) = (chars.next()?, chars.next_back()?);
+            let path = unescaped(chars.as_str());
             let hidden = self.path(&path);
             // It can also be a command that starts with a program.
-            (hidden != path).then(|| format!("{quote}{hidden}{quote}"))
+            (hidden != path).then(|| format!("{start}{hidden}{end}"))
         });
         replace(&mut pieces, &NAMED, |_, _, found| {
             let (key, value) = found.trim_matches('"').split_once("\":\"")?;
@@ -888,6 +892,10 @@ mod tests {
                 "at \"/data/My Files/top secret.iso\"",
                 "at \"/dir-3/iso-1.iso\"",
             ),
+            (
+                "the socket “/data/a holiday/vm.sock”, but",
+                "the socket “/dir-4/socket-1.sock”, but",
+            ),
             ("and/or 1/2", "and/or 1/2"),
         ] {
             // The one with spaces was in a field, so its numbers come first.
@@ -929,6 +937,33 @@ mod tests {
         assert_eq!(
             private.hide_text("HOME=/var/lib/libvirt/qemu/domain-2-Alpine_3.24"),
             "HOME=/var/lib/libvirt/qemu/alpinelinux3.24-1-file-1"
+        );
+    }
+
+    /// The log has the text that the user read, with names in it.
+    #[test]
+    fn a_shown_error_is_hidden() {
+        const LOG: &str = "\
+2026-12-24T10:00:00.000Z DEBUG - libvirt: network missing name=Holiday
+2026-12-24T10:00:00.000Z ERROR - app: error shown heading=\"Could Not Start\"
+    The virtual network “Holiday” does not exist.
+    The virtual machine connects to another program through the socket “/data/my holiday/a b.sock”, but QEMU may not use it.
+    these files are still there:
+    “/data/my holiday/first try”
+    Network not found: no network with matching name 'Holiday'
+";
+        let records = Record::parse_all(LOG);
+        let mut private = Private::new(Owner::default(), records.iter(), &[]);
+        let hidden = private.hide(&records[1]);
+        assert_eq!(
+            hidden.lines,
+            [
+                "The virtual network “net-1” does not exist.",
+                "The virtual machine connects to another program through the socket “/dir-1/socket-1.sock”, but QEMU may not use it.",
+                "these files are still there:",
+                "“/dir-1/file-1”",
+                "Network not found: no network with matching name 'net-1'",
+            ]
         );
     }
 
