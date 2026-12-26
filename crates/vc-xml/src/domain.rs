@@ -587,7 +587,7 @@ impl DomainDef {
     }
 
     /// Lets libvirt pick another port for the devices on ports that are gone.
-    fn free_usb_ports(&mut self, controller: &DeviceRef) {
+    pub(crate) fn free_usb_ports(&mut self, controller: &DeviceRef) {
         let Some(main) = self.device(controller).map(Controller) else {
             return;
         };

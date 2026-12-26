@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use crate::device::DEVICE_ORDER;
+use crate::device::{Controller, DEVICE_ORDER};
 use crate::domain::{DOMAIN_ORDER, DeviceRef, DomainDef};
 use crate::tree::Element;
 use crate::value::read_size;
@@ -402,12 +402,23 @@ pub fn undo(old: &DomainDef, current: &mut DomainDef, change: &Change, paths: Op
             new: Some(new),
         } => {
             if let (Some(old), Some(element)) = (old.device(old_device), current.device_mut(new)) {
+                if values
+                    .iter()
+                    .any(|value| needs_other_address(old, element, &value.path))
+                {
+                    // libvirt picks a new one.
+                    element.remove("address");
+                }
                 values
                     .iter()
                     .for_each(|value| put_back(old, element, value));
-                if values.iter().any(|value| value.path == "target@bus") {
-                    // It is for the other bus. libvirt picks a new one.
-                    element.remove("address");
+                let is_usb = Controller(&*element).is_usb();
+                if is_usb
+                    && values
+                        .iter()
+                        .any(|v| v.path == "@model" || v.path == "@ports")
+                {
+                    current.free_usb_ports(new);
                 }
             }
         }
@@ -438,6 +449,22 @@ pub fn undo_all(
     }
 }
 
+/// Whether the address of `current` may be wrong once the value at `path` is
+/// that of `old` again. An ISA serial port cannot have a PCI address, and most
+/// sound cards cannot be on a USB bus. The forms forget the address with the
+/// same values.
+fn needs_other_address(old: &Element, current: &Element, path: &str) -> bool {
+    match path {
+        "@model" | "target@bus" | "target@type" => true,
+        // Another place would give the network card a new name in the guest.
+        "model@type" if old.name() == "interface" => {
+            old.get("address@type") != current.get("address@type")
+        }
+        "model@type" => true,
+        _ => false,
+    }
+}
+
 fn put_back(old: &Element, current: &mut Element, value: &ValueChange) {
     let path = value.path.as_str();
     let is_text = !path.is_empty() && !path.contains('@');
@@ -452,6 +479,10 @@ fn put_back(old: &Element, current: &mut Element, value: &ValueChange) {
         // The text only makes sense with its unit.
         current.put(old.clone());
     } else {
+        if path == "address@iobase" && value.old.is_some() {
+            // The rest of the address may be gone or for another bus.
+            current.set("address@type", old.get("address@type"));
+        }
         current.set(path, value.old.as_deref());
     }
 }
@@ -1147,6 +1178,84 @@ mod tests {
         left.retain(|change| !is_address(&change.values));
         assert_eq!(describe(&left), [""; 0]);
         assert_eq!(old.disks().count(), new.disks().count());
+    }
+
+    #[test]
+    fn undoing_another_model_forgets_its_address() {
+        const PCI: &str =
+            "<address type='pci' domain='0x0000' bus='0x10' slot='0x01' function='0x0'/>";
+        const USB: &str = "<address type='usb' bus='0' port='3'/>";
+        let serial = |kind: &str, address: &str| {
+            format!(
+                "<serial type='pty'><target type='{kind}-serial' port='0'>\
+                 <model name='{kind}-serial'/></target>{address}</serial>"
+            )
+        };
+        let debug = "<serial type='pty'><target type='isa-debug' port='0'>\
+                     <model name='isa-debugcon'/></target>\
+                     <address type='isa' iobase='0x402'/></serial>";
+        let nic = |model: &str, address: &str| {
+            format!(
+                "<interface type='user'><mac address='52:54:00:11:22:33'/>\
+                 <model type='{model}'/>{address}</interface>"
+            )
+        };
+        let kept = nic("e1000e", PCI);
+        for (old, new, expected) in [
+            (serial("isa", ""), serial("pci", PCI), serial("isa", "")),
+            (debug.into(), serial("pci", PCI), debug.into()),
+            (
+                format!("<sound model='ich9'>{PCI}</sound>"),
+                format!("<sound model='usb'>{USB}</sound>"),
+                "<sound model='ich9'/>".into(),
+            ),
+            (
+                format!("<watchdog model='i6300esb' action='reset'>{PCI}</watchdog>"),
+                "<watchdog model='itco' action='reset'/>".into(),
+                "<watchdog model='i6300esb' action='reset'/>".into(),
+            ),
+            (
+                "<video><model type='ramfb'/></video>".into(),
+                format!("<video><model type='virtio'/>{PCI}</video>"),
+                "<video><model type='ramfb'/></video>".into(),
+            ),
+            (kept.clone(), nic("virtio", PCI), kept),
+            (nic("usb-net", USB), nic("virtio", PCI), nic("usb-net", "")),
+        ] {
+            let parse = |device: &str| {
+                let xml = format!("<domain><devices>{device}</devices></domain>");
+                DomainDef::parse(&xml).unwrap()
+            };
+            let (old, mut current) = (parse(&old), parse(&new));
+            undo_all(&old, &mut current, |new| pending_changes(&old, new));
+            assert_eq!(describe(&diff(&parse(&expected), &current)), [""; 0]);
+        }
+    }
+
+    #[test]
+    fn undoing_more_usb_ports_frees_those_that_go_away() {
+        let vm = |ports: u32, devices: &str| {
+            let xml = format!(
+                "<domain><devices><controller type='usb' index='0' model='qemu-xhci' \
+                 ports='{ports}'/>{devices}</devices></domain>"
+            );
+            DomainDef::parse(&xml).unwrap()
+        };
+        let tablet = |port: u32| {
+            format!(
+                "<input type='tablet' bus='usb'>\
+                 <address type='usb' bus='0' port='{port}'/></input>"
+            )
+        };
+        let old = vm(4, "");
+        for (port, expected) in [(4, &*tablet(4)), (9, "<input type='tablet' bus='usb'/>")] {
+            let mut current = vm(15, &tablet(port));
+            let changes = diff(&old, &current);
+            let is_controller = |change: &&Change| change.device_tag() == Some("controller");
+            let ports = changes.iter().find(is_controller).unwrap();
+            undo(&old, &mut current, ports, None);
+            assert_eq!(describe(&diff(&vm(4, expected), &current)), [""; 0]);
+        }
     }
 
     fn is_address(values: &[ValueChange]) -> bool {

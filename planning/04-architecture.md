@@ -438,7 +438,7 @@ If only the title, the description or `<metadata>` changed, step 2 uses `virDoma
 **Learned in M3 (2026-12-22):**
 
 - **Read the definition with `VIR_DOMAIN_XML_SECURE` before storing it again.** Without that flag, display passwords are missing, and storing the definition would delete them.
-- **libvirt picks PCI addresses separately** for the stored definition and the running VM, so addresses never count as pending changes. PCI controllers don't either, because libvirt adds them as needed.
+- **libvirt picks PCI addresses separately** for the stored definition and the running VM, so addresses never count as pending changes. PCI controllers don't either, because libvirt adds them as needed. Undoing a value that decides what kind of address a device has, such as the model of a serial port or sound card, therefore also removes the address, and libvirt picks a new one.
 - **Not every device has something that identifies it.** An input device of the type `evdev`, a memory module or a `guestfwd` channel has no fixed address or name. `match_devices` compares those without the values that only a running VM has, such as the alias.
 - **libvirt adds an `<idmap>` to a running virtiofs folder that has none**, unless it runs as root. `pending_changes` recognises its form: ID 0 is the user, and the IDs from 1 are the subordinate ones. It only counts if the saved settings have an `<idmap>` too. If a user wrote that form by hand and then removes it, this is not shown as pending, because the XML does not tell the two apart.
 - **A running VM's `<cpu>` lists every feature.** To see whether the setting changed, compare with the `VIR_DOMAIN_XML_MIGRATABLE` form, which still has the original.

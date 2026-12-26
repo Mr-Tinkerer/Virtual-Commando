@@ -834,7 +834,8 @@ fn device_rules(device: &Element) -> Vec<Rule> {
             ),
         ],
         "video" => vec![
-            rule(gettext("Model"), &["model@type"], |video| {
+            // Nothing of the old one stays with another model.
+            rule(gettext("Model"), &["model", "driver"], |video| {
                 Video(video)
                     .model()
                     .map_or_else(String::new, |model| devices::video_name(&model))
@@ -963,10 +964,15 @@ fn device_rules(device: &Element) -> Vec<Rule> {
                 let is_telnet = CharDevice(device).protocol() == Some("telnet");
                 on_off(is_telnet.then_some("on"))
             }),
-            rule(gettext("Model"), &["target@type"], |device| {
-                let model = CharDevice(device).serial_model();
-                model.map_or_else(String::new, |model| devices::serial_name(&model))
-            }),
+            rule(
+                gettext("Model"),
+                // Only one of them has the I/O port.
+                &["target@type", "target/model", "address@iobase"],
+                |device| {
+                    let model = CharDevice(device).serial_model();
+                    model.map_or_else(String::new, |model| devices::serial_name(&model))
+                },
+            ),
             rule(
                 gettext("Address in the guest"),
                 &["address@iobase"],
@@ -1232,7 +1238,7 @@ impl Line {
 
 #[cfg(test)]
 mod tests {
-    use virtual_commando_xml::diff;
+    use virtual_commando_xml::{diff, pending_changes, undo};
 
     use super::*;
 
@@ -1509,6 +1515,53 @@ mod tests {
             let lines = lines_between(VM, &VM.replace(old, new));
             let names = [(kind, old.to_owned()), (kind, new.to_owned())];
             assert_eq!(lines[0].names, names);
+        }
+    }
+
+    #[test]
+    fn what_belongs_to_a_model_goes_back_with_it() {
+        let serial = |target: &str| format!("<serial type='pty'>{target}</serial>");
+        for (old, new, texts) in [
+            (
+                serial("<target type='isa-serial' port='0'><model name='isa-serial'/></target>"),
+                serial("<target type='pci-serial' port='0'><model name='pci-serial'/></target>"),
+                ["ISA", "PCI"],
+            ),
+            (
+                serial(
+                    "<target type='isa-debug' port='0'><model name='isa-debugcon'/></target>\
+                     <address type='isa' iobase='0x402'/>",
+                ),
+                serial("<target type='isa-serial' port='0'><model name='isa-serial'/></target>"),
+                ["Firmware messages", "ISA"],
+            ),
+            (
+                "<video><model type='vga' heads='1'/></video>".to_owned(),
+                "<video><model type='virtio' heads='2' blob='on'>\
+                 <acceleration accel3d='yes'/></model></video>"
+                    .to_owned(),
+                ["VGA", "VirtIO"],
+            ),
+        ] {
+            let vm = |device: &str| format!("<domain><devices>{device}</devices></domain>");
+            let [old, mut new] = [old, new].map(|device| DomainDef::parse(vm(&device)).unwrap());
+            let groups = groups(&old, &new, &pending_changes(&old, &new));
+            let lines: Vec<_> = groups.into_iter().flat_map(|group| group.lines).collect();
+            let [line] = lines.as_slice() else {
+                panic!("{lines:#?}");
+            };
+            assert_eq!(
+                [&*line.label, &*line.old, &*line.new],
+                ["Model", texts[0], texts[1]]
+            );
+            let Undo::Values(parts) = &line.undo else {
+                panic!("{line:#?}");
+            };
+            for (change, paths) in parts {
+                let paths: Vec<_> = paths.iter().flatten().map(String::as_str).collect();
+                undo(&old, &mut new, change, Some(&paths));
+            }
+            assert_eq!(pending_changes(&old, &new), []);
         }
     }
 

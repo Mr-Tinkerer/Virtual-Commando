@@ -684,6 +684,61 @@ fn settings_change_while_the_vm_runs() {
     );
 }
 
+/// Such as an ISA port that keeps the PCI address of the model before.
+#[test]
+#[ignore = "needs QEMU"]
+fn a_vm_starts_after_a_new_model_was_undone() {
+    let vm = TestVm::define();
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    let settings = Settings {
+        vm: &vm,
+        connection: Arc::clone(&connection),
+    };
+    settings.edit_now(|vm| {
+        for serial in [SerialModel::Isa, SerialModel::Debug] {
+            let mut port = CharDevice::new("serial", &CharKind::Pty);
+            port.set_serial_model(&serial);
+            vm.add_device(port.0);
+        }
+        vm.add_device(Sound::new(&SoundModel::Ich9).0);
+        vm.add_device(Watchdog::new(&WatchdogModel::I6300Esb).0);
+        let usb = Element::new("controller").with("@type", "usb");
+        vm.add_device(usb.with("@model", "qemu-xhci"));
+    });
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    let before = settings.live();
+
+    settings.edit(|edit| {
+        let vm = &mut edit.definition;
+        for mut port in vm.serials_mut() {
+            port.set_serial_model(&SerialModel::Pci);
+        }
+        let sound = vm.device_mut(&DeviceRef::new("sound", 0)).unwrap();
+        Sound(sound).set_model(&SoundModel::Usb);
+        let video = &VideoModel::Vga;
+        vm.videos_mut().next().unwrap().set_model(video);
+    });
+    model.wait_for("the pending changes", |model, _| {
+        !pending(model, &id).is_empty()
+    });
+    let state = model.vms[&id].data.get::<DomainState>().unwrap().clone();
+    settings.edit(|edit| {
+        assert!(!edit.waiting(&state).is_empty());
+        edit.undo_waiting(&state);
+    });
+    model.wait_for("no pending changes", |model, _| {
+        pending(model, &id).is_empty()
+    });
+
+    block_on(connection.power(&id, PowerAction::ForceOff)).unwrap();
+    model.wait_for_state(&id, VmState::Off);
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    assert_eq!(pending_changes(&before, &settings.live()), []);
+}
+
 /// Whether libvirt can find one for a PC. Arch has none.
 fn has_firmware_with_keys() -> bool {
     // A file in the first folder replaces the one with its name in the second.
