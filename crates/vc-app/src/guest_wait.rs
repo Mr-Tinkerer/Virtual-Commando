@@ -90,6 +90,8 @@ impl GuestWait {
                     // It can restart unseen now.
                     return Err(VcError::cancelled());
                 }
+                // It may be another run after that, which the question is not about.
+                question = None;
                 asked_at = Instant::now();
             }
             if let Some(answer) = question.as_ref().and_then(|question| question.answer.get()) {

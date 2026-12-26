@@ -150,7 +150,7 @@ Selecting a connection row in the sidebar (for example "This Computer") opens th
 
 ![Power menu](mockups/02b-power-menu.png)
 
-The power menu groups graceful actions first (Shut Down, Reboot, Suspend to Disk), then forceful ones (Force Off, Force Reset), then submenus for the shutdown method (ACPI, guest agent, …; P3) and start options. Force Off and Force Reset ask for confirmation unless "Don't ask again" was ticked. An answer only counts for the run of the VM that it was asked about.
+The power menu groups graceful actions first (Shut Down, Reboot, Suspend to Disk), then forceful ones (Force Off, Force Reset), then submenus for the shutdown method (ACPI, guest agent, …; P3) and start options. Force Off and Force Reset ask for confirmation unless "Don't ask again" was ticked. An answer only counts for the run of the VM that it was asked about, and no longer after the connection was lost, because the VM can start anew unseen then. The question before deleting a VM that is on comes again in that case.
 
 **Force Off and Force Reset work while a VM shuts down or restarts,** because a guest may never react. Force Off also works while the VM starts, pauses or is saved to the disk, where a reset would have to wait. Neither works while the app may be using the VM's files, such as during a rename or a deletion.
 

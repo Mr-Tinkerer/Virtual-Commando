@@ -45,6 +45,8 @@ fn ask_to_turn_off(view: &VcMainView, vm: &VcVm) {
     ));
     dialog.add_response("force-off", &gettext("_Force Off"));
     dialog.set_response_appearance("force-off", adw::ResponseAppearance::Destructive);
+    // The answer is only for the run that the user sees now.
+    let runs = vm.runs();
     let step = Step::new("vm.delete", N_("Question: force off before deleting?"));
     steps::on_answer(
         &dialog,
@@ -56,7 +58,7 @@ fn ask_to_turn_off(view: &VcMainView, vm: &VcVm) {
             vm,
             move |answer| {
                 if answer == "force-off" {
-                    steps::spawn(turn_off_and_ask(view.clone(), vm.clone()));
+                    steps::spawn(turn_off_and_ask(view.clone(), vm.clone(), runs));
                 }
             }
         ),
@@ -64,11 +66,21 @@ fn ask_to_turn_off(view: &VcMainView, vm: &VcVm) {
     dialog.present(Some(view));
 }
 
-async fn turn_off_and_ask(view: VcMainView, vm: VcVm) {
+async fn turn_off_and_ask(view: VcMainView, vm: VcVm, runs: u32) {
     let is_on = || vm.with(|vm| vm.state.is_active());
     // It may have turned off by itself meanwhile.
-    if is_on() && !vm_actions::power(&view, &vm, PowerAction::ForceOff).await {
-        return;
+    if is_on() {
+        let action = PowerAction::ForceOff;
+        if !vm_actions::can_power(&vm, action) {
+            return;
+        }
+        if vm.runs() != runs {
+            tracing::info!("the VM may have been started anew, so ask again");
+            return ask_to_turn_off(&view, &vm);
+        }
+        if !vm_actions::power(&view, &vm, action).await {
+            return;
+        }
     }
     // The host said yes, and its event is on the way.
     for _ in 0..50 {

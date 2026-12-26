@@ -49,6 +49,7 @@ mod imp {
         /// What the app is doing with it, newest last.
         pub(super) busy: RefCell<Vec<(u32, Work, String)>>,
         pub(super) next_busy: Cell<u32>,
+        pub(super) runs: Cell<u32>,
         pub(super) reboots: Cell<u32>,
         pub(super) forced_off: Cell<u32>,
         pub(super) request: Cell<u32>,
@@ -104,6 +105,9 @@ impl VcVm {
         }
         let old = self.imp().summary.replace(Some(summary));
         let old = old.expect("set by new()");
+        if self.with(|vm| vm.run != old.run) {
+            self.count_run();
+        }
         self.update_saved_picture(Status::of(&old));
         if !self.status().has_picture() {
             self.imp().last_picture.take();
@@ -177,6 +181,17 @@ impl VcVm {
             vm: self.downgrade(),
             id,
         }
+    }
+
+    /// Changes when it starts or turns off, and when the connection is lost,
+    /// because it can do both unseen then. `VmSummary::run` can't tell that,
+    /// as libvirt may count from the start again after it restarted.
+    pub fn runs(&self) -> u32 {
+        self.imp().runs.get()
+    }
+
+    pub(super) fn count_run(&self) {
+        self.imp().runs.set(self.runs() + 1);
     }
 
     /// How often it restarted without turning off, as far as the app saw it.

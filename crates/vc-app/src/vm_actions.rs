@@ -191,7 +191,7 @@ pub fn is_ready(vm: &VcVm) -> bool {
 }
 
 /// A VM that is busy can still be forced off, unless its files are in use.
-fn can_power(vm: &VcVm, action: PowerAction) -> bool {
+pub fn can_power(vm: &VcVm, action: PowerAction) -> bool {
     is_connected(vm)
         && vm.allows(action)
         && fits(action, vm)
@@ -270,7 +270,7 @@ fn ask_and_power(view: &VcMainView, vm: &VcVm, action: PowerAction) {
         });
     }
     // The answer is only for what the user sees now.
-    let run = vm.with(|vm| vm.run.clone());
+    let runs = vm.runs();
     let dont_ask = gtk::CheckButton::builder()
         .label(gettext("Don't _ask again"))
         .use_underline(true)
@@ -310,7 +310,7 @@ fn ask_and_power(view: &VcMainView, vm: &VcVm, action: PowerAction) {
             }
             let power = || {
                 // It may have turned off by itself meanwhile.
-                if can_power(&vm, action) && vm.with(|vm| vm.run == run) {
+                if can_power(&vm, action) && vm.runs() == runs {
                     start_power(&view, &vm, action);
                 }
             };

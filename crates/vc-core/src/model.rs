@@ -170,7 +170,8 @@ pub struct VmSummary {
     /// The free-text title, when the VM has one.
     pub title: Option<String>,
     pub state: VmState,
-    /// Is different each time that the VM starts. `None` while it is off.
+    /// Is different each time that the VM starts, until libvirt itself restarts:
+    /// then the numbers can repeat. `None` while it is off.
     pub run: Option<String>,
     /// The libosinfo ID of the guest OS, such as `http://fedoraproject.org/fedora/44`.
     pub os: Option<String>,

@@ -351,6 +351,7 @@ impl VcConnection {
                 self.read_host();
             }
             ModelUpdate::ConnectionLost(error) => {
+                items::<VcVm>(self.vms()).iter().for_each(VcVm::count_run);
                 if self.state() == ConnectionState::Connected {
                     let text = gettext("Lost the connection to {host}");
                     self.log(

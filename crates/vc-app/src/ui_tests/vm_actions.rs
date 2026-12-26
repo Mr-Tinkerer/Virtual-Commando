@@ -387,6 +387,53 @@ fn deleting_a_vm_lists_its_files() {
 }
 
 #[gtk::test]
+fn deleting_asks_again_before_it_forces_the_next_run() {
+    let (app, vm) = app_with_vm(VmState::Running, FakeProvider::full_capabilities());
+    app.vm_action("delete").activate(None);
+    settle();
+    let set_run = |state, run: Option<&str>| {
+        app.host.change_vm(&vm.id(), |vm| {
+            vm.state = state;
+            vm.run = run.map(Into::into);
+        });
+        settle();
+    };
+    let refuses = || {
+        answer(&app, "force-off");
+        assert_eq!(vm.status(), Status::Running);
+        let dialog = app.dialog().expect("the question again");
+        wait_until(|| has_text(&dialog, "“web” Is Still On"));
+    };
+    set_run(VmState::Running, Some("2"));
+    refuses();
+    // libvirt restarted, and gives out the same number again.
+    set_run(VmState::Off, None);
+    set_run(VmState::Running, Some("2"));
+    refuses();
+    // Nobody knows what happened meanwhile.
+    lose_connection_for_a_moment(&app);
+    refuses();
+
+    let files = vm.mark_busy("Renaming…".into());
+    answer(&app, "force-off");
+    assert_eq!(vm.status(), Status::Running);
+    assert!(app.dialog().is_none());
+    drop(files);
+
+    app.vm_action("delete").activate(None);
+    settle();
+    answer(&app, "force-off");
+    wait_until(|| vm.status() == Status::Off);
+}
+
+fn lose_connection_for_a_moment(app: &App) {
+    app.host.lose_connection();
+    wait_until(|| app.connection.state() == ConnectionState::Lost);
+    wait_until(|| app.connection.state() == ConnectionState::Connected);
+    settle();
+}
+
+#[gtk::test]
 fn a_crashed_vm_that_is_kept_on_can_be_forced_off() {
     let (app, vm) = app_with_vm(VmState::Preserved, FakeProvider::full_capabilities());
     let is_enabled = |name| app.vm_action(name).is_enabled();
@@ -610,6 +657,26 @@ fn an_old_question_does_not_force_the_next_run() {
     app.host.change_vm(&vm.id(), |vm| vm.run = Some("2".into()));
     wait_until(|| vm.with(|vm| vm.run.as_deref() == Some("2")));
     answer(&app, "go");
+    assert_eq!(vm.status(), Status::Running);
+
+    // It has the same number after libvirt restarted.
+    app.vm_action("force-off").activate(None);
+    settle();
+    lose_connection_for_a_moment(&app);
+    answer(&app, "go");
+    assert_eq!(vm.status(), Status::Running);
+}
+
+#[gtk::test]
+fn a_question_about_the_guest_ends_with_the_connection() {
+    let (app, vm) = app_with_vm(VmState::Running, FakeProvider::full_capabilities());
+    app.host.ignore_shut_down(true);
+    let patience = Duration::from_secs(2);
+    let work = vm_actions::power_with(&app.view, &vm, PowerAction::ShutDown, patience);
+    glib::spawn_future_local(work);
+    wait_until(|| app.dialog().is_some());
+    lose_connection_for_a_moment(&app);
+    assert!(app.dialog().is_none());
     assert_eq!(vm.status(), Status::Running);
 }
 
