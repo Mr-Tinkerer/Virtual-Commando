@@ -548,3 +548,10 @@ Five agents read one crate each, and five used the app in as many ways as they c
 - **Fix:** The guest is asked for the whole pixels that fit into the console, never for one more. Whether its screen fits is now decided by comparing whole pixels, with the same function (`whole_pixels`). Up to one pixel at the edge of the console stays empty. A guest that rounds its size up by itself is still made smaller, because otherwise a part of its screen would be cut off.
 - **Checked:** A test with 1000 console sizes at every scale from 100% to 300% that Wayland has (steps of 1/120). It fails with the old rounding, and also with the old comparison alone. The app was not run with a fractional scale, and no real guest was used.
 - **Left for a person:** On a Wayland desktop with a scale of 125%, open a VM with the guest agent for the display, with "Resize Guest to Window" on. Resize the window about ten times and look at small text in the guest. It must be sharp each time. Repeat with 150%.
+
+### #63 · Folders with the same letters in another case, such as Work and work, are mixed up
+
+- **Issue:** Folders such as `Work` and `work` were one folder in the sidebar, but two on the page of the connection. "Move to Folder" could list them several times. `Folder10` came before `Folder2` on the page, but after it in the sidebar.
+- **Cause:** The sidebar grouped the VMs by the key for sorting, which is in lower case. The page grouped by the exact name, but sorted without knowing numbers. The menu sorted with the lower-case key too, so equal names were not always next to each other, and `dedup` only removes neighbours.
+- **Fix:** All three now use `folder_key`, which sorts like before and then by the exact name. Names in another case are different folders. This shows what is stored with each VM, and no VM has to be changed for it.
+- **Checked:** A test of the sidebar's rows, and a widget test that compares the sidebar, the page and the menu for `Work`, `work`, `Folder2` and `Folder10`. Both failed before the fix.

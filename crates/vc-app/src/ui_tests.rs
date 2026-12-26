@@ -552,6 +552,41 @@ fn cards(widget: &gtk::Widget) -> Vec<VcVmCard> {
 }
 
 #[gtk::test]
+fn folders_are_the_same_everywhere() {
+    set_up();
+    let app = App::new(FakeProvider::full_capabilities());
+    let folders = ["work", "Work", "work", "Work", "Folder10", "Folder2"];
+    for (index, folder) in folders.iter().enumerate() {
+        let id = app.host.add_vm(&format!("vm{index}"), VmState::Off);
+        app.host
+            .change_vm(&id, |vm| vm.folder = Some((*folder).into()));
+    }
+    app.start();
+    app.view
+        .open(Node::Connection(app.connection.clone()), true);
+    settle();
+
+    let sorted = ["Folder2", "Folder10", "Work", "work"];
+    let only_folders = |mut texts: Vec<String>| {
+        texts.retain(|text| folders.contains(&text.as_str()));
+        texts
+    };
+    let page = app.view.imp().tab_view.selected_page().unwrap().child();
+    wait_until(|| !cards(&page).is_empty());
+    assert_eq!(only_folders(texts(&page)), sorted);
+    let sidebar = app.view.imp().sidebar.get();
+    wait_until(|| has_text(&sidebar, "Folder2"));
+    assert_eq!(only_folders(texts(&sidebar)), sorted);
+
+    let vm = items::<VcVm>(app.connection.vms()).remove(0);
+    let menu = crate::folders::menu(&vm).item_link(0, "section").unwrap();
+    let labels: Vec<String> = (0..menu.n_items())
+        .filter_map(|index| menu.item_attribute_value(index, "label", None)?.get())
+        .collect();
+    assert_eq!(only_folders(labels), sorted);
+}
+
+#[gtk::test]
 fn an_empty_connection_shows_its_address() {
     set_up();
     let app = App::new(FakeProvider::full_capabilities());
