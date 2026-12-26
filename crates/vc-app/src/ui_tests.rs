@@ -866,6 +866,59 @@ fn tabs_wait_for_a_host_that_is_not_there() {
 }
 
 #[gtk::test]
+fn the_tab_in_front_is_saved_after_home_or_a_deleted_vm_was() {
+    let gone = format!("vm {URI} gone");
+    for last in ["home", &gone] {
+        set_up();
+        let app = App::new(FakeProvider::full_capabilities());
+        let id = app.host.add_vm("web", VmState::Off);
+        let vm = format!("vm {URI} {id}");
+        let settings = settings::app();
+        let old = [vm.as_str(), &gone];
+        settings.set_strv("open-tabs", old).unwrap();
+        settings.set_string("selected-tab", last).unwrap();
+        app.start();
+        assert_eq!(app.tabs(), ["Home*", "web"]);
+        assert_eq!(settings.string("selected-tab"), "home");
+        // As the tab bar and Ctrl+PgDn do.
+        app.view.imp().tab_view.select_next_page();
+        settle();
+        assert_eq!(settings.string("selected-tab"), vm);
+    }
+}
+
+#[gtk::test]
+fn a_tab_that_comes_back_late_only_gets_in_front_if_the_user_stayed() {
+    for goes_away in [false, true] {
+        set_up();
+        let app = App::new(FakeProvider::full_capabilities());
+        let id = app.host.add_vm("web", VmState::Off);
+        let vm = format!("vm {URI} {id}");
+        let settings = settings::app();
+        settings.set_boolean("auto-connect", false).unwrap();
+        settings.set_strv("open-tabs", ["logs", &vm]).unwrap();
+        settings.set_string("selected-tab", &vm).unwrap();
+        app.view.start();
+        settle();
+        assert_eq!(app.tabs(), ["Home*", "Logs"]);
+        assert_eq!(settings.string("selected-tab"), vm, "it is not lost");
+        if goes_away {
+            app.view.imp().tab_view.select_next_page();
+            settle();
+            assert_eq!(settings.string("selected-tab"), "logs");
+        }
+        app.connection.open();
+        wait_until(|| app.tabs().len() == 3);
+        settle();
+        let expected = match goes_away {
+            true => ["Home", "Logs*", "web"],
+            false => ["Home", "Logs", "web*"],
+        };
+        assert_eq!(app.tabs(), expected);
+    }
+}
+
+#[gtk::test]
 fn a_lost_connection_shows_a_banner() {
     set_up();
     let app = App::new(FakeProvider::full_capabilities());
