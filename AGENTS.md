@@ -18,6 +18,7 @@ The planning docs are the source of truth. Read the ones your task touches:
 | [04 · Architecture](planning/04-architecture.md) | writing any code |
 | [05 · License](planning/05-license.md) | adding a dependency, artwork or copied code |
 | [07 · Logging](planning/07-logging.md) | adding or changing a feature, because all of them are logged |
+| [08 · Bug log](planning/08-bug-log.md) | fixing a bug, to see if something like it was fixed before |
 
 If the code has to differ from a doc, update the doc in the same commit. If that would change a decision the doc marks as decided, ask the owner first.
 
@@ -66,6 +67,8 @@ Commit often, and keep commits small.
 If you're unsure between two levels, pick the higher one. If a severity label doesn't exist in the repo yet, create it.
 
 When you fix a bug, add a test that fails without the fix if it can be tested. Give each fix its own commit.
+
+**Log every fixed bug in [the bug log](planning/08-bug-log.md),** in the same commit as the fix: what the issue was, what caused it, how you fixed it, and how you checked it. Say what still has to be tested by a person, such as on real KVM. An issue that is closed without a fix gets an entry with the reason.
 
 ### Bug squash marathons
 

@@ -74,6 +74,7 @@ packaging/build.sh fedora build/meson-dist/virtual-commando-*.tar.xz packages
 | [05 · License](planning/05-license.md) | License choice and dependency compatibility |
 | [06 · Phase 1 roadmap](planning/06-P1-roadmap.md) | Milestones for the first usable version |
 | [07 · Logging](planning/07-logging.md) | The log file, numbered steps, the Logs page and reports |
+| [08 · Bug log](planning/08-bug-log.md) | Every fixed bug: its cause, the fix and how it was checked |
 
 All the mockup images are in [`planning/mockups/`](planning/mockups/).
 
