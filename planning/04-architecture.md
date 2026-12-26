@@ -372,7 +372,7 @@ Two layers, with a strict one-way flow.
 
 ### 5.1 Core state (in the provider crates, plain Rust)
 
-Each provider connection keeps its own cache and sends generic `VmSummary` updates. For libvirt the cache holds `DomainState { uuid, name, title, run_state, reason, persistent, autostart, has_managed_save, live: DomainDef, inactive: DomainDef, pending, agent_connected, … }`, and the same for networks, pools, volumes, snapshots. It emits `ModelUpdate::{Added, Changed, Removed}` messages. Snapshot trees are read on demand (when the Snapshots tab opens) and refreshed on snapshot-related events.
+Each provider connection keeps its own cache and sends generic `VmSummary` updates. For libvirt the cache holds `DomainState { uuid, name, title, run_state, reason, persistent, autostart, has_managed_save, live: DomainDef, inactive: DomainDef, pending, agent_connected, … }`, and the same for networks, pools, volumes, snapshots. It emits `ModelUpdate::{Added, Changed, Removed, Rebooted}` messages. `Rebooted` is for a VM that restarted without turning off, which its state doesn't show. Snapshot trees are read on demand (when the Snapshots tab opens) and refreshed on snapshot-related events.
 
 ### 5.2 View-models (in the app, GObjects)
 
@@ -387,7 +387,7 @@ Each provider connection keeps its own cache and sends generic `VmSummary` updat
 - The sidebar is a `gtk::TreeListModel` over `LibraryTree`, which builds the rows from these stores, already sorted and searched. Folders exist only as text on their VMs, and a search has to keep the parents of what it finds, so GTK's `FilterListModel` and `SortListModel` don't fit. Rows keep their objects, so nothing flickers or loses its selection.
 - Each window has a `VcMainView`. The one of the main window knows those of detached tabs (`detached.rs`), and `AdwTabView` hands a tab over without destroying its widgets. Wayland desktops other than GNOME only report that nothing took a dropped tab, so the app itself then opens the window.
 - Widgets follow the `changed` signal of the view-model, so one `VcVm` update refreshes its sidebar row, home tile, tab title and details page together.
-- **Only the event consumer writes to view-models**, on the main thread. Actions never set state directly. The one exception is `busy`, a UI-only flag for spinners.
+- **Only the event consumer writes to view-models**, on the main thread. Actions never set state directly. The one exception is `busy`, a UI-only flag for spinners. Its `Work` says whether the VM can still be forced off or reset meanwhile.
 - Stats history (for graphs) is a ring buffer per VM in the view-model, filled by the stats sampler's batches.
 
 ### 5.3 Where app data is stored

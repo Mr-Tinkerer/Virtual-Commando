@@ -11,6 +11,7 @@
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use virt::connect::Connect;
 use virt::domain::Domain;
@@ -330,6 +331,114 @@ fn a_vm_starts_in_other_ways() {
     power(PowerAction::Start);
     model.wait_for_state(&id, VmState::Running);
     assert_ne!(model.vms[&id].run, first_run);
+}
+
+/// A guest that only knows the power button, and turns off when it is pressed.
+const BUTTON_GUEST: [u8; 30] = [
+    0xb8, 0x00, 0x01, // mov ax, 0x100: the bit of the power button
+    0xba, 0x02, 0x06, // mov dx, 0x602: what ACPI should notice
+    0xef, // out dx, ax
+    0xba, 0x00, 0x06, // mov dx, 0x600: what has happened
+    0xed, // in ax, dx
+    0xf6, 0xc4, 0x01, // test ah, 1
+    0x74, 0xfa, // jz back to the `in`
+    0xb8, 0x00, 0x20, // mov ax, 0x2000: turn off
+    0xba, 0x04, 0x06, // mov dx, 0x604
+    0xef, // out dx, ax
+    0xeb, 0xfe, // stay here
+    0x90, 0x90, 0x90, 0x90, 0x90,
+];
+
+#[test]
+#[ignore = "needs QEMU"]
+fn a_restart_of_the_guest_is_announced() {
+    let vm = TestVm::define();
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    let images = Images::new();
+    let settings = Settings {
+        vm: &vm,
+        connection: Arc::clone(&connection),
+    };
+    let power = |action| block_on(connection.power(&id, action)).unwrap();
+    let updates = connection.updates();
+    let reboots = |model: &mut Model, seconds| {
+        let end = Instant::now() + Duration::from_secs(seconds);
+        let mut count = 0;
+        while let Some(left) = end.checked_duration_since(Instant::now()) {
+            match recv_within(&updates, left) {
+                Some(ModelUpdate::Rebooted(vm)) if vm == id => count += 1,
+                Some(ModelUpdate::Changed(vm)) => {
+                    model.vms.insert(vm.id.clone(), vm);
+                }
+                _ => {}
+            }
+        }
+        count
+    };
+
+    // Without a system, nobody listens.
+    power(PowerAction::Start);
+    model.wait_for_state(&id, VmState::Running);
+    reboots(&mut model, 5);
+    let run = model.vms[&id].run.clone();
+    power(PowerAction::Reboot);
+    power(PowerAction::ShutDown);
+    assert_eq!(reboots(&mut model, 5), 0);
+    assert_eq!(model.vms[&id].state, VmState::Running);
+    power(PowerAction::ForceReset);
+    assert!(reboots(&mut model, 3) > 0);
+    assert_eq!(model.vms[&id].run, run);
+    power(PowerAction::ForceOff);
+    model.wait_for_state(&id, VmState::Off);
+
+    settings.edit(|edit| {
+        let disk = images.disk("button.img", DiskDevice::Disk, DiskBus::Virtio);
+        edit.definition.add_disk(disk);
+    });
+    let mut sector = [0; 512];
+    sector[..BUTTON_GUEST.len()].copy_from_slice(&BUTTON_GUEST);
+    sector[510..].copy_from_slice(&[0x55, 0xaa]);
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(images.0.join("button.img"));
+    file.unwrap().write_all(&sector).unwrap();
+    power(PowerAction::Start);
+    model.wait_for_state(&id, VmState::Running);
+    reboots(&mut model, 8);
+    let run = model.vms[&id].run.clone();
+    power(PowerAction::Reboot);
+    assert!(reboots(&mut model, 8) > 0);
+    assert_eq!(model.vms[&id].state, VmState::Running);
+    assert_eq!(model.vms[&id].run, run);
+    power(PowerAction::ShutDown);
+    model.wait_for_state(&id, VmState::Off);
+}
+
+#[test]
+#[ignore = "needs QEMU"]
+fn forcing_off_ends_saving_the_state() {
+    let vm = TestVm::define();
+    let id = vm.id();
+    // So that saving takes a moment.
+    let flags = sys::VIR_DOMAIN_AFFECT_CONFIG | sys::VIR_DOMAIN_MEM_MAXIMUM;
+    vm.0.set_memory_flags(2 << 20, flags).unwrap();
+    let (connection, mut model) = connect();
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    let saving = connection.power(&id, PowerAction::Save);
+    std::thread::sleep(Duration::from_millis(50));
+    let forced = block_on(connection.power(&id, PowerAction::ForceOff));
+    let saved = block_on(saving);
+    model.wait_for_state(&id, VmState::Off);
+    // Half a state must not stay, whichever of them was first.
+    let is_saved = saved.is_ok();
+    assert!(forced.is_ok() || is_saved, "{forced:?} {saved:?}");
+    if model.vms[&id].has_saved_state != is_saved {
+        model.wait_for("the saved state", |model, _| {
+            model.vms[&id].has_saved_state == is_saved
+        });
+    }
 }
 
 /// The items of the pending changes, as the app sees them.

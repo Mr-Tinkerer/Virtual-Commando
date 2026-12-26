@@ -274,6 +274,9 @@ pub enum ModelUpdate {
     Added(VmSummary),
     Changed(VmSummary),
     Removed(VmId),
+    /// The guest restarted, or somebody reset the VM. It was on all the time, so
+    /// nothing else tells. Some hosts can't report it.
+    Rebooted(VmId),
     /// Something about these objects changed, so pages showing them should
     /// read them again.
     ObjectsChanged(ObjectKind),

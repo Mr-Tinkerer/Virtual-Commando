@@ -10,6 +10,7 @@ mod errors;
 mod first_run;
 mod folders;
 mod format;
+mod guest_wait;
 mod icon_dialog;
 mod labels;
 mod library;

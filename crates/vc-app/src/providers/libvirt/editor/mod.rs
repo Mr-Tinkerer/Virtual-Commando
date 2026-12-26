@@ -48,6 +48,7 @@ use self::changes::{Group, Undo};
 use self::form::Form;
 pub use self::other::usb_label;
 use super::devices::{self, Description};
+use crate::guest_wait::{self, GuestWait, PATIENCE};
 use crate::library::{VcVm, watch};
 use crate::logging::steps::{self, N_, Step};
 use crate::main_view::VcMainView;
@@ -1167,14 +1168,14 @@ impl VcHardwareEditor {
         if self.has_changes() && !self.apply().await {
             return;
         }
-        let provider = self.vm().connection().and_then(|host| host.provider());
-        let result = match provider {
-            Some(provider) => provider.power(&self.vm().id(), PowerAction::ShutDown).await,
-            None => Err(VcError::connection_lost()),
-        };
-        match result {
+        let (vm, action) = (self.vm(), PowerAction::ShutDown);
+        let wait = GuestWait::new(vm, action);
+        match guest_wait::power(vm, action).await {
             Ok(()) => {
                 self.toast(&gettext("The guest was asked to shut down"));
+                if let Some(view) = self.main_view() {
+                    vm_actions::watch_guest(&view, vm, action, wait, PATIENCE);
+                }
             }
             Err(error) => errors::show(self, &error),
         }

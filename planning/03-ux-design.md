@@ -150,7 +150,17 @@ Selecting a connection row in the sidebar (for example "This Computer") opens th
 
 ![Power menu](mockups/02b-power-menu.png)
 
-The power menu groups graceful actions first (Shut Down, Reboot, Suspend to Disk), then forceful ones (Force Off, Force Reset), then submenus for the shutdown method (ACPI, guest agent, …; P3) and start options. Force Off and Force Reset ask for confirmation unless "Don't ask again" was ticked.
+The power menu groups graceful actions first (Shut Down, Reboot, Suspend to Disk), then forceful ones (Force Off, Force Reset), then submenus for the shutdown method (ACPI, guest agent, …; P3) and start options. Force Off and Force Reset ask for confirmation unless "Don't ask again" was ticked. An answer only counts for the run of the VM that it was asked about.
+
+**Force Off and Force Reset work while a VM shuts down or restarts,** because a guest may never react. Force Off also works while the VM starts, pauses or is saved to the disk, where a reset would have to wait. Neither works while the app may be using the VM's files, such as during a rename or a deletion.
+
+**A guest that does not react:** 30 seconds after Shut Down, Reboot, "Shut Down Now" or Apply & Reboot, a popup asks what to do. Nothing is forced without that answer.
+
+- **Force Off**, or **Force Reset** after a Reboot.
+- **Keep Waiting** (the default, and what Esc does) asks the guest again, because some miss the first request, and the popup comes back after another 30 seconds.
+- **Stop Waiting** leaves the VM on, and cancels an Apply & Reboot.
+
+The popup closes by itself when the guest makes it after all. It waits while another question is open. A VM is not busy while the app waits for a Shut Down or Reboot, and any other power action ends the waiting.
 
 ### 3.3 VM tab · Fullscreen
 
@@ -254,7 +264,7 @@ An `AdwDialog` with an `AdwNavigationView` inside, four pages: **Install source 
 - libvirt always adds a sound output and a memory balloon, and a graphics card if there is a display. The last ones cannot be removed, and the page says how to turn them off instead.
 - A new disk gets a random serial number, so that the guest can tell its disks apart. For other disks, the row says when none is set, and has a Generate button.
 - Changing between BIOS and UEFI asks first when the VM has a disk, because an installed system may not start unless its disk is converted.
-- **Apply / Revert** in the header. Changes are batched until Apply, so one Apply can do several hot-plugs and config edits together. When the VM is running, an **Apply & Reboot** button sits next to Apply. It applies everything, shuts the VM down gracefully, waits until the off-line changes are written, then starts the VM again. A guest reboot alone isn't enough, because libvirt only picks up the new config when the QEMU process restarts, so this is a real shutdown and start. It runs as a background job (Jobs card, VM shows a spinning gear). If the guest ignores the shutdown request for 2 minutes, the job asks whether to Force Off or keep waiting. In a narrow window, the Settings / XML toggle, Revert and Apply & Reboot move to a bar at the bottom.
+- **Apply / Revert** in the header. Changes are batched until Apply, so one Apply can do several hot-plugs and config edits together. When the VM is running, an **Apply & Reboot** button sits next to Apply. It applies everything, shuts the VM down gracefully, waits until the off-line changes are written, then starts the VM again. A guest reboot alone isn't enough, because libvirt only picks up the new config when the QEMU process restarts, so this is a real shutdown and start. It runs as a background job (Jobs card, VM shows a spinning gear). If the guest ignores the shutdown request for 30 seconds, the job asks whether to Force Off or keep waiting (section 3.2). Force Off in the power menu lets the job go on with the start. Force Reset cancels it, because the VM stays on with its old settings. In a narrow window, the Settings / XML toggle, Revert and Apply & Reboot move to a bar at the bottom.
 - **Live vs. on next boot:** every changed row gets an amber dot. If any change can't be applied live, an amber banner says so and offers "Shut Down Now". The banner is always one line: with one pending change it names it ("Cache mode will change after the VM shuts down"); with more it gives a count ("4 changes will apply after it shuts down") and a **Review** button. Review opens a popover listing every waiting change grouped by device, each with its old → new value and an undo button, a "Go to" link per device, and "Undo All". The list scrolls if it's long, so the banner never grows.
 
   ![Pending changes](mockups/06d-pending-changes.png)

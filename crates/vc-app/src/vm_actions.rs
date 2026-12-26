@@ -4,12 +4,16 @@
 //! What the user can do with a VM. The same actions, all called `vm.…`, are
 //! behind the header bar, its menus, the shortcuts and the context menu.
 
+use std::time::Duration;
+
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::{gdk, gio, glib};
-use virtual_commando_core::{Capabilities, PowerAction, VmState};
+use virtual_commando_core::job::CancelToken;
+use virtual_commando_core::{Capabilities, ErrorKind, PowerAction, VmState};
 
-use crate::library::{ConnectionState, Node, Status, VcVm, watch};
+use crate::guest_wait::{GuestWait, PATIENCE};
+use crate::library::{ConnectionState, Node, Status, VcVm, Work, watch};
 use crate::logging::steps::{self, N_, Step};
 use crate::logs_page::Show;
 use crate::main_view::VcMainView;
@@ -176,16 +180,22 @@ fn fits(action: PowerAction, vm: &VcVm) -> bool {
     }
 }
 
-/// Whether anything can be done with the VM right now.
-pub fn is_ready(vm: &VcVm) -> bool {
-    let connected = vm
-        .connection()
-        .is_some_and(|connection| connection.state() == ConnectionState::Connected);
-    connected && vm.busy().is_none()
+fn is_connected(vm: &VcVm) -> bool {
+    vm.connection()
+        .is_some_and(|connection| connection.state() == ConnectionState::Connected)
 }
 
+/// Whether anything can be done with the VM right now.
+pub fn is_ready(vm: &VcVm) -> bool {
+    is_connected(vm) && vm.busy().is_none()
+}
+
+/// A VM that is busy can still be forced off, unless its files are in use.
 fn can_power(vm: &VcVm, action: PowerAction) -> bool {
-    is_ready(vm) && fits(action, vm) && has(vm, |capabilities| capabilities.can(action))
+    is_connected(vm)
+        && vm.allows(action)
+        && fits(action, vm)
+        && has(vm, |capabilities| capabilities.can(action))
 }
 
 pub fn can_run(vm: &VcVm) -> bool {
@@ -210,7 +220,7 @@ pub fn run(view: &VcMainView, vm: &VcVm) {
 
 fn ask_and_power(view: &VcMainView, vm: &VcVm, action: PowerAction) {
     let name = vm.display_name();
-    let (setting, heading, body, button) = match action {
+    let (setting, heading, mut body, button) = match action {
         PowerAction::ForceOff => (
             Some("ask-force-off"),
             gettext("Force Off “{vm}”?"),
@@ -248,6 +258,19 @@ fn ask_and_power(view: &VcMainView, vm: &VcVm, action: PowerAction) {
     if setting.is_some_and(|setting| !settings::app().boolean(setting)) {
         return start_power(view, vm, action);
     }
+    if vm.is_restarting() {
+        body.push(' ');
+        body.push_str(&match action {
+            PowerAction::ForceOff => {
+                gettext("The VM then starts again, because it is restarting for its new settings.")
+            }
+            _ => gettext(
+                "This also cancels the restart for its new settings, which keep waiting until the VM shuts down.",
+            ),
+        });
+    }
+    // The answer is only for what the user sees now.
+    let run = vm.with(|vm| vm.run.clone());
     let dont_ask = gtk::CheckButton::builder()
         .label(gettext("Don't _ask again"))
         .use_underline(true)
@@ -287,7 +310,7 @@ fn ask_and_power(view: &VcMainView, vm: &VcVm, action: PowerAction) {
             }
             let power = || {
                 // It may have turned off by itself meanwhile.
-                if can_power(&vm, action) {
+                if can_power(&vm, action) && vm.with(|vm| vm.run == run) {
                     start_power(&view, &vm, action);
                 }
             };
@@ -311,11 +334,33 @@ pub fn power(
     vm: &VcVm,
     action: PowerAction,
 ) -> impl Future<Output = bool> + use<> {
+    power_with(view, vm, action, PATIENCE)
+}
+
+/// Separate from `power`, so that the tests don't have to wait.
+pub fn power_with(
+    view: &VcMainView,
+    vm: &VcVm,
+    action: PowerAction,
+    patience: Duration,
+) -> impl Future<Output = bool> + use<> {
     let is_saved = vm.status() == Status::Suspended;
     let (busy, failed) = texts(action, is_saved);
     let failed = failed.replace("{vm}", &vm.display_name());
+    let is_request = matches!(action, PowerAction::ShutDown | PowerAction::Reboot);
+    let wait = is_request.then(|| GuestWait::new(vm, action));
+    let was_restarting = vm.is_restarting();
+    if action == PowerAction::ForceOff {
+        vm.count_force_off();
+    }
+    let forced_off = vm.forced_off();
     let provider = vm.connection().and_then(|connection| connection.provider());
-    let work = provider.map(|provider| (vm.mark_busy(busy), provider.power(&vm.id(), action)));
+    let work = provider.map(|provider| {
+        (
+            vm.mark_busy_with(work(action), busy),
+            provider.power(&vm.id(), action),
+        )
+    });
     let (view, vm) = (view.clone(), vm.clone());
     async move {
         let Some((busy, work)) = work else {
@@ -324,6 +369,10 @@ pub fn power(
         let result = work.await;
         drop(busy);
         if let Err(error) = result {
+            if vm.forced_off() != forced_off {
+                tracing::info!("the user has forced it off meanwhile");
+                return false;
+            }
             errors::show_for_vm(&view, &vm, &failed, &error);
             return false;
         }
@@ -331,10 +380,63 @@ pub fn power(
         let asked = match action {
             PowerAction::ShutDown => gettext("Asked “{vm}” to shut down"),
             PowerAction::Reboot => gettext("Asked “{vm}” to restart"),
-            _ => return true,
+            PowerAction::ForceOff => return true,
+            _ => {
+                // Nobody has to wait for the guest any more.
+                vm.next_request();
+                if action == PowerAction::ForceReset && was_restarting {
+                    let text = gettext("Reset “{vm}”. Its new settings keep waiting.");
+                    view.show_toast(&text.replace("{vm}", &vm.display_name()));
+                }
+                return true;
+            }
         };
         view.show_toast(&asked.replace("{vm}", &vm.display_name()));
+        if let Some(wait) = wait {
+            watch_guest(&view, &vm, action, wait, patience);
+        }
         true
+    }
+}
+
+/// Asks the user when the guest does not do what it was asked for. The VM is
+/// not busy meanwhile.
+pub fn watch_guest(
+    view: &VcMainView,
+    vm: &VcVm,
+    action: PowerAction,
+    wait: GuestWait,
+    patience: Duration,
+) {
+    let (view, vm) = (view.downgrade(), vm.clone());
+    let step = step(action, &vm).name();
+    steps::spawn(async move {
+        let result = wait
+            .finish(&view, step, &CancelToken::default(), patience)
+            .await;
+        let Err(error) = result else {
+            return;
+        };
+        if error.kind() == ErrorKind::Cancelled {
+            tracing::debug!("not waiting for the guest any more");
+        } else if let Some(view) = view.upgrade() {
+            let action = match action {
+                PowerAction::Reboot => PowerAction::ForceReset,
+                _ => PowerAction::ForceOff,
+            };
+            let (_, failed) = texts(action, false);
+            let failed = failed.replace("{vm}", &vm.display_name());
+            errors::show_for_vm(&view, &vm, &failed, &error);
+        }
+    });
+}
+
+/// What the user can still do while `action` runs.
+fn work(action: PowerAction) -> Work {
+    match action {
+        PowerAction::ShutDown | PowerAction::Reboot => Work::Asking,
+        PowerAction::ForceOff | PowerAction::DiscardSavedState => Work::Exclusive,
+        _ => Work::Changing,
     }
 }
 

@@ -297,7 +297,7 @@ impl FakeConnection {
         *self.capabilities.lock().unwrap() = Arc::new(capabilities);
     }
 
-    /// Like a guest without ACPI.
+    /// Like a guest without ACPI. It does not restart either.
     pub fn ignore_shut_down(&self, ignore: bool) {
         self.host.lock().ignores_shut_down = ignore;
     }
@@ -326,7 +326,8 @@ impl FakeConnection {
             return Err(VcError::unsupported());
         }
         let vm = self.check_vm(id)?;
-        if action == PowerAction::ShutDown && self.host.lock().ignores_shut_down {
+        let is_request = matches!(action, PowerAction::ShutDown | PowerAction::Reboot);
+        if is_request && self.host.lock().ignores_shut_down {
             return Ok(());
         }
         let (allowed, state, saved) = match action {
@@ -352,6 +353,9 @@ impl FakeConnection {
             vm.state = state;
             vm.has_saved_state = saved;
         });
+        if matches!(action, PowerAction::Reboot | PowerAction::ForceReset) {
+            self.host.send(ModelUpdate::Rebooted(id.clone()));
+        }
         Ok(())
     }
 }

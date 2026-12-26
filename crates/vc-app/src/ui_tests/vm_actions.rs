@@ -9,7 +9,7 @@ use virtual_commando_core::{
 };
 
 use super::*;
-use crate::library::{Status, VcVm};
+use crate::library::{Status, VcVm, Work};
 use crate::rename_dialog::VcRenameDialog;
 use crate::{rename_dialog, restart, settings, vm_actions};
 
@@ -468,6 +468,136 @@ fn a_restart_asks_when_the_guest_does_not_listen() {
     app.host.change_vm(&vm.id(), |vm| vm.state = VmState::Off);
     wait_until(|| jobs.n_items() == 0 && !is_asked());
     assert_eq!(vm.status(), Status::Running);
+}
+
+/// Clicks an action of the VM, and says yes to its question.
+fn force(app: &App, action: &str, note: &str) {
+    assert!(app.vm_action(action).is_enabled(), "{action} is grey");
+    app.vm_action(action).activate(None);
+    settle();
+    let question = app.dialog().expect("the question");
+    wait_until(|| texts(&question).iter().any(|text| text.contains(note)));
+    answer(app, "go");
+}
+
+#[gtk::test]
+fn a_restarting_vm_can_be_forced() {
+    let (app, vm) = app_with_vm(VmState::Running, FakeProvider::full_capabilities());
+    let jobs = app.library.jobs().jobs().clone();
+    app.host.ignore_shut_down(true);
+    restart::restart(&app.view, &vm);
+    settle();
+    for name in ["shut-down", "reboot", "pause", "save", "delete", "rename"] {
+        assert!(!app.vm_action(name).is_enabled(), "{name}");
+    }
+    // The job goes on with the start.
+    force(&app, "force-off", "The VM then starts again");
+    wait_until(|| jobs.n_items() == 0);
+    assert_eq!(vm.status(), Status::Running);
+
+    // It stays on, so there is nothing to start.
+    restart::restart(&app.view, &vm);
+    settle();
+    force(&app, "force-reset", "This also cancels the restart");
+    wait_until(|| jobs.n_items() == 0 && vm.busy().is_none());
+    assert_eq!(vm.status(), Status::Running);
+    wait_until(|| has_text(&app.view, "Reset “web”. Its new settings keep waiting."));
+    assert!(app.dialog().is_none());
+}
+
+#[gtk::test]
+fn nothing_is_forced_while_the_files_are_in_use() {
+    let (app, vm) = app_with_vm(VmState::Running, FakeProvider::full_capabilities());
+    let forced = || ["force-off", "force-reset"].map(|name| app.vm_action(name).is_enabled());
+    assert_eq!(forced(), [true, true]);
+    app.vm_action("force-off").activate(None);
+    settle();
+    let _asking = vm.mark_busy_with(Work::Asking, "Rebooting…".into());
+    assert_eq!(forced(), [true, true]);
+    let saving = vm.mark_busy_with(Work::Changing, "Suspending…".into());
+    assert_eq!(forced(), [true, false]);
+    drop(saving);
+    let files = vm.mark_busy("Renaming…".into());
+    assert_eq!(forced(), [false, false]);
+    // The question is older than that.
+    answer(&app, "go");
+    assert_eq!(vm.status(), Status::Running);
+    drop(files);
+    assert_eq!(forced(), [true, true]);
+}
+
+#[gtk::test]
+fn an_old_question_does_not_force_the_next_run() {
+    let (app, vm) = app_with_vm(VmState::Running, FakeProvider::full_capabilities());
+    app.vm_action("force-off").activate(None);
+    settle();
+    app.host.change_vm(&vm.id(), |vm| vm.run = Some("2".into()));
+    wait_until(|| vm.with(|vm| vm.run.as_deref() == Some("2")));
+    answer(&app, "go");
+    assert_eq!(vm.status(), Status::Running);
+}
+
+#[gtk::test]
+fn a_guest_that_does_not_listen_can_be_forced() {
+    let (app, vm) = app_with_vm(VmState::Running, FakeProvider::full_capabilities());
+    app.host.ignore_shut_down(true);
+    let ask = |action| {
+        let patience = Duration::from_millis(100);
+        let work = vm_actions::power_with(&app.view, &vm, action, patience);
+        glib::spawn_future_local(work);
+    };
+    let is_asked = || app.dialog().is_some();
+    let wait_a_moment = || {
+        let end = std::time::Instant::now() + Duration::from_millis(700);
+        wait_until(|| std::time::Instant::now() > end);
+    };
+
+    ask(PowerAction::ShutDown);
+    wait_until(is_asked);
+    wait_until(|| has_text(&app.dialog().unwrap(), "“web” Does Not Shut Down"));
+    assert!(vm_actions::is_ready(&vm));
+    answer(&app, "wait");
+    wait_until(is_asked);
+    answer(&app, "stop");
+    wait_a_moment();
+    assert!(!is_asked());
+    assert_eq!(vm.status(), Status::Running);
+
+    // A reset ends a restart, and the VM stays on.
+    ask(PowerAction::Reboot);
+    wait_until(is_asked);
+    wait_until(|| has_text(&app.dialog().unwrap(), "“web” Does Not Restart"));
+    let reboots = vm.reboots();
+    answer(&app, "force");
+    wait_until(|| vm.reboots() == reboots + 1);
+    wait_a_moment();
+    assert!(!is_asked());
+    assert_eq!(vm.status(), Status::Running);
+
+    // The newer request counts, and only one question comes.
+    ask(PowerAction::Reboot);
+    ask(PowerAction::ShutDown);
+    wait_until(is_asked);
+    wait_until(|| has_text(&app.dialog().unwrap(), "“web” Does Not Shut Down"));
+    answer(&app, "force");
+    wait_until(|| vm.status() == Status::Off);
+    wait_a_moment();
+    assert!(!is_asked());
+
+    // A guest that listens is left alone.
+    app.host.ignore_shut_down(false);
+    app.vm_action("run").activate(None);
+    wait_until(|| vm.status() == Status::Running && vm.busy().is_none());
+    ask(PowerAction::Reboot);
+    wait_a_moment();
+    assert!(!is_asked());
+
+    // The question goes away when the guest makes it after all.
+    app.host.ignore_shut_down(true);
+    ask(PowerAction::ShutDown);
+    wait_until(is_asked);
+    app.host.change_vm(&vm.id(), |vm| vm.state = VmState::Off);
+    wait_until(|| !is_asked());
 }
 
 #[gtk::test]

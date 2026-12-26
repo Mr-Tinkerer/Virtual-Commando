@@ -17,7 +17,7 @@ use virtual_commando_core::{ErrorDetail, ErrorKind, ModelUpdate, ObjectKind, Tim
 use crate::call::Call;
 use crate::domain::{DomainState, lookup};
 use crate::error::from_virt;
-use crate::events::{CloseReason, Event, Sink, Subscription};
+use crate::events::{CloseReason, DomainEvent, Event, Sink, Subscription};
 use crate::workers::WorkerPool;
 use crate::{options, qemu_log};
 
@@ -85,6 +85,8 @@ pub struct Sync {
 #[derive(Default)]
 struct Batch {
     vms: Vec<VmId>,
+    /// Those of them that restarted without turning off.
+    rebooted: Vec<VmId>,
     objects: Vec<ObjectKind>,
     closed: Option<CloseReason>,
 }
@@ -151,6 +153,12 @@ impl Sync {
         }
         if let Some(connect) = self.shared.connect() {
             self.refresh(&connect, batch.vms);
+        }
+        for id in batch.rebooted {
+            if let Some(vm) = self.vms.get(&id) {
+                tracing::info!(vm = vm.name, id = id.as_str(), "VM restarted");
+                self.send(ModelUpdate::Rebooted(id));
+            }
         }
         let has_new = batch
             .objects
@@ -376,7 +384,13 @@ impl Sync {
 impl Batch {
     fn add(&mut self, event: Event) {
         let kind = match event {
-            Event::Domain { uuid, .. } => return self.add_vm(VmId::new(uuid)),
+            Event::Domain { uuid, kind } => {
+                let id = VmId::new(uuid);
+                if kind == DomainEvent::Rebooted && !self.rebooted.contains(&id) {
+                    self.rebooted.push(id.clone());
+                }
+                return self.add_vm(id);
+            }
             Event::Closed(reason) => {
                 self.closed = Some(reason);
                 return;

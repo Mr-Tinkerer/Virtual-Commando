@@ -54,6 +54,10 @@ impl Step {
         self
     }
 
+    pub fn name(&self) -> &'static str {
+        self.action
+    }
+
     /// Which button of a dialog it was.
     pub fn answer(mut self, answer: &str) -> Self {
         self.answer = Some(answer.into());

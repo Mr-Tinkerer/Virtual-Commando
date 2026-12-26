@@ -29,6 +29,7 @@ crates/vc-app/src/errors.rs
 crates/vc-app/src/first_run.rs
 crates/vc-app/src/folders.rs
 crates/vc-app/src/format.rs
+crates/vc-app/src/guest_wait.rs
 crates/vc-app/src/icon_dialog.rs
 crates/vc-app/src/labels.rs
 crates/vc-app/src/library/activity.rs

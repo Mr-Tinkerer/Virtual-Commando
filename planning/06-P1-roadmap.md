@@ -192,11 +192,11 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 **Done 2026-12-22.** What later milestones need to know:
 
 - **Actions on a VM** are the `vm.…` group in `vm_actions.rs`. The header, its menus, the shortcuts and the context menu all use it, so a new action needs its code there, a line in `menu()`, and maybe one in `shortcuts.rs`.
-- **Jobs:** `job::spawn` runs the work on its own thread, and `JobStore::add` shows it. While a job for a VM runs, the VM is busy and nothing else can be done with it. `errors.rs` and `main_view.rs` tell how it ended.
+- **Jobs:** `job::spawn` runs the work on its own thread, and `JobStore::add` shows it. While a job for a VM runs, the VM is busy and nothing else can be done with it. The one exception is a restart, during which it can be forced off or reset (`Work` in `library/vm.rs`). `errors.rs` and `main_view.rs` tell how it ended.
 - **Move to Folder** came with the context menu. Dragging VMs onto folders, and the context menu of folders, have no milestone yet.
 - **Greyed-out menu entries have no tooltip,** because GTK menus can't show one. Only the first power button names the provider.
 - **The power menu has no icons,** unlike mockup 02b, because GTK menus don't show them next to text.
-- **Checked on a real libvirt** with software emulation: every power action, renaming with a saved state, and deleting disks, UEFI settings and TPM state. The owner checked it on KVM, on KDE Plasma: the power actions with a Linux guest, IP addresses from the guest agent, renaming and deleting. **Not tested yet:** IP addresses from DHCP and ARP, a guest that ignores Shut Down, and `autostartOnce` over a real reboot.
+- **Checked on a real libvirt** with software emulation: every power action, renaming with a saved state, and deleting disks, UEFI settings and TPM state. The owner checked it on KVM, on KDE Plasma: the power actions with a Linux guest, IP addresses from the guest agent, renaming and deleting. **Not tested yet:** IP addresses from DHCP and ARP, and `autostartOnce` over a real reboot.
 - **Display names can be anything.** `internal_name` in `vc-core` makes a libvirt name and file names from them, and `free_internal_name` one that is not taken. The wizard (M9) and cloning (M11) need the same.
 - **GTK can log "Duplicate call to gdk_frame_timings_presented()".** It comes from GTK, and other GTK apps have it too.
 
@@ -269,7 +269,7 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 
 - **The editor** is in `vc-app/src/providers/libvirt/editor/`. Each kind of device has a form there, and a form only reads and changes the `DomainEdit` that all pages share. A new device needs a form, a line in `add.rs`, and a name in `devices.rs`.
 - **The XML view** is the widget `VcXmlView`, which knows nothing about VMs, so that M8 and M10 can use it. It checks the schema with `xmllint`, which is optional: without it, the view says that the XML was not checked, and libvirt still refuses what it can't read.
-- **Apply & Reboot** is `restart.rs`. It works for any provider, and waits for a pending rename before it starts the VM again.
+- **Apply & Reboot** is `restart.rs`. It works for any provider, and waits for a pending rename before it starts the VM again. `guest_wait.rs` waits for the guest, also after a plain Shut Down or Reboot.
 - **Name** has a Rename… button that opens M5's dialog, because a rename has its own rules and is not part of Apply.
 - **The operating system list** is a short one of our own (`os::KNOWN`) until M9 brings libosinfo. **Change Icon** is a dialog and not a popover, and has generic icons but no OS logos.
 - **Only what the host offers is listed,** such as disk buses, CPU models and TPM types. Without an answer from libvirt, everything is.
@@ -290,7 +290,7 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
   - Display: the Console type row (doc 01 requirement), present but only offering SPICE until M12.
 - "Advanced" expander rows for the rest of each device's libvirt options that have accessors; anything without a form stays editable in the XML view.
 - **XML view** (GtkSourceView 5): per device and for the whole VM, Edit and Diff modes, schema validation against libvirt's RelaxNG before Apply. The same GtkSourceView component is reused in M8 and M10 for networks, pools, volumes and snapshots (doc 02 §17).
-- Apply / Revert batching; the one-line amber banner with Review popover (old → new per change, undo per row, Undo All, Go to); "Shut Down Now"; **Apply & Reboot** as a job with the 2-minute Force Off prompt; "Pending changes" pill in Details.
+- Apply / Revert batching; the one-line amber banner with Review popover (old → new per change, undo per row, Undo All, Go to); "Shut Down Now"; **Apply & Reboot** as a job with the Force Off prompt after 30 seconds; "Pending changes" pill in Details.
 - Details becomes editable where doc 03 §3.4 says so (Notes in place, Change Icon popover with bundled generic icons and "Choose Image…").
 
 **Tests:** apply decisions unit-tested on M3; form ↔ XML sync tests (edit in one, check the other); hot-plug matrix on the KVM suite.
