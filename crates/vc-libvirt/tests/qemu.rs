@@ -1904,6 +1904,85 @@ fn files_in_a_stopped_pool_are_found() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// No VM has a disk in the pool, so nothing else leads there.
+#[test]
+#[ignore = "needs QEMU"]
+fn an_overlay_in_a_stopped_pool_protects_its_base() {
+    struct TestPool(StoragePool);
+    impl Drop for TestPool {
+        fn drop(&mut self) {
+            let _ = self.0.destroy();
+            let _ = self.0.undefine();
+        }
+    }
+    let folder = std::env::temp_dir().join(format!("{NAME}-asleep"));
+    // From a run that failed.
+    let _ = std::fs::remove_dir_all(&folder);
+    for name in ["pool", "elsewhere", "mount"] {
+        std::fs::create_dir_all(folder.join(name)).unwrap();
+    }
+    let path = |name: &str| folder.join(name).to_str().unwrap().to_owned();
+    let (base, own) = (path("elsewhere/base.qcow2"), path("elsewhere/own.qcow2"));
+    for file in [&base, &own] {
+        create_image(&[file, "16M"]);
+    }
+    create_image(&["-F", "qcow2", "-b", &base, &path("pool/overlay.qcow2")]);
+
+    let connect_directly = Connect::open(Some(uri().as_str())).unwrap();
+    let define_pool = |xml: &str| {
+        let pool = connect_directly.define_storage_pool_xml(xml, 0);
+        TestPool(pool.unwrap())
+    };
+    let pool_name = format!("{NAME}-asleep");
+    let pool = define_pool(&PoolDef::new_directory(&pool_name, &path("pool")).xml());
+    let disks = [(&base, "vda"), (&own, "vdb")].map(|(path, target)| {
+        format!(
+            "<disk type='file' device='disk'><driver name='qemu' type='qcow2'/>\
+             <source file='{path}'/><target dev='{target}' bus='virtio'/></disk>"
+        )
+    });
+    let xml = format!(
+        "<domain type='qemu'><name>{NAME}-asleep</name><memory unit='MiB'>64</memory>\
+         <os><type machine='q35'>hvm</type></os><devices>{}</devices></domain>",
+        disks.concat()
+    );
+    let vm = TestVm(connect_directly.define_domain_xml(&xml).unwrap());
+    let (connection, _model) = connect();
+    let plans = || {
+        let deleted = block_on(connection.delete_plan(&vm.id())).unwrap().files;
+        let renamed = block_on(connection.rename_plan(&vm.id(), "any")).unwrap();
+        (
+            deleted.into_iter().map(|file| file.keep).collect(),
+            renamed.into_iter().map(|file| file.from).collect(),
+        )
+    };
+    let needed = Some(KeepReason::BackingFileOf("overlay.qcow2".into()));
+    let expected: (Vec<_>, Vec<_>) = (vec![needed.clone(), None], vec![own.clone()]);
+    assert_eq!(plans(), expected);
+    assert!(!pool.0.is_active().unwrap());
+
+    // Such as on a drive that is not connected.
+    let doubt = |name: &str| Some(KeepReason::UncheckedFiles(name.into()));
+    std::fs::rename(path("pool"), path("away")).unwrap();
+    let unknown = doubt(&pool_name);
+    assert_eq!(plans(), (vec![unknown.clone(), unknown], vec![]));
+    std::fs::rename(path("away"), path("pool")).unwrap();
+    assert_eq!(plans(), expected);
+
+    // The app does not mount anything to look into it.
+    let mount_name = format!("{NAME}-mount");
+    let mount = define_pool(&format!(
+        "<pool type='netfs'><name>{mount_name}</name><source><host name='localhost'/>\
+         <dir path='/none'/></source><target><path>{}</path></target></pool>",
+        path("mount")
+    ));
+    assert_eq!(plans(), (vec![needed, doubt(&mount_name)], vec![]));
+    assert!(!mount.0.is_active().unwrap());
+
+    drop((vm, pool, mount));
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 /// libvirt says nothing about files that it may not read.
 #[test]
 #[ignore = "needs QEMU, and must not run as root"]

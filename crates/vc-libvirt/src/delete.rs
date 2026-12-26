@@ -476,6 +476,7 @@ impl Users {
                 }
             }
         }
+        users.add_stopped_pools(connect);
         for path in others {
             let normal = users.normal(&path);
             let vm = users.vms.get(&normal).cloned().unwrap_or_default();
@@ -538,16 +539,8 @@ impl Users {
         }
     }
 
-    /// Reads the file at `path`. If it is in a pool of the user that was not
-    /// running, this is the chance to read the rest of the pool too.
-    fn read_file(&mut self, connect: &Connect, path: &str) -> Result<Option<Volume>, VcError> {
-        with_volume(connect, path, |volume| {
-            let pool = volume.lookup_storage_pool()?;
-            if pool.is_persistent()? {
-                self.add_volumes(&pool)?;
-            }
-            read_volume(volume)
-        })
+    fn read_file(&self, connect: &Connect, path: &str) -> Result<Option<Volume>, VcError> {
+        with_volume(connect, path, read_volume)
     }
 
     /// Looks at the other files in the folder of `path`, which may not be in a
@@ -582,6 +575,55 @@ impl Users {
             pool.refresh(0)?;
         }
         self.add_volumes(pool)
+    }
+
+    /// Reads the pools that are not running, because a file there can be an
+    /// overlay too. Each one runs for that moment.
+    fn add_stopped_pools(&mut self, connect: &Connect) {
+        let inactive = sys::VIR_CONNECT_LIST_STORAGE_POOLS_INACTIVE;
+        let pools = match connect.list_all_storage_pools(inactive) {
+            Ok(pools) => pools,
+            Err(error) => {
+                tracing::warn!("Cannot look at the stopped storage pools: {error}");
+                self.unknown.get_or_insert(KeepReason::OutOfReach);
+                return;
+            }
+        };
+        let names = pools.iter().map(|pool| pool.name().unwrap_or_default());
+        let mut pools: Vec<_> = names.zip(&pools).collect();
+        // `delete` expects the same reasons as in the plan before.
+        pools.sort_by(|(one, _), (other, _)| one.cmp(other));
+        for (name, pool) in pools {
+            match self.add_stopped_pool(pool) {
+                Ok(()) => {}
+                // It was removed just now.
+                Err(error) if error.code().is(ErrorNumber::NoStoragePool) => {}
+                Err(error) => {
+                    tracing::warn!("Cannot look at a stopped storage pool: {error}");
+                    self.unknown.get_or_insert(KeepReason::UncheckedFiles(name));
+                }
+            }
+        }
+    }
+
+    fn add_stopped_pool(&mut self, pool: &StoragePool) -> Result<(), Error> {
+        let definition = PoolDef::parse(pool.xml_desc(0)?).ok();
+        match definition.and_then(|definition| definition.kind()) {
+            Some(PoolType::Directory) => {
+                let _pool = TemporaryPool::start(pool)?;
+                self.add_volumes(pool)
+            }
+            // Starting it would mount something, which can take long, ask for a
+            // password, or change what the user sees in the folder.
+            Some(PoolType::FileSystem | PoolType::NetworkFileSystem) => {
+                let name = pool.name()?;
+                self.unknown.get_or_insert(KeepReason::UncheckedFiles(name));
+                Ok(())
+            }
+            // libvirt does not say either which backing files the volumes of
+            // the other types have while they run.
+            _ => Ok(()),
+        }
     }
 
     /// Reads all that libvirt knows in a pool. If it can't read one of them,
@@ -951,10 +993,27 @@ struct TemporaryPool {
 }
 
 impl TemporaryPool {
-    fn open(connect: &Connect, folder: &str) -> Result<Self, Error> {
+    fn lock() -> MutexGuard<'static, ()> {
         static ONLY: Mutex<()> = Mutex::new(());
         // It protects no data that a panic could leave half done.
-        let only = ONLY.lock().unwrap_or_else(PoisonError::into_inner);
+        ONLY.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Starts a pool of the user, if it does not run by now.
+    fn start(pool: &StoragePool) -> Result<Self, Error> {
+        let only = Self::lock();
+        let stop = if pool.is_active()? {
+            pool.refresh(0)?;
+            None
+        } else {
+            pool.create(0)?;
+            Some(pool.clone())
+        };
+        Ok(Self { stop, _only: only })
+    }
+
+    fn open(connect: &Connect, folder: &str) -> Result<Self, Error> {
+        let only = Self::lock();
         let stop = match connect.lookup_storage_pool_by_target_path(folder) {
             // libvirt only finds active pools like this.
             Ok(pool) => {
