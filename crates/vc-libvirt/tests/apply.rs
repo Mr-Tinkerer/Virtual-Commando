@@ -311,6 +311,40 @@ fn a_saved_vm_continues_with_its_old_settings() {
     vm.domain.managed_save_remove(0).unwrap();
 }
 
+/// A restored VM runs with the definition from before it was saved.
+#[test]
+fn a_running_vm_shows_its_stored_name_and_metadata() {
+    let vm = Vm::define("edit-described");
+    vm.domain.create().unwrap();
+    let mut model = Model::new(&vm.connection);
+    model.sync();
+    let mut wanted = vm.stored();
+    wanted.set_title(Some("Web Shop"));
+    wanted.set_description(Some("What it is for"));
+    wanted.set_os_id(Some("http://debian.org/debian/13"));
+    wanted.set_app_data(&AppData {
+        icon: Some("server".into()),
+        folder: Some("A".into()),
+        pending_rename: Some("web_shop".into()),
+        ..AppData::default()
+    });
+    let connect = Connect::open(Some("test:///default")).unwrap();
+    connect.define_domain_xml(&wanted.xml()).unwrap();
+    assert_eq!(vm.live().title(), None);
+
+    model.wait_for("the new name", |model, _| {
+        model.vms[&vm.id].display_name() == "Web Shop"
+    });
+    let summary = &model.vms[&vm.id];
+    assert!(summary.state.is_active());
+    assert_eq!(summary.notes.as_deref(), Some("What it is for"));
+    assert_eq!(summary.os.as_deref(), Some("http://debian.org/debian/13"));
+    assert_eq!(summary.icon.as_deref(), Some("server"));
+    assert_eq!(summary.folder.as_deref(), Some("A"));
+    assert_eq!(summary.pending_rename.as_deref(), Some("web_shop"));
+    assert!(!summary.pending_changes);
+}
+
 #[test]
 fn a_temporary_vm_has_no_next_start() {
     let connection = {

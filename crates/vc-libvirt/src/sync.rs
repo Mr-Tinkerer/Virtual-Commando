@@ -365,8 +365,8 @@ impl Sync {
     fn log_state(&mut self, connect: &Connect, new: &DomainState) {
         let (vm, id) = (new.name.as_str(), new.id.as_str());
         let Some(old) = self.vms.get(&new.id) else {
-            let os = new.definition().and_then(|definition| definition.os_id());
-            let title = new.definition().and_then(|definition| definition.title());
+            let os = new.described().and_then(|definition| definition.os_id());
+            let title = new.described().and_then(|definition| definition.title());
             let state = &new.state;
             tracing::debug!(vm, id, title, ?state, reason = new.reason, os, "VM found");
             if let Some(definition) = new.definition() {
@@ -394,7 +394,7 @@ impl Sync {
             }
         }
         let title = |state: &DomainState| {
-            let title = state.definition().and_then(|definition| definition.title());
+            let title = state.described().and_then(|definition| definition.title());
             title.map(str::to_owned)
         };
         let new_title = title(new);

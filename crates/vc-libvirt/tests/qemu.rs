@@ -2052,6 +2052,38 @@ fn a_name_waits_for_the_saved_state() {
 }
 
 #[test]
+#[ignore = "needs QEMU"]
+fn a_restored_vm_keeps_what_changed_while_it_was_saved() {
+    let vm = TestVm::define();
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    block_on(connection.power(&id, PowerAction::Save)).unwrap();
+    model.wait_for("the saved state", |model, _| {
+        let vm = &model.vms[&id];
+        vm.state == VmState::Off && vm.has_saved_state
+    });
+    let new = format!("{NAME}-new");
+    block_on(connection.rename(&id, "Web Shop", Some(NewName::new(&new)))).unwrap();
+    let folder = AppMetadata::Folder(Some("Work".into()));
+    block_on(connection.set_app_metadata(&id, folder)).unwrap();
+    let notes = AppMetadata::Notes(Some("A note".into()));
+    block_on(connection.set_app_metadata(&id, notes)).unwrap();
+
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    let shown = &model.vms[&id];
+    assert_eq!(shown.display_name(), "Web Shop");
+    assert_eq!(shown.folder.as_deref(), Some("Work"));
+    assert_eq!(shown.notes.as_deref(), Some("A note"));
+    assert_eq!(shown.pending_rename.as_ref(), Some(&new));
+    assert!(!shown.pending_changes);
+    let live = shown.data.get::<DomainState>().unwrap().live.as_ref();
+    assert_eq!(live.unwrap().title(), None);
+}
+
+#[test]
 #[ignore = "needs someone to restart libvirt"]
 fn survives_a_restart_of_libvirt() {
     let (connection, model) = connect();

@@ -282,6 +282,7 @@ This section is the first implementation of the section 3 contract. `LibvirtConn
 **Learned in M5 (2026-12-22):**
 
 - **`virDomainRename` refuses a VM with a saved state,** so a new name waits until the VM is restored and shut down.
+- **A restored VM runs with the definition inside its saved state,** so its title, description and `<metadata>` can be older than the stored ones. The app shows those of the stored definition while a VM runs too, and never counts them as pending changes, because QEMU doesn't use them. Other tools can show the old title until the VM shuts down. A title that another program only gives to the running VM (`virsh desc --live`) isn't shown.
 - **There are no events for autostart and IP addresses.** After changing autostart, the provider reads the VM again. IP addresses are read every few seconds while they are on the screen.
 - **`virDomainUndefineFlags` has to be told whether to keep or delete the NVRAM and TPM state,** and it can't delete disks at all. Those go through their storage pool, or through a temporary pool for files outside of one.
 
@@ -359,7 +360,7 @@ glib::spawn_future_local(async move {
 
 **One thread per connection owns the list.** It collects events, has the workers read the VMs in parallel, and sends the updates in order. Networks, pools, node devices and secrets have no model yet, so their events send `ModelUpdate::ObjectsChanged(kind)`, which tells a page to read them again.
 
-**Pending changes come for free.** libvirt already stores "changes after shutdown" as the inactive definition. If `GetXMLDesc(INACTIVE)` differs from the live XML on anything except runtime-only parts (`pending_changes` in `vc-xml` has the list), the VM has pending changes, and the diff is exactly what the "Pending changes" sheet (mockup 06d) shows.
+**Pending changes come for free.** libvirt already stores "changes after shutdown" as the inactive definition. If `GetXMLDesc(INACTIVE)` differs from the live XML on anything except runtime-only parts (`pending_changes` in `vc-xml` has the list) and what only describes the VM (title, description and `<metadata>`), the VM has pending changes, and the diff is exactly what the "Pending changes" sheet (mockup 06d) shows.
 
 ### 4.5 Connections, auth and reconnect
 

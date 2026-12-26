@@ -498,7 +498,8 @@ fn no_firmware(wanted: &DomainDef, changes: &[Change]) -> Option<VcError> {
     }))
 }
 
-fn is_metadata(item: &Item) -> bool {
+/// What only describes a VM. QEMU knows nothing of it.
+pub(crate) fn is_metadata(item: &Item) -> bool {
     match item {
         Item::Setting(name) => matches!(name.as_str(), "title" | "description"),
         Item::Metadata(_) => true,

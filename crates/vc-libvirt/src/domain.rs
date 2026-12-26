@@ -14,6 +14,7 @@ use virtual_commando_xml::{
     Change, DomainDef, Firmware, Item, forget_host_choices, pending_changes, undo,
 };
 
+use crate::apply::is_metadata;
 use crate::error::{detail, from_virt, invalid_state};
 use crate::host::console_kind;
 use crate::{raw, start_error};
@@ -71,10 +72,12 @@ impl DomainState {
             (Some(live), Some(inactive)) => Some(with_original_settings(domain, live, inactive)),
             _ => live.clone(),
         };
-        let pending = match (&running, &inactive) {
+        let mut pending = match (&running, &inactive) {
             (Some(running), Some(inactive)) => pending_changes(running, inactive),
             _ => Vec::new(),
         };
+        // The app shows the stored ones already.
+        pending.retain(|change| !is_metadata(&change.item));
         Ok(Self {
             id: VmId::new(domain.uuid_string()?),
             name: domain.name()?,
@@ -100,20 +103,28 @@ impl DomainState {
         self.live.as_ref().or(self.inactive.as_ref())
     }
 
+    /// The definition with the title, the description and the metadata to show:
+    /// the stored one if there is one. A VM that was restored runs with those
+    /// from before it was saved.
+    pub(crate) fn described(&self) -> Option<&DomainDef> {
+        self.inactive.as_ref().or(self.live.as_ref())
+    }
+
     pub fn summary(self: &Arc<Self>) -> VmSummary {
         let definition = self.definition();
-        let app_data = definition.map(DomainDef::app_data).unwrap_or_default();
+        let described = self.described();
+        let app_data = described.map(DomainDef::app_data).unwrap_or_default();
         let text = |text: Option<&str>| text.map(str::to_owned);
         VmSummary {
             id: self.id.clone(),
             name: self.name.clone(),
-            title: text(definition.and_then(DomainDef::title)),
+            title: text(described.and_then(DomainDef::title)),
             state: self.state,
             run: self
                 .running
                 .as_ref()
                 .and_then(|running| text(running.element().get("@id"))),
-            os: text(definition.and_then(DomainDef::os_id)),
+            os: text(described.and_then(DomainDef::os_id)),
             persistent: self.persistent,
             autostart: self.autostart,
             has_saved_state: self.has_managed_save,
@@ -129,7 +140,7 @@ impl DomainState {
             memory: definition.and_then(DomainDef::memory),
             icon: app_data.icon,
             folder: app_data.folder.filter(|folder| !folder.is_empty()),
-            notes: text(definition.and_then(DomainDef::description)).or(app_data.notes),
+            notes: text(described.and_then(DomainDef::description)).or(app_data.notes),
             data: ProviderData::new(Arc::clone(self)),
         }
     }
