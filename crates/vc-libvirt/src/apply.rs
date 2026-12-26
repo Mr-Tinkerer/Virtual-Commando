@@ -14,14 +14,14 @@ use virt::domain::Domain;
 use virt::error::{Error, ErrorNumber};
 use virt::storage_vol::StorageVol;
 use virt::sys;
-use virtual_commando_core::{ErrorKind, VcError, VmId};
+use virtual_commando_core::{ErrorKind, FixIt, VcError, VmId};
 use virtual_commando_xml::{
-    AppData, Change, Conflict, DeviceRef, DiskSource, DomainDef, Element, Item, VolumeDef, diff,
-    match_devices, merge, pending_changes, undo_all,
+    AppData, Change, Conflict, DeviceRef, DiskSource, DomainDef, Element, Firmware, Item,
+    VolumeDef, diff, match_devices, merge, pending_changes, undo_all,
 };
 
 use crate::domain::{DomainState, definition, has_managed_save, lookup, pending};
-use crate::error::{detail, from_virt};
+use crate::error::{FIX_SETTINGS, detail, from_virt};
 
 const LIVE: u32 = sys::VIR_DOMAIN_AFFECT_LIVE;
 const CONFIG: u32 = sys::VIR_DOMAIN_AFFECT_CONFIG;
@@ -441,9 +441,44 @@ fn store(
                     ),
                 )
                 .with_detail(detail(&error)),
+                Some(E::OperationFailed) => no_firmware(wanted, changes)
+                    .map_or_else(|| from_virt(&error), |new| new.with_detail(detail(&error))),
                 _ => from_virt(&error),
             }
         })
+}
+
+/// Why libvirt could not find a firmware image. It has no error code of its
+/// own for that, and its message can be translated.
+fn no_firmware(wanted: &DomainDef, changes: &[Change]) -> Option<VcError> {
+    let is_new = changes
+        .iter()
+        .any(|change| change.item == Item::Setting("os".into()));
+    if !is_new || wanted.element().get("os@firmware").is_none() {
+        return None;
+    }
+    let (summary, text) = if wanted.firmware() == Some(Firmware::Uefi { secure_boot: true }) {
+        (
+            gettext(
+                "The host has no UEFI firmware with Secure Boot keys that fits this virtual machine.",
+            ),
+            gettext(
+                "Choose another firmware. “UEFI · No Secure Boot Keys” may work, but it starts any system until keys are added to it.",
+            ),
+        )
+    } else {
+        (
+            gettext("The host has no firmware of this kind that fits this virtual machine."),
+            gettext(
+                "Choose another firmware, or install the package with UEFI firmware on the host.",
+            ),
+        )
+    };
+    Some(VcError::new(ErrorKind::Failed, summary).with_fix(FixIt {
+        id: FIX_SETTINGS,
+        text,
+        page: Some("overview".into()),
+    }))
 }
 
 fn is_metadata(item: &Item) -> bool {

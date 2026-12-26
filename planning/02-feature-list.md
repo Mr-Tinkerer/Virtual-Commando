@@ -95,7 +95,7 @@ To track this we'll keep a coverage checklist generated from libvirt's RelaxNG s
 | Cloud image + cloud-init (user, password, SSH key, hostname) | P2 | LV/WS | Like Workstation's "Easy Install". Generate seed ISO. |
 | Unattended install for Windows and common Linux distros, including automatic virtio driver install | P3 | WS | Autounattend / kickstart / preseed templates. For Windows: attach the virtio-win ISO (downloaded and cached by the app if missing), load the virtio storage and network drivers during Setup so the virtio disk is visible, then install the full virtio-win guest tools (balloon, vioserial, viorng, viofs, qemu-ga, SPICE vdagent) on first logon. Linux guests already include the virtio drivers, so only qemu-guest-agent and spice-vdagent are installed. |
 | OS detection with libosinfo | P1 | VIRT | Sets recommended RAM, disk, devices, and drivers. |
-| Firmware choice: BIOS, UEFI, UEFI + Secure Boot | P1 | VIRT | Uses firmware auto-selection (`<os firmware='efi'>` with features). |
+| Firmware choice: BIOS, UEFI, UEFI + Secure Boot | P1 | VIRT | Uses firmware auto-selection (`<os firmware='efi'>` with features). Firmware that supports Secure Boot but has no keys is a choice of its own, because it starts anything until keys are added. |
 | TPM 2.0 (emulated swtpm) toggle, on by default for Windows 11 | P1 | VIRT/WS | |
 | Simple vs. advanced mode | P1 | WS | Simple: 4 pages. Advanced: jumps to the full hardware editor before first boot ("Customize before install"). |
 | Architecture choice (x86_64, aarch64, riscv64, ppc64, s390x) with TCG emulation | P3 | VIRT | Uses domain capabilities to list what's installed. |

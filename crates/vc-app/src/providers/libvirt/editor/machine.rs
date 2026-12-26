@@ -3,12 +3,13 @@
 
 //! The pages Overview and Boot Order.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
-use virtual_commando_xml::{DeviceRef, DomainDef, Firmware, can_boot};
+use virtual_commando_xml::{DeviceRef, DomainCapabilities, DomainDef, Firmware, can_boot};
 
 use super::super::devices;
 use super::VcHardwareEditor;
@@ -98,18 +99,8 @@ pub fn overview(form: &Rc<Form>, editor: &VcHardwareEditor) {
 
 fn firmware(form: &Rc<Form>, editor: &VcHardwareEditor) {
     const PATHS: &[&str] = &["@firmware", "firmware", "loader"];
-    let mut choices = vec![Some(Firmware::Bios)];
-    {
-        let options = editor.options();
-        let host = options.capabilities.as_ref();
-        if host.is_none_or(|host| host.has_uefi()) {
-            choices.push(Some(Firmware::Uefi { secure_boot: false }));
-        }
-        if host.is_none_or(|host| host.has_secure_boot()) {
-            choices.push(Some(Firmware::Uefi { secure_boot: true }));
-        }
-    }
-    form.choice_with_warning(
+    let (choices, missing) = firmware_choices(editor.options().capabilities.as_ref());
+    let row = form.choice_with_warning(
         &gettext("Firmware"),
         help::firmware,
         Key::Setting("os", PATHS),
@@ -123,6 +114,7 @@ fn firmware(form: &Rc<Form>, editor: &VcHardwareEditor) {
         },
         |edit, firmware| firmware_warning(&edit.definition, (*firmware)?),
     );
+    form::grey_out(&row, missing);
     let row = form.info(
         &gettext("UEFI settings file"),
         Key::Setting("os", &["nvram"]),
@@ -142,6 +134,29 @@ fn firmware(form: &Rc<Form>, editor: &VcHardwareEditor) {
         "Start with new UEFI settings. The old file stays.",
     )));
     form.show_if(&button, |edit| edit.definition.nvram().is_some());
+}
+
+/// The second part has the reasons why some of them cannot be chosen.
+fn firmware_choices(
+    host: Option<&DomainCapabilities>,
+) -> (Vec<Option<Firmware>>, HashMap<u32, String>) {
+    let mut choices = vec![Firmware::Bios];
+    if host.is_none_or(DomainCapabilities::has_uefi) {
+        choices.push(Firmware::Uefi { secure_boot: false });
+    }
+    if host.is_none_or(DomainCapabilities::has_secure_boot) {
+        choices.push(Firmware::Uefi { secure_boot: true });
+        choices.push(Firmware::UefiWithoutKeys);
+    }
+    let is_missing =
+        |firmware: Firmware| host.and_then(|host| host.has_firmware(firmware)) == Some(false);
+    let missing = choices
+        .iter()
+        .zip(0..)
+        .filter(|(firmware, _)| is_missing(**firmware))
+        .map(|(_, at)| (at, gettext("not on this host")))
+        .collect();
+    (choices.into_iter().map(Some).collect(), missing)
 }
 
 /// BIOS and UEFI start a disk in different ways. Secure Boot does not matter
@@ -172,7 +187,9 @@ fn firmware_warning(domain: &DomainDef, new: Firmware) -> Option<adw::AlertDialo
 }
 
 fn is_uefi(domain: &DomainDef) -> bool {
-    matches!(domain.firmware(), Some(Firmware::Uefi { .. }))
+    domain
+        .firmware()
+        .is_some_and(|firmware| firmware != Firmware::Bios)
 }
 
 fn template(form: &Rc<Form>) {
@@ -294,4 +311,34 @@ fn boot_row(editor: &VcHardwareEditor, device: &DeviceRef) -> Option<adw::Action
         .build();
     row.add_prefix(&gtk::Image::from_icon_name(description.icon));
     Some(row)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn firmware_that_the_host_does_not_have_is_grey() {
+        let grey = |features: &str| {
+            let xml = format!(
+                "<domainCapabilities><os supported='yes'>\
+                 <enum name='firmware'><value>efi</value></enum>{features}<loader supported='yes'>\
+                 <enum name='secure'><value>yes</value><value>no</value></enum></loader></os>\
+                 </domainCapabilities>"
+            );
+            let host = DomainCapabilities::parse(&xml).unwrap();
+            let (choices, missing) = firmware_choices(Some(&host));
+            assert_eq!(choices.len(), 4);
+            let mut grey: Vec<_> = missing.keys().map(|at| choices[*at as usize]).collect();
+            grey.sort_by_key(|firmware| format!("{firmware:?}"));
+            grey
+        };
+        let arch = "<firmwareFeatures supported='yes'>\
+                    <enum name='secureBoot'><value>yes</value><value>no</value></enum>\
+                    <enum name='enrolledKeys'><value>no</value></enum></firmwareFeatures>";
+        assert_eq!(grey(arch), [Some(Firmware::Uefi { secure_boot: true })]);
+        // libvirt before 12.1 does not tell.
+        assert_eq!(grey(""), []);
+        assert!(firmware_choices(None).1.is_empty());
+    }
 }

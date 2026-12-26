@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Virtual Commando contributors
 
 use crate::device::{DiskBus, FilesystemDriver, TpmModel, TpmVersion, UserBackend, VideoModel};
+use crate::domain::Firmware;
 use crate::tree::{Element, XmlError, invalid};
 
 /// What libvirt can give a VM on this host, as returned by
@@ -80,6 +81,22 @@ impl DomainCapabilities {
     pub fn has_secure_boot(&self) -> bool {
         let secure = self.root.find("os/loader").map(|os| values(os, "secure"));
         self.has_uefi() && secure.is_some_and(|secure| secure.contains(&"yes"))
+    }
+
+    /// Whether the host has an image for this firmware. `None` when libvirt
+    /// does not tell, which it only does since 12.1.
+    pub fn has_firmware(&self, firmware: Firmware) -> Option<bool> {
+        let features = self.root.find("os/firmwareFeatures");
+        let features = features.filter(|all| all.attribute("supported") == Some("yes"))?;
+        let has = |name, value| values(features, name).contains(&value);
+        Some(match firmware {
+            Firmware::Bios => return None,
+            Firmware::Uefi { secure_boot: true } => {
+                has("secureBoot", "yes") && has("enrolledKeys", "yes")
+            }
+            Firmware::Uefi { secure_boot: false } => has("secureBoot", "no"),
+            Firmware::UefiWithoutKeys => has("secureBoot", "yes") && has("enrolledKeys", "no"),
+        })
     }
 
     /// Whether a mode such as `host-passthrough` works.
@@ -249,6 +266,30 @@ mod tests {
         assert_eq!(host.cpu_models(), ["Nehalem"]);
         assert_eq!(host.tpm_models(), [TpmModel::Crb]);
         assert!(host.disk_buses().is_empty() && host.video_models().is_empty());
+    }
+
+    #[test]
+    fn firmware_without_keys_is_noticed() {
+        let host = |keys: &str| {
+            let xml =
+                format!("<domainCapabilities><os supported='yes'>{keys}</os></domainCapabilities>");
+            let host = DomainCapabilities::parse(&xml).unwrap();
+            [
+                Firmware::Uefi { secure_boot: false },
+                Firmware::Uefi { secure_boot: true },
+                Firmware::UefiWithoutKeys,
+            ]
+            .map(|firmware| host.has_firmware(firmware))
+        };
+        // As on Arch.
+        let features = "<firmwareFeatures supported='yes'>\
+                        <enum name='secureBoot'><value>yes</value><value>no</value></enum>\
+                        <enum name='enrolledKeys'><value>no</value></enum></firmwareFeatures>";
+        assert_eq!(host(features), [Some(true), Some(false), Some(true)]);
+        let features =
+            features.replace("<value>no</value></enum></", "<value>yes</value></enum></");
+        assert_eq!(host(&features), [Some(true), Some(true), Some(false)]);
+        assert_eq!(host(""), [None; 3]);
     }
 
     #[test]

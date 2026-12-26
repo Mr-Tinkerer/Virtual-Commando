@@ -64,7 +64,12 @@ const LIBOSINFO: &str = "http://libosinfo.org/xmlns/libvirt/domain/1.0";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Firmware {
     Bios,
-    Uefi { secure_boot: bool },
+    Uefi {
+        secure_boot: bool,
+    },
+    /// It can do Secure Boot, but has no keys. Until the guest or the user
+    /// adds them, it starts anything.
+    UefiWithoutKeys,
 }
 
 /// The processor that the guest sees.
@@ -656,13 +661,16 @@ impl DomainDef {
                 .find(|feature| feature.attribute("name") == Some(name))?
                 .attribute("enabled")
         };
-        let uefi = Firmware::Uefi {
-            secure_boot: match feature("secure-boot") {
-                // Without its keys, the firmware starts anything.
-                Some("yes") => feature("enrolled-keys") != Some("no"),
-                Some(_) => false,
-                None => os.get("loader@secure") == Some("yes"),
-            },
+        let can_be_secure = match feature("secure-boot") {
+            Some(enabled) => enabled == "yes",
+            None => os.get("loader@secure") == Some("yes"),
+        };
+        let uefi = if can_be_secure && feature("enrolled-keys") == Some("no") {
+            Firmware::UefiWithoutKeys
+        } else {
+            Firmware::Uefi {
+                secure_boot: can_be_secure,
+            }
         };
         match os.get("@firmware") {
             Some("efi") => Some(uefi),
@@ -689,17 +697,18 @@ impl DomainDef {
         }
         match firmware {
             Firmware::Bios => os.remove_attribute("firmware"),
-            Firmware::Uefi { secure_boot } => {
+            Firmware::Uefi { .. } | Firmware::UefiWithoutKeys => {
                 os.set_attribute("firmware", "efi");
-                let enabled = if secure_boot { "yes" } else { "no" };
-                let feature = |name| {
+                let has_keys = firmware == Firmware::Uefi { secure_boot: true };
+                let can_be_secure = has_keys || firmware == Firmware::UefiWithoutKeys;
+                let feature = |name, enabled| {
                     Element::new("feature")
-                        .with("@enabled", enabled)
+                        .with("@enabled", if enabled { "yes" } else { "no" })
                         .with("@name", name)
                 };
                 let choice = Element::new("firmware")
-                    .with_child(feature("enrolled-keys"))
-                    .with_child(feature("secure-boot"));
+                    .with_child(feature("enrolled-keys", has_keys))
+                    .with_child(feature("secure-boot", can_be_secure));
                 os.insert_in_order(choice, OS_ORDER);
                 if let Some(path) = new_nvram {
                     os.insert_in_order(Element::new("nvram").with("", &path), OS_ORDER);
@@ -1821,6 +1830,9 @@ mod tests {
         // The old file has keys that turn Secure Boot on.
         assert_eq!(domain.nvram(), Some("/a_VARS-2.fd"));
         assert_eq!(domain.nvram_template(), None);
+        domain.set_firmware(Firmware::UefiWithoutKeys);
+        assert_eq!(domain.firmware(), Some(Firmware::UefiWithoutKeys));
+        assert_eq!(domain.nvram(), Some("/a_VARS-3.fd"));
         domain.set_firmware(Firmware::Bios);
         assert_eq!(
             domain.element().find("os").unwrap().to_string(),
@@ -1838,6 +1850,11 @@ mod tests {
             firmware("<loader type='pflash' secure='yes'>/x</loader>"),
             uefi(true)
         );
+        // What libvirt stores for plain UEFI on Arch.
+        let no_keys = "<firmware><feature enabled='no' name='enrolled-keys'/>\
+                       <feature enabled='yes' name='secure-boot'/></firmware>\
+                       <loader type='pflash' secure='yes'>/x</loader>";
+        assert_eq!(firmware(no_keys), Some(Firmware::UefiWithoutKeys));
         assert_eq!(firmware("<loader>/hvmloader</loader>"), None);
         assert_eq!(firmware("<kernel>/vmlinuz</kernel>"), None);
     }

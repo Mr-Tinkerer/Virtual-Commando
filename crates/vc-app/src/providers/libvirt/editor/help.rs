@@ -50,6 +50,9 @@ pub fn firmware(firmware: &Option<Firmware>) -> String {
         Some(Firmware::Uefi { secure_boot: true }) => {
             gettext("Only starts systems with a trusted signature, such as Windows 11.")
         }
+        Some(Firmware::UefiWithoutKeys) => gettext(
+            "Could check signatures, but starts any system until you or the guest add keys to it.",
+        ),
         None => return gettext("Set in the XML"),
     };
     let warning =

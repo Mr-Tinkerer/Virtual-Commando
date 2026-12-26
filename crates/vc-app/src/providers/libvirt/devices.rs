@@ -505,6 +505,7 @@ pub fn firmware_name(firmware: Firmware) -> String {
         Firmware::Bios => "BIOS".into(),
         Firmware::Uefi { secure_boot: true } => gettext("UEFI · Secure Boot"),
         Firmware::Uefi { secure_boot: false } => "UEFI".into(),
+        Firmware::UefiWithoutKeys => gettext("UEFI · No Secure Boot Keys"),
     }
 }
 

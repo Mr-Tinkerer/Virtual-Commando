@@ -378,6 +378,27 @@ fn settings_change_while_the_vm_runs() {
     );
 }
 
+/// Whether libvirt can find one for a PC. Arch has none.
+fn has_firmware_with_keys() -> bool {
+    // A file in the first folder replaces the one with its name in the second.
+    let folders = ["/etc/qemu/firmware", "/usr/share/qemu/firmware"];
+    let mut files = std::collections::HashMap::new();
+    for file in folders
+        .iter()
+        .filter_map(|folder| std::fs::read_dir(folder).ok())
+    {
+        for file in file.flatten() {
+            let text = std::fs::read_to_string(file.path()).unwrap_or_default();
+            files.entry(file.file_name()).or_insert(text);
+        }
+    }
+    files.values().any(|text| {
+        ["\"flash\"", "\"x86_64\"", "\"enrolled-keys\""]
+            .iter()
+            .all(|part| text.contains(part))
+    })
+}
+
 /// Needs the UEFI images, and qemu-system-modules-spice on Ubuntu.
 #[test]
 #[ignore = "needs QEMU"]
@@ -389,11 +410,25 @@ fn qemu_accepts_what_the_forms_write() {
         vm: &vm,
         connection,
     };
+    let secure = Firmware::Uefi { secure_boot: true };
+    let has_keys = has_firmware_with_keys();
+    if !has_keys {
+        let id = vm.id();
+        let mut edit = block_on(settings.libvirt().edit(&id)).unwrap();
+        edit.definition.set_firmware(secure);
+        let error = block_on(settings.libvirt().apply_changes(&id, edit)).unwrap_err();
+        assert!(error.summary().contains("Secure Boot keys"), "{error:?}");
+        assert!(error.fix().is_some() && error.detail().is_some());
+    }
     for firmware in [
-        Firmware::Uefi { secure_boot: true },
-        Firmware::Uefi { secure_boot: false },
-        Firmware::Bios,
-    ] {
+        has_keys.then_some(secure),
+        Some(Firmware::UefiWithoutKeys),
+        Some(Firmware::Uefi { secure_boot: false }),
+        Some(Firmware::Bios),
+    ]
+    .into_iter()
+    .flatten()
+    {
         settings.edit_now(|vm| vm.set_firmware(firmware));
         let edit = block_on(settings.libvirt().edit(&vm.id())).unwrap();
         assert_eq!(edit.definition.firmware(), Some(firmware));
