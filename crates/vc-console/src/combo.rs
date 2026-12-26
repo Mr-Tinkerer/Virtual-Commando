@@ -6,7 +6,9 @@
 
 use std::fmt;
 
-use gtk::gdk::{self, Key, ModifierType};
+use gtk::gdk::{self, Key, ModifierType, prelude::*};
+
+use crate::keys;
 
 const MODIFIERS: [(&str, ModifierType); 4] = [
     ("<Control>", ModifierType::CONTROL_MASK),
@@ -71,6 +73,46 @@ impl KeyCombo {
         self.key.is_some() && *self == Self::new(modifiers, Some(key))
     }
 
+    /// Like `is_pressed`, but also if only another layout has the key there.
+    pub fn is_pressed_in_any_layout(
+        &self,
+        display: &gdk::Display,
+        key: Key,
+        keycode: u32,
+        modifiers: ModifierType,
+    ) -> bool {
+        self.is_pressed(key, modifiers)
+            || self.is_pressed_in_other_layout(display, keycode, modifiers)
+    }
+
+    /// Whether pressing the key with this code completes it, although the
+    /// active layout has no key for it. The Russian one has no "g", for example.
+    pub(crate) fn is_pressed_in_other_layout(
+        &self,
+        display: &gdk::Display,
+        keycode: u32,
+        modifiers: ModifierType,
+    ) -> bool {
+        let Some(key) = self.key.filter(|_| self.modifiers == modifiers) else {
+            return false;
+        };
+        let shift = modifiers & ModifierType::SHIFT_MASK;
+        let mappings = display.map_keyval(key).unwrap_or_default();
+        let places: Vec<(i32, u32)> = mappings
+            .iter()
+            .map(|mapping| (mapping.group(), mapping.keycode()))
+            // Not those that need another level, such as AltGr.
+            .filter(|(group, keycode)| {
+                display
+                    .translate_key(*keycode, shift, *group)
+                    .is_some_and(|(typed, ..)| typed.to_lower() == key)
+            })
+            .collect();
+        let keyboard = display.default_seat().and_then(|seat| seat.keyboard());
+        let active = keyboard.map(|keyboard| keyboard.active_layout_index());
+        is_place_of(key, keycode, &places, active)
+    }
+
     /// Which modifier a key is.
     pub fn modifier(key: Key) -> Option<ModifierType> {
         modifier(key)
@@ -103,6 +145,21 @@ impl fmt::Display for KeyCombo {
         }
         f.write_str(self.key.and_then(|key| key.name()).as_deref().unwrap_or(""))
     }
+}
+
+/// Whether the key with this code stands for `key`, which has these places
+/// (layout and key code) in the keymap. If the active layout has it, only what
+/// the key types counts, so that the VM gets all others.
+fn is_place_of(key: Key, keycode: u32, places: &[(i32, u32)], active: Option<i32>) -> bool {
+    if places.iter().any(|(layout, _)| Some(*layout) == active) {
+        return false;
+    }
+    if places.is_empty() {
+        // The user has no layout with Latin letters at all.
+        let letter = keys::us_letter(keys::from_gtk(keycode));
+        return letter.is_some() && letter == key.to_unicode();
+    }
+    places.iter().any(|(_, place)| *place == keycode)
 }
 
 /// Which modifier a key is.
@@ -215,6 +272,29 @@ mod tests {
                 .unwrap()
                 .is_pressed(Key::Alt_L, CTRL_ALT)
         );
+    }
+
+    /// The places are those of the layouts "us,ru,de".
+    #[test]
+    fn a_layout_without_the_key_uses_the_place_in_another() {
+        let g = [(0, 42), (2, 42)];
+        assert!(is_place_of(Key::g, 42, &g, Some(1)));
+        assert!(!is_place_of(Key::g, 43, &g, Some(1)));
+        // Recorded with the Russian layout, and pressed with the US one.
+        assert!(is_place_of(Key::Cyrillic_pe, 42, &[(1, 42)], Some(0)));
+        // The German layout has its own "z". The "z" of the US one is its "y".
+        let z = [(0, 52), (2, 29)];
+        assert!(!is_place_of(Key::z, 52, &z, Some(2)));
+        assert!(!is_place_of(Key::z, 29, &z, Some(0)));
+    }
+
+    #[test]
+    fn letters_have_a_place_without_any_latin_layout() {
+        assert!(is_place_of(Key::g, 42, &[], Some(0)));
+        assert!(!is_place_of(Key::g, 43, &[], Some(0)));
+        assert!(!is_place_of(Key::Cyrillic_pe, 42, &[], Some(0)));
+        // A key that has no letter on a US keyboard.
+        assert!(!is_place_of(Key::VoidSymbol, 36, &[], Some(0)));
     }
 
     #[test]

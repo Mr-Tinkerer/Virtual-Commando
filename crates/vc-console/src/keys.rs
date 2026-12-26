@@ -41,6 +41,17 @@ pub fn text_key(key: u32) -> Option<bool> {
     }
 }
 
+/// The letter that a US keyboard has on a key.
+pub fn us_letter(key: u32) -> Option<char> {
+    let (first, letters) = match key {
+        16..=25 => (16, "qwertyuiop"),
+        30..=38 => (30, "asdfghjkl"),
+        44..=50 => (44, "zxcvbnm"),
+        _ => return None,
+    };
+    letters.chars().nth((key - first) as usize)
+}
+
 /// `None` for keys that no PC keyboard has.
 pub fn scancode(key: u32) -> Option<u32> {
     let code = SCANCODES.get(key as usize).copied()?;
@@ -96,6 +107,11 @@ mod tests {
         assert_eq!(scancode(KEY_DELETE), Some(0x153));
         assert_eq!(scancode(KEY_PRINT), Some(0x137));
         assert_eq!(scancode(KEY_F[11]), Some(0x58));
+        assert_eq!(
+            [16, 34, 50].map(us_letter),
+            [Some('q'), Some('g'), Some('m')]
+        );
+        assert_eq!([26, 28].map(us_letter), [None; 2]);
         assert_eq!(scancode(0), None);
         assert_eq!(scancode(5000), None);
     }

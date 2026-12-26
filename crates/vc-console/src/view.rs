@@ -574,11 +574,18 @@ impl ConsoleView {
                 imp.modifiers.borrow_mut().reset();
             }
             imp.modifiers.borrow_mut().press(keycode, key);
-            if self.run_shortcut(|combo| combo.is_pressed(key, modifiers)) {
+            let display = self.display();
+            // What the key types comes first, if two shortcuts are on one key.
+            if self.run_shortcut(|combo| combo.is_pressed(key, modifiers))
+                || self.run_shortcut(|combo| {
+                    combo.is_pressed_in_other_layout(&display, keycode, modifiers)
+                })
+            {
                 return glib::Propagation::Stop;
             }
             let mut reserved = imp.reserved.borrow().clone().into_iter();
-            if reserved.any(|combo| combo.is_pressed(key, modifiers))
+            if reserved
+                .any(|combo| combo.is_pressed_in_any_layout(&display, key, keycode, modifiers))
                 || !self.takes_key(key, modifiers)
             {
                 return glib::Propagation::Proceed;
