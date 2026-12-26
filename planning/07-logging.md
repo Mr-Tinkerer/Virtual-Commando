@@ -96,7 +96,7 @@ Not a step: moving the pointer, typing in a search field, selecting a row, resiz
 - **What the user types into a VM, the clipboard and the screen** (from M6 on).
 - **Notes and descriptions of a VM.** Only that they changed.
 - **Environment variables and the command lines of other processes.**
-- **What a VM gives to its guest at the start:** the kernel arguments, the OEM strings of SMBIOS and the texts of `fw_cfg`. They can hold passwords. When QEMU's log is copied, they are replaced with `(left out)` (`without_secrets` in `qemu_log.rs`), and the change list of the editor only says that they changed, as it does for arguments and variables that are passed to QEMU.
+- **What a VM gives to its guest at the start:** the kernel arguments, the OEM strings of SMBIOS and the texts of `fw_cfg`. They can hold passwords. When QEMU's log is copied, they are replaced with `(left out)` (`without_secrets` in `qemu_log.rs`), and the change list of the editor only says that they changed, as it does for arguments and variables that are passed to QEMU. The values of those are left out of QEMU's log too. The log does not show which arguments are from the user, so if libvirt says that there are some (`tainted: custom-argv`), the values of all arguments after `-nodefaults` are left out. Those for the machine, the processor and the memory come before it and stay.
 
 There is one deliberate exception, and it is not in the log: the memory dump of a crash (section 6.1). It has everything that was in the app's memory, so it can hold all of the above. It is only saved when the user chooses it for that report.
 
