@@ -428,15 +428,25 @@ pub fn undo(old: &DomainDef, current: &mut DomainDef, change: &Change, paths: Op
         .collect();
     match &change.item {
         Item::Setting(name) => {
-            let single = |domain: &DomainDef| domain.element().all(name).count() == 1;
             let simple = values.iter().all(|value| !value.path.contains('['));
-            if !name.starts_with('@') && single(old) && single(current) && simple {
-                if let Some(element) = current.element_mut().find_mut(name) {
-                    let old = old.element().find(name);
-                    let old = old.expect("there is exactly one");
-                    values
-                        .iter()
-                        .for_each(|value| put_back(old, element, value));
+            if (paths.is_some() || simple) && has_parts(old, current, name) {
+                let empty = Element::new(name);
+                let old = old.element().find(name);
+                let root = current.element_mut();
+                let is_new = root.find(name).is_none();
+                if is_new {
+                    root.insert_in_order(empty.clone(), DOMAIN_ORDER);
+                }
+                let element = root.find_or_add(name);
+                for value in &values {
+                    match old {
+                        Some(old) if !is_new => put_back(old, element, value),
+                        // Half of a `vcpupin` would not be valid.
+                        _ => put_back_child(old.unwrap_or(&empty), element, &value.path),
+                    }
+                }
+                if old.is_none() && element.is_empty() {
+                    root.remove(name);
                 }
             } else {
                 copy_setting(old, current, name);
@@ -531,16 +541,29 @@ fn needs_other_address(old: &Element, current: &Element, path: &str) -> bool {
     }
 }
 
+/// Whether single values of a setting can go back. If one side does not have
+/// it, that only works for an element that just holds others, such as
+/// `features`. Others need their attributes or text to be valid.
+fn has_parts(old: &DomainDef, current: &DomainDef, name: &str) -> bool {
+    let list = |domain: &DomainDef| domain.element().all(name).cloned().collect::<Vec<_>>();
+    match (list(old).as_slice(), list(current).as_slice()) {
+        ([_], [_]) => true,
+        ([only], []) | ([], [only]) => {
+            only.attributes().next().is_none() && only.text().trim().is_empty()
+        }
+        _ => false,
+    }
+}
+
 fn put_back(old: &Element, current: &mut Element, value: &ValueChange) {
     let path = value.path.as_str();
+    if put_back_by_key(old, current, path) {
+        return;
+    }
     let is_text = !path.is_empty() && !path.contains('@');
     // Elements that come in numbers or have no value go back as a whole.
     if path.contains('[') || (is_text && current.get(path).or(old.get(path)).is_none()) {
-        let name = &path[..path.find(['/', '@', '[']).unwrap_or(path.len())];
-        current.remove_all(|child| child.name() == name);
-        for child in old.all(name) {
-            current.push(child.clone());
-        }
+        put_back_child(old, current, path);
     } else if matches!(old.name(), "memory" | "currentMemory") && path.is_empty() {
         // The text only makes sense with its unit.
         current.put(old.clone());
@@ -551,6 +574,50 @@ fn put_back(old: &Element, current: &mut Element, value: &ValueChange) {
         }
         current.set(path, value.old.as_deref());
     }
+}
+
+/// Puts back everything in the direct children that `path` starts with.
+fn put_back_child(old: &Element, current: &mut Element, path: &str) {
+    let name = &path[..path.find(['/', '@', '[']).unwrap_or(path.len())];
+    current.remove_all(|child| child.name() == name);
+    for child in old.all(name) {
+        current.push(child.clone());
+    }
+}
+
+/// Puts back the one element that a path such as `feature[acpi]@policy` is
+/// about, and leaves the others of its name alone. Returns whether the path has
+/// a key like that.
+fn put_back_by_key(old: &Element, current: &mut Element, path: &str) -> bool {
+    let Some((start, (key, _))) = path
+        .split_once('[')
+        .and_then(|(start, rest)| Some((start, rest.split_once(']')?)))
+    else {
+        return false;
+    };
+    let (parent, name) = start.rsplit_once('/').unwrap_or(("", start));
+    let is_it = |child: &Element| child.name() == name && element_key(child) == Some(key);
+    let old_parent = old.find(parent);
+    let wanted: Vec<_> = old_parent
+        .into_iter()
+        .flat_map(Element::elements)
+        .filter(|child| is_it(child))
+        .cloned()
+        .collect();
+    let is_there = |parent: &Element| parent.elements().any(is_it);
+    if wanted.is_empty() && !current.find(parent).is_some_and(is_there) {
+        // Already gone, or the number of an element without a key.
+        return matches!(name, "feature" | "timer");
+    }
+    let element = current.find_or_add(parent);
+    element.remove_all(is_it);
+    for child in wanted {
+        element.push(child);
+    }
+    if old_parent.is_none() && element.is_empty() {
+        current.remove_options([parent]);
+    }
+    true
 }
 
 /// The values of a device, each as if it was only in the running VM.
@@ -684,6 +751,15 @@ fn flatten(element: &Element) -> Values {
     values
 }
 
+/// What tells an element from others of the same name.
+fn element_key(element: &Element) -> Option<&str> {
+    match element.name() {
+        "feature" | "timer" => element.attribute("name"),
+        "cell" => element.attribute("id"),
+        _ => None,
+    }
+}
+
 fn flatten_into(element: &Element, path: &str, values: &mut Values) {
     let before = values.len();
     let size = matches!(element.name(), "memory" | "currentMemory" | "maxMemory")
@@ -702,12 +778,7 @@ fn flatten_into(element: &Element, path: &str, values: &mut Values) {
     let mut counts: HashMap<String, usize> = HashMap::new();
     for child in element.elements() {
         let mut step = child.name().to_owned();
-        let key = match child.name() {
-            "feature" | "timer" => child.attribute("name"),
-            "cell" => child.attribute("id"),
-            _ => None,
-        };
-        if let Some(key) = key {
+        if let Some(key) = element_key(child) {
             step += &format!("[{key}]");
         }
         let count = counts.entry(step.clone()).or_insert(0);
@@ -1321,6 +1392,107 @@ mod tests {
         left.retain(|change| !is_address(&change.values));
         assert_eq!(describe(&left), [""; 0]);
         assert_eq!(old.disks().count(), new.disks().count());
+    }
+
+    /// Undoes only `paths` of the setting `name`, and returns what is left.
+    fn undo_part(old: &str, new: &str, name: &str, paths: &[&str]) -> Vec<String> {
+        let vm = |content| DomainDef::parse(format!("<domain>{content}</domain>")).unwrap();
+        let (old, mut new) = (vm(old), vm(new));
+        let changes = diff(&old, &new);
+        let is_it = |change: &&Change| change.item == Item::Setting(name.into());
+        let change = changes.iter().find(is_it).unwrap();
+        undo(&old, &mut new, change, Some(paths));
+        // Libvirt would see an empty element that is left over.
+        assert!(!new.to_string().contains("<firmware/>"), "{new}");
+        describe(&diff(&old, &new))
+    }
+
+    #[test]
+    fn undoing_the_firmware_leaves_the_rest_of_os_alone() {
+        let bios = "<os><type machine='q35'>hvm</type><boot dev='hd'/></os>";
+        let uefi = "<os firmware='efi'><type machine='pc'>hvm</type>\
+                    <firmware><feature enabled='yes' name='enrolled-keys'/>\
+                    <feature enabled='yes' name='secure-boot'/></firmware>\
+                    <loader secure='yes'/><bootmenu enable='yes'/></os>";
+        let paths = ["@firmware", "firmware", "loader", "nvram"];
+        assert_eq!(
+            undo_part(bios, uefi, "os", &paths),
+            [
+                "os: type@machine q35 → pc",
+                "os: boot@dev hd → -",
+                "os: bootmenu@enable - → yes",
+            ]
+        );
+        assert_eq!(
+            undo_part(uefi, bios, "os", &paths),
+            [
+                "os: type@machine pc → q35",
+                "os: bootmenu@enable yes → -",
+                "os: boot@dev - → hd",
+            ]
+        );
+    }
+
+    #[test]
+    fn undoing_one_feature_leaves_the_others_alone() {
+        let old = "<cpu mode='custom'><model>Nehalem</model>\
+                   <feature policy='require' name='a'/><feature policy='require' name='b'/></cpu>";
+        let new = "<cpu mode='custom'><model>Haswell</model>\
+                   <feature policy='disable' name='a'/><feature policy='require' name='c'/></cpu>";
+        let all = [
+            "cpu: model Nehalem → Haswell",
+            "cpu: feature[a]@policy require → disable",
+            "cpu: feature[b]@policy require → -",
+            "cpu: feature[b]@name b → -",
+            "cpu: feature[c]@policy - → require",
+            "cpu: feature[c]@name - → c",
+        ];
+        for (path, gone) in [
+            ("feature[a]@policy", 1..2),
+            ("feature[b]@policy", 2..4),
+            ("feature[c]@name", 4..6),
+        ] {
+            let mut left = all.to_vec();
+            left.drain(gone);
+            assert_eq!(undo_part(old, new, "cpu", &[path]), left, "{path}");
+        }
+        let left = undo_part(old, new, "cpu", &["feature"]);
+        assert_eq!(left, ["cpu: model Nehalem → Haswell"]);
+
+        let cells = |first: u8, second: u8| {
+            format!(
+                "<cpu><numa><cell id='0' memory='{first}'/>\
+                 <cell id='1' memory='{second}'/></numa></cpu>"
+            )
+        };
+        assert_eq!(
+            undo_part(&cells(1, 2), &cells(3, 4), "cpu", &["numa/cell[1]@memory"]),
+            ["cpu: numa/cell[0]@memory 1 → 3"]
+        );
+    }
+
+    #[test]
+    fn a_part_of_a_new_setting_can_be_undone() {
+        let features = "<features><acpi/><smm state='on'/></features>";
+        let left = undo_part("", features, "features", &["smm"]);
+        assert_eq!(left, ["features: acpi - → "]);
+        let left = undo_part(features, "", "features", &["smm"]);
+        assert_eq!(left, ["features: acpi  → -"]);
+        let smm = "<features><smm state='on'/></features>";
+        assert_eq!(undo_part("", smm, "features", &["smm"]), [""; 0]);
+        // Libvirt refuses a pin without its CPUs.
+        let tune = "<cputune><shares>9</shares><vcpupin vcpu='0' cpuset='1'/></cputune>";
+        for (old, new, left) in [("", tune, "- → 9"), (tune, "", "9 → -")] {
+            assert_eq!(
+                undo_part(old, new, "cputune", &["vcpupin@cpuset"]),
+                [format!("cputune: shares {left}")]
+            );
+        }
+        // Without its type, libvirt would refuse the rest.
+        let sysinfo = "<sysinfo type='smbios'><oemStrings><entry>a</entry></oemStrings></sysinfo>";
+        for (old, new) in [("", sysinfo), (sysinfo, "")] {
+            assert_eq!(undo_part(old, new, "sysinfo", &["@type"]), [""; 0]);
+        }
     }
 
     #[test]
