@@ -23,6 +23,7 @@ use crate::logging::steps::{self, N_, Step};
 use crate::logging::view::{self, Filter, Mode, Row};
 use crate::logging::{self, Record, Run};
 use crate::report_dialog::VcReportDialog;
+use crate::widgets::let_text_shrink;
 use crate::{errors, settings};
 
 pub use row::step_text;
@@ -57,6 +58,9 @@ mod imp {
         pub library: OnceCell<Rc<Library>>,
         pub start: gtk::DropDown,
         pub end: gtk::Box,
+        pub report: gtk::Button,
+        /// Has Save Report when there is no room for the button.
+        pub report_menu: gio::Menu,
         pub modes: adw::ToggleGroup,
         pub vms: gtk::DropDown,
         pub search: gtk::SearchEntry,
@@ -177,6 +181,7 @@ impl VcLogsPage {
             .set_model(Some(&gtk::StringList::new(&[&gettext("This session")])));
         imp.start
             .set_tooltip_text(Some(&gettext("Choose the session")));
+        let_text_shrink(&imp.start);
         imp.runs.replace(vec![None]);
         imp.start.connect_selected_notify(glib::clone!(
             #[weak(rename_to = page)]
@@ -188,20 +193,13 @@ impl VcLogsPage {
             .icon_name("document-save-symbolic")
             .label(gettext("Save _Report…"))
             .use_underline(true)
+            .can_shrink(true)
             .build();
-        let report = gtk::Button::builder().child(&content).build();
-        report.connect_clicked(glib::clone!(
-            #[weak(rename_to = page)]
-            self,
-            move |_| {
-                Step::new("logs.report", N_("Open Save Report")).run(|| {
-                    let library = page.imp().library.get().expect("set by new()");
-                    VcReportDialog::new(library, page.run()).present(Some(&page));
-                });
-            }
-        ));
+        imp.report.set_child(Some(&content));
+        imp.report.set_action_name(Some("logs.report"));
 
         let menu = gio::Menu::new();
+        menu.append_section(None, &imp.report_menu);
         let first = gio::Menu::new();
         first.append(
             Some(&gettext("_Detailed Logging")),
@@ -219,7 +217,7 @@ impl VcLogsPage {
             .build();
 
         imp.end.set_spacing(6);
-        imp.end.append(&report);
+        imp.end.append(&imp.report);
         imp.end.append(&more);
 
         let actions = gio::SimpleActionGroup::new();
@@ -233,6 +231,12 @@ impl VcLogsPage {
             ));
             actions.add_action(&action);
         };
+        add("report", |page| {
+            Step::new("logs.report", N_("Open Save Report")).run(|| {
+                let library = page.imp().library.get().expect("set by new()");
+                VcReportDialog::new(library, page.run()).present(Some(page));
+            });
+        });
         add("open-folder", |page| {
             Step::new("logs.open-folder", N_("Open the log folder")).run(|| page.open_folder());
         });
@@ -246,6 +250,21 @@ impl VcLogsPage {
         // The buttons are in the header bar, which is not inside this page.
         imp.end.insert_action_group("logs", Some(&actions));
         self.insert_action_group("logs", Some(&actions));
+    }
+
+    /// In a very narrow window, Save Report moves into the menu.
+    pub fn set_tight(&self, is_tight: bool) {
+        let imp = self.imp();
+        if imp.report.is_visible() != is_tight {
+            return;
+        }
+        imp.report.set_visible(!is_tight);
+        if is_tight {
+            let text = gettext("Save _Report…");
+            imp.report_menu.append(Some(&text), Some("logs.report"));
+        } else {
+            imp.report_menu.remove_all();
+        }
     }
 
     fn set_up_toolbar(&self) {
@@ -272,6 +291,7 @@ impl VcLogsPage {
             }
         ));
 
+        let_text_shrink(&imp.vms);
         imp.vms.set_tooltip_text(Some(&gettext("Only show one VM")));
         imp.vms.connect_selected_notify(glib::clone!(
             #[weak(rename_to = page)]

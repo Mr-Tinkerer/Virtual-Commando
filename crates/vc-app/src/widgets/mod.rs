@@ -67,6 +67,31 @@ pub fn while_mapped<W: IsA<gtk::Widget>>(widget: &W, every: Duration, read: impl
     });
 }
 
+/// Lets a dropdown of texts cut off the chosen one where it has no room. By
+/// default, it is always as wide as that text. Its list still shows all of it.
+/// Called once, right after the widget was created.
+pub fn let_text_shrink(dropdown: &gtk::DropDown) {
+    dropdown.set_list_factory(dropdown.factory().as_ref());
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_setup(|_, item| {
+        let item = item.downcast_ref::<gtk::ListItem>().expect("a list item");
+        let label = gtk::Label::builder()
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .xalign(0.0)
+            .build();
+        item.set_child(Some(&label));
+    });
+    factory.connect_bind(|_, item| {
+        let item = item.downcast_ref::<gtk::ListItem>().expect("a list item");
+        let text = item.item().and_downcast::<gtk::StringObject>();
+        let label = item.child().and_downcast::<gtk::Label>();
+        if let (Some(text), Some(label)) = (text, label) {
+            label.set_label(&text.string());
+        }
+    });
+    dropdown.set_factory(Some(&factory));
+}
+
 /// Colors a dot or pill.
 pub fn set_status_class(widget: &impl IsA<gtk::Widget>, status: Status) {
     set_dot_class(widget, status.css_class());

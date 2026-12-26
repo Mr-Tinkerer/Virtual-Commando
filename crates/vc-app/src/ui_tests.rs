@@ -6,6 +6,7 @@
 
 mod console;
 mod detached;
+mod header;
 mod logs;
 mod password;
 mod vm_actions;

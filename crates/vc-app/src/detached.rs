@@ -41,7 +41,6 @@ impl VcMainView {
                 adw::LengthUnit::Sp,
             )));
         imp.tab_bar.set_autohide(true);
-        imp.attach_button.set_visible(true);
         view.set_up();
         for property in ["n-pages", "is-transferring-page"] {
             imp.tab_view.connect_notify_local(

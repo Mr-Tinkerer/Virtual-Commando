@@ -32,6 +32,8 @@ mod imp {
     #[template(resource = "/io/github/Mr_Tinkerer/VirtualCommando/main-view.ui")]
     pub struct VcMainView {
         #[template_child]
+        pub breakpoints: TemplateChild<adw::BreakpointBin>,
+        #[template_child]
         pub toasts: TemplateChild<adw::ToastOverlay>,
         #[template_child]
         pub root: TemplateChild<gtk::Stack>,
@@ -65,7 +67,11 @@ mod imp {
         pub first_run: TemplateChild<VcFirstRun>,
         #[template_child]
         pub narrow: TemplateChild<adw::Breakpoint>,
+        #[template_child]
+        pub tight: TemplateChild<adw::Breakpoint>,
 
+        /// Without any title, the header bar shows that of the window.
+        pub no_title: adw::Bin,
         /// The tab whose console fills the screen.
         pub fullscreen: RefCell<Option<VcTab>>,
         pub library: OnceCell<Rc<Library>>,
@@ -403,6 +409,12 @@ impl VcMainView {
                 view.update_header();
             }
         ));
+        imp.breakpoints
+            .connect_current_breakpoint_notify(glib::clone!(
+                #[weak(rename_to = view)]
+                self,
+                move |_| view.update_header()
+            ));
         imp.split_view.connect_show_sidebar_notify(glib::clone!(
             #[weak(rename_to = view)]
             self,
@@ -425,6 +437,18 @@ impl VcMainView {
             && !self.is_detached()
             && !self.is_fullscreen()
             && settings::app().boolean("show-sidebar")
+    }
+
+    /// Whether the window is so narrow that the header bar has no room for
+    /// everything, even without the view switcher.
+    fn is_tight(&self) -> bool {
+        let imp = self.imp();
+        imp.breakpoints.current_breakpoint().as_ref() == Some(&*imp.tight)
+    }
+
+    /// Whether the window of a VM's tab leaves some buttons to the menu.
+    pub fn has_buttons_in_menu(&self) -> bool {
+        self.is_tight() && self.is_detached()
     }
 
     pub fn tabs(&self) -> Vec<(adw::TabPage, VcTab)> {
@@ -572,8 +596,19 @@ impl VcMainView {
             return;
         };
         let is_narrow = imp.split_view.is_collapsed();
-        imp.header
-            .set_title_widget(Some(&tab.title_widget(is_narrow)));
+        let is_tight = self.is_tight();
+        let logs = tab.logs_page();
+        if let Some(page) = &logs {
+            page.set_tight(is_tight);
+        }
+        let mut title = tab.title_widget(is_narrow);
+        // The tab bar has the name of a VM too, but it hides in the window of a
+        // single tab. The Logs page needs the room to choose the session.
+        let is_named_below = tab.vm().is_some() && !self.is_detached();
+        if is_tight && (is_named_below || logs.is_some()) {
+            title = imp.no_title.clone().upcast();
+        }
+        imp.header.set_title_widget(Some(&title));
         imp.header_start.set_child(tab.start_widget().as_ref());
         imp.header_end.set_child(tab.end_widget().as_ref());
         // The shortcuts must not reach a VM behind the welcome page.
@@ -583,8 +618,12 @@ impl VcMainView {
             _ => None,
         };
         imp.vm_menu.set_visible(vm.is_some());
+        // The menu of the VM has both then.
+        let in_menu = self.has_buttons_in_menu() && vm.is_some();
+        imp.attach_button
+            .set_visible(self.is_detached() && !in_menu);
         imp.settings_button
-            .set_visible(vm.is_some() && self.has_window_action("vm-settings"));
+            .set_visible(vm.is_some() && !in_menu && self.has_window_action("vm-settings"));
         self.use_vm(vm);
 
         let vm_page = tab.vm_page();

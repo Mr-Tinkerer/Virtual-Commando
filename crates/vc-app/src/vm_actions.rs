@@ -451,6 +451,11 @@ pub fn menu(vm: &VcVm, view: &VcMainView, is_open: bool) -> gio::Menu {
         open.append(Some(&gettext("_Open in New Tab")), Some("vm.open"));
         menu.append_section(None, &open);
         menu.append_section(None, &power_that_fits(vm));
+    } else if view.has_buttons_in_menu() {
+        let window = gio::Menu::new();
+        let text = gettext("Move _Back to Main Window");
+        window.append(Some(&text), Some("win.attach-tab"));
+        menu.append_section(None, &window);
     }
 
     let edit = gio::Menu::new();

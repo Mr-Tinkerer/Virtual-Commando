@@ -214,7 +214,7 @@ A tab like Networks and Storage. There are five ways to it:
 - **Earlier runs** are in the dropdown on the left. A run that didn't end properly is marked there.
 - **New lines appear at the bottom,** and the page follows them unless the user has scrolled up.
 - **Right-click or Ctrl+C** copies the chosen lines as they are in the file.
-- **Menu:** Detailed Logging, Open Log Folder, Delete Logs…
+- **Menu:** Detailed Logging, Open Log Folder, Delete Logs…, and Save Report where the window is too narrow for its button.
 - Times are in the user's time zone.
 - The English title in the file is also the key of its translation, so an unknown one, from another version, is shown as it is. `action` only picks the icon.
 - It is a `GtkListView`, with files read and parsed on a worker thread, because "Everything" can have tens of thousands of rows.

@@ -130,3 +130,11 @@ New entries go to the end of their section. A bug squash marathon has a section 
   2. The desktop of the guest should show. If not, there must be a banner that says to turn off OpenGL, and no silent black screen.
   3. In both cases, search the log for "The guest draws with OpenGL" and the lines about the picture after it, and add them to #40. They have the modifier, the planes, the versions, and `step` if something failed.
   4. If the screen is black without a banner, write that into #40 too. Then the driver gives out an empty picture without an error.
+
+### #11 · The tab header does not fit into a 360 px wide window
+
+- **Issue:** With minimize, maximize and close buttons, the header of a VM tab needed 414 px, but the window can be 360 px wide. The right edge with the close button was cut off. The Logs page needed 569 px, and more with the name of an earlier session. The page of a connection that failed needed 400 px.
+- **Cause:** There was only one narrow layout, for less than 900 px (700 px in a detached window), and nobody had added up what it needs with three window buttons. A `GtkDropDown` is always as wide as the chosen text. The three buttons under "Could Not Connect" could not wrap.
+- **Fix:** A second breakpoint at 450 px (`tight` in `main-view.blp`). Below it, a VM tab in the main window has no title, because the tab has the name. A detached VM keeps the title, and VM Settings and Move Back to Main Window are in its "⋮" menu. The Logs page has no title, and Save Report is in its menu. The dropdowns of the Logs page cut off long texts (`let_text_shrink`), but their lists show all of it. The buttons of the failed connection wrap.
+- **Checked:** Two new widget tests measure every kind of tab in both kinds of windows with three window buttons and long names. They fail without the fix. In the running app on Xvfb with openbox, 360 px wide: all tabs, the welcome page, the sidebar, and detached windows of a VM and of the Logs page, with their menus, most of it in both light and dark. Save Report, Settings and Move Back were used from there. GTK no longer logs the warning.
+- **Left for a person:** Larger text. Set the desktop's text size to 125 % or more, make the window as narrow as possible, and look at a VM tab and the Logs page.

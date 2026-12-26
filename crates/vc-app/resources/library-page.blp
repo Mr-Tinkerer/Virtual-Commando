@@ -225,9 +225,10 @@ template $VcLibraryPage: Adw.Bin {
         child: Adw.StatusPage failed {
           icon-name: "network-error-symbolic";
 
-          child: Box {
-            halign: center;
-            spacing: 12;
+          child: Adw.WrapBox {
+            align: 0.5;
+            child-spacing: 12;
+            line-spacing: 12;
 
             Button fix {
               label: _("_Fix…");
