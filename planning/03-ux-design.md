@@ -243,6 +243,7 @@ An `AdwDialog` with an `AdwNavigationView` inside, four pages: **Install source 
 - An amber dot marks a changed row, and its tooltip says when the change applies. The help text of the row stays. For a list, it explains the option that is chosen.
 - The firmware is BIOS, UEFI, "UEFI · Secure Boot" or "UEFI · No Secure Boot Keys". The last one supports Secure Boot, but starts any system until someone adds keys, so it never gets the name of the third. Kinds that the host has no image for are grey. libvirt only tells since 12.1. With an older one, Apply says what is missing.
 - vCPUs and memory have a slider below the number. It ends at what the host has.
+- A guest can leave vCPUs switched off that it gets while it runs, and libvirt cannot tell without the guest agent. So a row below the number says so and how to turn them on, as soon as more are chosen for a running VM, and until it shuts down. It does not show when the new number waits for the shutdown.
 - A new disk, or another image for a disk, gets `discard='unmap'` if the image is on an SSD of this computer. Disks that a VM already has keep their setting, and the help text says when "unmap" is a good choice.
 - Another image format asks first, because it does not convert the image, and the wrong one can destroy data.
 - The list of images marks the one in use and scrolls to it. While it is open, it reads the storage pools again every 3 seconds, because libvirt has no events for new files. A slow pool gets longer breaks. A Refresh button does it at once.

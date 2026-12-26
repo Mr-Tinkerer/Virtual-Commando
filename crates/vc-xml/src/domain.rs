@@ -800,6 +800,17 @@ impl DomainDef {
             .unwrap_or_else(|| self.max_vcpus())
     }
 
+    /// Whether a running VM got vCPUs after it started. libvirt lists each vCPU
+    /// then, and only those can be taken away again.
+    pub fn has_added_vcpus(&self) -> bool {
+        let list = self.element().find("vcpus");
+        list.is_some_and(|list| {
+            list.elements().any(|vcpu| {
+                vcpu.get("@enabled") == Some("yes") && vcpu.get("@hotpluggable") == Some("yes")
+            })
+        })
+    }
+
     /// `max` is at least `current`, and both are at least 1.
     pub fn set_vcpus(&mut self, current: u32, max: u32) {
         let current = current.max(1);
@@ -1901,6 +1912,22 @@ mod tests {
         ));
         domain.set_vcpus(6, 2);
         assert_eq!((domain.vcpus(), domain.max_vcpus()), (6, 6));
+    }
+
+    #[test]
+    fn added_vcpus_are_found() {
+        let has_added = |second: &str| {
+            domain(&format!(
+                "<vcpu current='2'>3</vcpu><vcpus>\
+                 <vcpu id='0' enabled='yes' hotpluggable='no' order='1'/>\
+                 <vcpu id='1' {second}/>\
+                 <vcpu id='2' enabled='no' hotpluggable='yes'/></vcpus>"
+            ))
+            .has_added_vcpus()
+        };
+        assert!(has_added("enabled='yes' hotpluggable='yes' order='2'"));
+        assert!(!has_added("enabled='yes' hotpluggable='no' order='2'"));
+        assert!(!domain("<vcpu current='2'>4</vcpu>").has_added_vcpus());
     }
 
     #[test]

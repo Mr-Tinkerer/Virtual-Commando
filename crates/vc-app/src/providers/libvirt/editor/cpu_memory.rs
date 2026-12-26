@@ -63,6 +63,7 @@ pub fn cpu(form: &Rc<Form>, editor: &VcHardwareEditor) {
         },
         |count| count.to_string(),
     );
+    added_hint(form);
     let max = form.number(
         &gettext("Maximum"),
         &gettext("What it can get without shutting down"),
@@ -89,6 +90,35 @@ pub fn cpu(form: &Rc<Form>, editor: &VcHardwareEditor) {
     form.group(&gettext("Model"), "");
     model(form, editor);
     topology(form, limit);
+}
+
+/// Turns on every vCPU of a Linux guest.
+const TURN_ON: &str = "echo 1 | sudo tee /sys/devices/system/cpu/cpu[1-9]*/online";
+
+/// Without the guest agent, libvirt cannot tell whether the guest uses vCPUs that it
+/// got while it runs.
+fn added_hint(form: &Rc<Form>) {
+    let text = gettext(
+        "If the guest does not use them, shut the virtual machine down and start it again, or turn them on in the guest. On Linux, this command does that:",
+    );
+    let row = adw::ActionRow::builder()
+        .title(gettext("The guest may leave added vCPUs switched off"))
+        .use_markup(false)
+        .subtitle(format!("{text}\n{TURN_ON}"))
+        .subtitle_selectable(true)
+        .build();
+    row.add_prefix(
+        &gtk::Image::builder()
+            .icon_name("dialog-information-symbolic")
+            .accessible_role(gtk::AccessibleRole::Presentation)
+            .build(),
+    );
+    form.on_update(glib::clone!(
+        #[weak]
+        row,
+        move |editor| row.set_visible(editor.adds_vcpus())
+    ));
+    form.add(&row);
 }
 
 /// Which kind of processor, without its name.

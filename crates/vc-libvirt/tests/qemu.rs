@@ -507,6 +507,7 @@ fn settings_change_while_the_vm_runs() {
     block_on(connection.power(&id, PowerAction::Start)).unwrap();
     model.wait_for_state(&id, VmState::Running);
     assert_eq!(pending(&model, &id), [""; 0]);
+    assert!(!settings.live().has_added_vcpus());
 
     // Removable media.
     let set_media = |vm: &mut DomainDef, source: Option<&DiskSource>| {
@@ -530,6 +531,7 @@ fn settings_change_while_the_vm_runs() {
     });
     let live = settings.live();
     assert_eq!((live.title(), live.vcpus()), (Some("Hot"), 3));
+    assert!(live.has_added_vcpus());
     assert!(!live.interfaces().next().unwrap().link_up());
 
     // New devices.
@@ -621,6 +623,7 @@ fn settings_change_while_the_vm_runs() {
     model.wait_for_state(&id, VmState::Running);
     assert_eq!(pending(&model, &id), [""; 0]);
     let live = settings.live();
+    assert!(!live.has_added_vcpus());
     assert_eq!(live.rngs().count() + live.channels().count(), 0);
     assert_eq!(
         live.disks().next().unwrap().cache(),

@@ -448,6 +448,47 @@ fn the_xml_view_shows_a_section_or_everything() {
 }
 
 #[gtk::test]
+fn added_vcpus_come_with_a_hint() {
+    let setup = Setup::new(Some("cpu"));
+    let hint = || {
+        let title = "The guest may leave added vCPUs switched off";
+        setup.find_row::<adw::ActionRow>(title).is_some()
+    };
+    let count: adw::SpinRow = setup.row("vCPUs");
+    let help = count.subtitle();
+    assert!(setup.editor.is_running() && !hint());
+    count.set_value(3.0);
+    assert!(hint());
+    assert_eq!(count.subtitle(), help);
+    count.set_value(1.0);
+    assert!(!hint());
+
+    // These wait until the VM is off, and then it starts with them.
+    setup.row::<adw::SpinRow>("Maximum").set_value(8.0);
+    count.set_value(6.0);
+    assert!(!hint());
+    setup.editor.undo_all();
+    assert!(!hint());
+
+    // The test driver does not say which ones were added, as QEMU does.
+    let set_live = |xml: Option<&str>| {
+        let mut state = setup.editor.imp().state.borrow_mut();
+        state.as_mut().unwrap().live = xml.map(|xml| DomainDef::parse(xml).unwrap());
+    };
+    set_live(Some(&VM.replace(
+        "<os>",
+        "<vcpus><vcpu id='0' enabled='yes' hotpluggable='no'/>\
+         <vcpu id='1' enabled='yes' hotpluggable='yes'/></vcpus><os>",
+    )));
+    setup.editor.edited();
+    assert!(hint());
+    // Off.
+    set_live(None);
+    setup.row::<adw::SpinRow>("vCPUs").set_value(4.0);
+    assert!(!hint());
+}
+
+#[gtk::test]
 fn the_topology_sets_the_maximum() {
     let setup = Setup::new(Some("cpu"));
     let number = |title| setup.row::<adw::SpinRow>(title);

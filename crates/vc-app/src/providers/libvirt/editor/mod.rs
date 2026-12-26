@@ -574,6 +574,21 @@ impl VcHardwareEditor {
         state.as_ref().is_some_and(|state| state.live.is_some())
     }
 
+    /// Whether the running VM got vCPUs since it started, or gets some with
+    /// Apply.
+    pub fn adds_vcpus(&self) -> bool {
+        let state = self.imp().state.borrow();
+        let Some(live) = state.as_ref().and_then(|state| state.live.as_ref()) else {
+            return false;
+        };
+        let gets_more = self.read(|edit| {
+            let wanted = &edit.definition;
+            // With another maximum, they wait until it shuts down.
+            wanted.max_vcpus() == live.max_vcpus() && wanted.vcpus() > live.vcpus()
+        });
+        live.has_added_vcpus() || gets_more == Some(true)
+    }
+
     /// Shows what the settings are now, after they changed in any way.
     fn edited(&self) {
         let imp = self.imp();
