@@ -574,6 +574,12 @@ impl VcHardwareEditor {
         state.as_ref().is_some_and(|state| state.live.is_some())
     }
 
+    /// A temporary VM is gone when it shuts down, so nothing can wait for that.
+    fn is_temporary(&self) -> bool {
+        let state = self.imp().state.borrow();
+        state.as_ref().is_some_and(|state| !state.persistent)
+    }
+
     /// Whether the running VM got vCPUs since it started, or gets some with
     /// Apply.
     pub fn adds_vcpus(&self) -> bool {
@@ -631,7 +637,7 @@ impl VcHardwareEditor {
         imp.revert_button
             .set_sensitive((changed || has_errors) && idle);
         // Only the main window can show how it goes.
-        let can_restart = self.is_running() && self.main_view().is_some();
+        let can_restart = self.is_running() && !self.is_temporary() && self.main_view().is_some();
         imp.restart_button.set_visible(can_restart);
         let waits = !imp.waits.borrow().is_empty();
         imp.restart_button.set_sensitive(
@@ -898,12 +904,17 @@ impl VcHardwareEditor {
         form.add(&button);
     }
 
-    /// The places of a device in the saved settings and in the running VM.
+    /// The place of a device in the saved settings, and whether the user can
+    /// choose to take it out of the running VM now.
     fn other_places(&self, device: &DeviceRef) -> (Option<DeviceRef>, bool) {
         let saved = self.read(|edit| follow(device, &edit.definition, edit.original()));
         let Some(Some(saved)) = saved else {
             return (None, false);
         };
+        // A temporary VM has no later, so there is nothing to choose.
+        if self.is_temporary() {
+            return (Some(saved), false);
+        }
         let state = self.imp().state.borrow();
         let live = state.as_ref().and_then(|state| state.live.as_ref());
         let can_go_now = live
@@ -927,7 +938,7 @@ impl VcHardwareEditor {
             gettext(
                 "The virtual machine is running. It can lose the device now, or keep it until it shuts down.",
             )
-        } else if self.is_running() {
+        } else if self.is_running() && !self.is_temporary() {
             gettext("The virtual machine is running, and keeps the device until it shuts down.")
         } else {
             gettext("It is removed when you apply the changes.")

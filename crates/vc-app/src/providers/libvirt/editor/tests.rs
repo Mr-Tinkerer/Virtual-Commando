@@ -445,6 +445,32 @@ fn applied_changes_reach_the_vm() {
 }
 
 #[gtk::test]
+fn nothing_waits_for_the_shutdown_of_a_temporary_vm() {
+    let setup = Setup::new(None);
+    let view = VcMainView::new(Rc::new(Library::new(ProviderRegistry::new())));
+    setup.editor.imp().opened_from.set(Some(view.upcast_ref()));
+    let card = DeviceRef::new("interface", 0);
+    for is_temporary in [false, true] {
+        let mut state = setup.editor.imp().state.borrow_mut();
+        state.as_mut().unwrap().persistent = !is_temporary;
+        drop(state);
+        setup.editor.update_buttons();
+        let button = &setup.editor.imp().restart_button;
+        assert_eq!(button.get_visible(), !is_temporary);
+        let editor = setup.editor.clone();
+        let device = card.clone();
+        setup
+            .editor
+            .spawn(|_| async move { editor.ask_to_remove(device).await });
+        wait_until(|| open_dialog().is_some());
+        let dialog = open_dialog().unwrap();
+        assert_eq!(dialog.has_response("later"), !is_temporary);
+        answer(&dialog, "cancel");
+        wait_until(|| open_dialog().is_none());
+    }
+}
+
+#[gtk::test]
 fn it_fits_into_a_narrow_window() {
     let setup = Setup::new(Some("disk 0"));
     let imp = setup.editor.imp();

@@ -240,6 +240,25 @@ fn a_new_name_is_checked_and_waits_for_the_vm() {
 }
 
 #[gtk::test]
+fn a_temporary_vm_only_gets_another_display_name() {
+    let (app, vm) = app_with_vm(VmState::Running, FakeProvider::full_capabilities());
+    app.host.change_vm(&vm.id(), |vm| vm.persistent = false);
+    wait_until(|| !vm.with(|vm| vm.persistent));
+    app.vm_action("rename").activate(None);
+    settle();
+    let dialog = app.dialog().and_downcast::<VcRenameDialog>().unwrap();
+    let imp = dialog.imp();
+    assert!(imp.waits.is_revealed() && imp.waits.title().contains("is temporary"));
+    imp.name_row.set_text("mail");
+    assert_eq!(imp.hint.label(), "Internal name: web");
+    imp.rename.emit_clicked();
+    wait_until(|| vm.display_name() == "mail" && vm.busy().is_none());
+    assert_eq!(app.host.renames(), [None]);
+    // Its internal name stays, so the same name again changes nothing.
+    assert!(!rename_dialog::is_new(&vm, "mail"));
+}
+
+#[gtk::test]
 fn autostart_follows_the_switches() {
     let (app, vm) = app_with_vm(VmState::Off, FakeProvider::full_capabilities());
     let autostart = || vm.with(|vm| vm.autostart);
@@ -444,6 +463,28 @@ fn a_restart_shuts_down_and_starts_again() {
     assert!(was_off.get());
     assert_eq!(vm.status(), Status::Running);
     assert!(app.dialog().is_none());
+}
+
+#[gtk::test]
+fn a_temporary_vm_is_not_shut_down_for_a_restart() {
+    let (app, vm) = app_with_vm(VmState::Running, FakeProvider::full_capabilities());
+    app.host.change_vm(&vm.id(), |vm| vm.persistent = false);
+    wait_until(|| !vm.with(|vm| vm.persistent));
+    let was_off = std::rc::Rc::new(std::cell::Cell::new(false));
+    vm.connect_closure(
+        "changed",
+        false,
+        glib::closure_local!(
+            #[strong]
+            was_off,
+            move |vm: VcVm| was_off.set(was_off.get() || vm.status() == Status::Off)
+        ),
+    );
+    restart::restart(&app.view, &vm);
+    wait_until(|| vm.busy().is_none());
+    settle();
+    assert!(!was_off.get());
+    assert_eq!(vm.status(), Status::Running);
 }
 
 #[gtk::test]

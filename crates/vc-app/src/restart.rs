@@ -12,7 +12,7 @@ use gettextrs::gettext;
 use gtk::glib;
 use tracing::Instrument;
 use virtual_commando_core::job::{self, JobContext, JobSpec, JobStep};
-use virtual_commando_core::{PowerAction, VcError};
+use virtual_commando_core::{ErrorKind, PowerAction, VcError};
 
 use crate::guest_wait::{GuestWait, PATIENCE, TICK, exists, power};
 use crate::library::{BusyGuard, Status, VcVm, Work};
@@ -59,6 +59,15 @@ async fn run(
     mut busy: BusyGuard,
     patience: Duration,
 ) -> Result<(), VcError> {
+    // It would be gone, with all of its settings.
+    if vm.with(|vm| !vm.persistent) {
+        return Err(VcError::new(
+            ErrorKind::Unsupported,
+            gettext(
+                "This virtual machine is temporary. It is gone once it shuts down, so it cannot start again.",
+            ),
+        ));
+    }
     job.step(0);
     let wait = GuestWait::new(vm, PowerAction::ShutDown);
     let forced_off = vm.forced_off();
