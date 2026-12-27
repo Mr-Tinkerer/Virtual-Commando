@@ -3,7 +3,8 @@
 # SPDX-FileCopyrightText: 2026 Virtual Commando contributors
 #
 # Creates a draft release on GitHub for a tag, with the packages and the tarball
-# that CI built and the tag's section of CHANGELOG.md. Needs gh.
+# that CI built and the tag's section of CHANGELOG.md. If the tag already has a
+# release, it gets them instead. Needs gh.
 # Usage: packaging/draft-release.sh TAG ARTIFACTS_DIR
 set -euo pipefail
 
@@ -31,5 +32,11 @@ $notes"
 cd "$files"
 sha256sum -- * > SHA256SUMS
 cat SHA256SUMS
-gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --prerelease \
-    --title "Virtual Commando $version (alpha)" --notes "$notes" -- *
+details=(--repo "$GITHUB_REPOSITORY" --prerelease --title "Virtual Commando $version (alpha)" --notes "$notes")
+# A tag that was made on GitHub's website already has a release.
+if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+    gh release upload "$tag" --repo "$GITHUB_REPOSITORY" --clobber -- *
+    gh release edit "$tag" "${details[@]}"
+else
+    gh release create "$tag" "${details[@]}" --verify-tag --draft -- *
+fi
