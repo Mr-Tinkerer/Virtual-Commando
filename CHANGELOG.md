@@ -1,0 +1,87 @@
+# Changelog
+
+Every release of Virtual Commando, newest first.
+
+## 0.0.1 (alpha) - 2026-12-27
+
+The first alpha release. It shows, starts and changes the virtual machines that you already have, but can't create new ones yet. Expect bugs, and back up any VM that you can't afford to lose.
+
+### Library
+
+- **Sidebar:** Lists your system VMs and your own user VMs in one tree, with the state of each one. F9 hides or shows it.
+- **Search:** Finds VMs by name, operating system or folder as you type. Filters such as `state:running` narrow the list by state.
+- **Folders:** Sort VMs into folders from their context menu. The folder is stored with the VM in libvirt.
+- **Home page:** Shows every VM with its state, as a grid or a list, next to a list of recent activity.
+- **Host card:** Shows how busy the host is, how full its storage is, and how many VMs are running.
+- **Tabs:** Every VM opens in a tab of its own. The app can reopen your tabs the next time it starts, and Ctrl+Tab goes to the most recent one first.
+- **Separate windows:** Drag a tab out to give the VM a window of its own. Its menu moves it back to the main window.
+- **Live updates:** Changes made with other tools, such as `virsh` or virt-manager, show up within a second. There is no refresh button to press.
+- **Automatic reconnect:** The app connects again by itself when libvirt restarts.
+
+### Running VMs
+
+- **Power controls:** Start, pause, resume, shut down, reboot, force off and force reset a VM from its header, its menus or the keyboard. Forceful actions ask first.
+- **Suspend to disk:** Saves a running VM to disk, so that it continues where it stopped. You can also discard the saved state.
+- **Start options:** Start a VM paused, or with fresh UEFI settings.
+- **Autostart:** Starts a VM together with the host, either every time or only the next time.
+- **Rename:** Changes the name of a VM together with its disks and snapshot files. If the VM is running, the rest of the rename waits until it shuts down.
+- **Delete:** Deletes a VM and the files that you tick. Files that other VMs need are left unticked, with the reason.
+- **Jobs:** Shows the progress of longer tasks in the sidebar. A desktop notification tells you when one ends while you are in another window.
+
+### Console
+
+- **VM screen:** Shows the screen of a VM with a SPICE display in its tab, with keyboard and mouse. If the display has a password, the app asks for it.
+- **Input capture:** Type into the VM by moving the mouse over its screen, or press Ctrl+Alt to give it all input, including keys such as Alt+Tab. Ctrl+G locks the mouse inside the screen, and both shortcuts can be changed.
+- **Fullscreen:** Shows only the VM, with a toolbar that appears at the top edge. You can keep the toolbar visible.
+- **Scaling:** Fits the screen to the window or shows it at 100%. With the SPICE agent in the guest, its resolution can follow the window.
+- **Send Keys:** Sends combinations that your desktop would catch, such as Ctrl+Alt+Del, Ctrl+Alt+F1 to F12, SysRq or one of your own.
+- **Paste as keystrokes:** Types the text of your clipboard into the VM. This works without any tools in the guest.
+- **USB devices:** Hands a USB device of the host to a running VM, and takes it back.
+- **Status bar:** Shows the guest's resolution, the activity of its devices and whether the guest agent runs. You can eject a CD or unplug the network from there.
+- **Last picture:** Keeps the last picture of a suspended VM, so you can see where you left off.
+
+### VM details
+
+- **Details page:** Shows the operating system, IP addresses, hardware and state of a VM on one page.
+- **Notes:** Keep notes about a VM, which are stored with it in libvirt.
+- **Icons:** Give a VM one of the included icons or an image of your own.
+
+### Hardware settings
+
+- **Changes on a running VM:** Applies what it can right away and lists what has to wait for a shutdown. You can review and undo each waiting change, or let Apply & Reboot restart the VM.
+- **General settings:** Change the names, the description, the operating system, and the firmware with Secure Boot. You can also reset the UEFI settings.
+- **Boot order:** Choose which devices the VM starts from and in which order, and turn on a boot menu.
+- **Processor:** Set the number of vCPUs, the processor model and the topology.
+- **Memory:** Set the current and the maximum memory, and whether it is shared with the host.
+- **Disks and CD/DVD drives:** Add, remove and change them, and insert or eject media. You can create new disk images and make existing ones larger, even while the VM runs.
+- **Shared folders:** Share a folder of the host with the guest through virtiofs or 9p.
+- **Network cards:** Connect a VM through NAT, a bridge, a host-only network or user mode. Choose the model and the MAC address, or unplug the cable.
+- **Displays:** Set up the display server of a VM with its address, port, password and OpenGL.
+- **Graphics cards:** Choose the model, the video memory, the number of screens and 3D acceleration.
+- **Sound:** Add sound cards, and choose how the host plays their sound.
+- **Input devices:** Add tablets, mice and keyboards, or hand over one of the host's.
+- **USB:** Hand over a USB device of the host, set up USB redirection, and choose the USB controller.
+- **TPM:** Add an emulated TPM, which Windows 11 needs, or use the one in the host.
+- **Serial ports and text consoles:** Connect them to a terminal, a file, a network port, a socket or a port of the host.
+- **Other devices:** Add random numbers from the host, a watchdog, the QEMU guest agent and the SPICE agent. You can also change controllers and the memory balloon.
+- **XML editor:** Edit the XML of one section or of the whole VM, in sync with the forms. It shows your changes as a diff and keeps settings that the app doesn't know.
+
+### Setup and help
+
+- **First-run check:** Checks KVM, the libvirt service, your permissions and nested virtualization. It can fix common problems after asking for your password.
+- **Clear errors:** Says in plain words what went wrong and, where possible, what to do about it. The technical details are one click away.
+- **Logs page:** Shows what you did, what came of it and what went wrong. It can add QEMU's own log after the administrator's password.
+- **Reports:** Saves a report for a bug report, with names and addresses replaced. On systems with `systemd-coredump`, it can include details about a crash.
+- **Preferences:** Choose a light or dark style, the system title bar, what happens at startup, which actions ask first, and how the console behaves.
+- **Keyboard shortcuts:** The most used actions have a shortcut. Ctrl+? lists them all.
+
+### Known limits
+
+- **Not there yet:** creating, cloning, importing and exporting VMs, snapshots, managing virtual networks and storage pools, performance graphs and libmks (Beta).
+- **SPICE only:** The console can't show VNC displays yet. Clipboard sharing and sound in the console are missing too.
+- **OpenGL:** The screen of a VM can stay black or end with an error ([#40](https://github.com/Mr-Tinkerer/virtual-commando/issues/40)). Leave OpenGL off for now.
+- **Niri:** Super with a mouse button still moves the app's window while the input is captured.
+- **VMs on other computers:** Before you delete or rename a VM of a remote user session, check that no other disk image is based on its disks. The app can't always notice that there.
+- **Not tested on real hardware yet:** adding and removing devices other than USB while a guest runs on KVM, and fixing setup problems with the administrator's password.
+
+The [open issues](https://github.com/Mr-Tinkerer/virtual-commando/issues) list the known bugs.

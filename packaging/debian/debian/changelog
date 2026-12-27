@@ -1,5 +1,5 @@
-virtual-commando (0.1.0-1) unstable; urgency=medium
+virtual-commando (0.0.1-1) unstable; urgency=medium
 
-  * Development version.
+  * First alpha release.
 
- -- Virtual Commando contributors <noreply@github.com>  Mon, 21 Dec 2026 12:00:00 +0000
+ -- Virtual Commando contributors <noreply@github.com>  Sun, 27 Dec 2026 12:00:00 +0000
