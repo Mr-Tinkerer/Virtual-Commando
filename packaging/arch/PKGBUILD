@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Virtual Commando contributors
 pkgname=virtual-commando
-pkgver=0.0.1
+pkgver=0.1.0
 pkgrel=1
 pkgdesc='Manage QEMU/KVM virtual machines through libvirt'
 arch=(x86_64)

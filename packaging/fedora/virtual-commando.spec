@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Virtual Commando contributors
 
 Name:           virtual-commando
-Version:        0.0.1
+Version:        0.1.0
 Release:        1%{?dist}
 Summary:        Manage QEMU/KVM virtual machines through libvirt
 
@@ -80,5 +80,5 @@ export CARGO_NET_OFFLINE=true
 %{_libexecdir}/virtual-commando/
 
 %changelog
-* Sun Dec 27 2026 Virtual Commando contributors <noreply@github.com> - 0.0.1-1
+* Sun Dec 27 2026 Virtual Commando contributors <noreply@github.com> - 0.1.0-1
 - First alpha release

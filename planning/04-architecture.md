@@ -594,7 +594,7 @@ The provider returns a `SerialSource` (3.5): for libvirt, `vc-libvirt` opens `vi
 
 Build with Meson (which calls Cargo), so packagers get the usual `meson setup && meson install`. Vendor Rust crates in release tarballs (`cargo vendor`) because distro builders run offline. libmks (Beta) is pinned to a known-good commit (doc 01) and built as a Meson subproject until distros ship 1.0.
 
-**Releases.** The version is in `Cargo.toml`, `Cargo.lock`, `meson.build`, the metainfo file and the three package recipes, and `CHANGELOG.md` has a section for it. Pushing a tag such as `v0.0.1` runs CI on it. When everything passes, `packaging/draft-release.sh` puts the packages, the release tarball with the vendored crates and their checksums into a draft release on GitHub, which a person or agent then checks and publishes.
+**Releases.** The version is in `Cargo.toml`, `Cargo.lock`, `meson.build`, the metainfo file and the three package recipes, and `CHANGELOG.md` has a section for it. Pushing a tag such as `v0.1.0` runs CI on it. When everything passes, `packaging/draft-release.sh` puts the packages, the release tarball with the vendored crates and their checksums into a draft release on GitHub, which a person or agent then checks and publishes.
 
 **Minimum versions (checked 2026-12-21).** Debian 13 is the oldest supported distro, so it sets the minimums.
 
