@@ -443,9 +443,10 @@ impl LibvirtConnection {
         };
         let (pool, name) = (pool.to_owned(), name.to_owned());
         self.object_job(spec, move |connect, job| {
-            job.plan(vec![step(gettext("Volume"), &name)]);
             let volume = lookup_volume(connect, &pool, &name)?;
-            check_reason(connect, &read_volume(&volume)?, accepted.as_ref())?;
+            let definition = read_volume(&volume)?;
+            job.plan(vec![step(&name, definition.path())]);
+            check_reason(connect, &definition, accepted.as_ref())?;
             volume.delete(0).map_err(virt_volume)
         })
     }
@@ -461,9 +462,10 @@ impl LibvirtConnection {
         };
         let (pool, name) = (pool.to_owned(), name.to_owned());
         self.object_job(spec, move |connect, job| {
-            job.plan(vec![step(gettext("Volume"), &name)]);
             let volume = lookup_volume(connect, &pool, &name)?;
-            check_reason(connect, &read_volume(&volume)?, accepted.as_ref())?;
+            let definition = read_volume(&volume)?;
+            job.plan(vec![step(&name, definition.path())]);
+            check_reason(connect, &definition, accepted.as_ref())?;
             wipe(connect, &pool, &volume)
         })
     }
@@ -480,15 +482,15 @@ impl LibvirtConnection {
         };
         let (pool, name, new_name) = (pool.to_owned(), name.to_owned(), new_name.to_owned());
         self.object_job(spec, move |connect, job| {
-            job.plan(vec![step(gettext("Volume"), &new_name)]);
+            job.plan(vec![step(&new_name, None)]);
             clone(connect, &pool, &name, &new_name)
         })
     }
 }
 
-fn step(title: String, detail: &str) -> JobStep {
+fn step(name: &str, path: Option<&str>) -> JobStep {
     JobStep {
-        title,
-        detail: detail.into(),
+        title: name.into(),
+        detail: path.unwrap_or_default().into(),
     }
 }
