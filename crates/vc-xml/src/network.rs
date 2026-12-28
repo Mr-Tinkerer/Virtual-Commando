@@ -128,7 +128,8 @@ impl NetworkDef {
 element! {
     /// A subnet of a virtual network.
     NetworkAddress at "network/ip"
-        also "dhcp" "dhcp/range@start" "dhcp/range@end" "dhcp/host";
+        also "dhcp" "dhcp/range@start" "dhcp/range@end"
+        "dhcp/range/lease@expiry" "dhcp/range/lease@unit" "dhcp/host";
     family / set_family: [AddressFamily] "@family";
     address / set_address: str "@address";
     netmask / set_netmask: str "@netmask";
@@ -157,6 +158,19 @@ impl<E: Borrow<Element>> NetworkAddress<E> {
             .filter(|child| child.name() == "range")
             .filter_map(|range| Some((range.attribute("start")?, range.attribute("end")?)))
             .collect()
+    }
+
+    /// How long a guest keeps its address without asking again, in seconds.
+    /// 0 means forever, and `None` libvirt's default of an hour.
+    pub fn lease_time(&self) -> Option<u64> {
+        let lease = self.element().find("dhcp/range/lease")?;
+        let time: u64 = lease.attribute("expiry")?.parse().ok()?;
+        let unit = match lease.attribute("unit") {
+            Some("seconds") => 1,
+            Some("hours") => 60 * 60,
+            _ => 60,
+        };
+        time.checked_mul(unit)
     }
 
     /// The addresses that are reserved for one guest each.
@@ -189,14 +203,42 @@ impl<E: BorrowMut<Element>> NetworkAddress<E> {
         if self.dhcp_ranges() == ranges {
             return;
         }
+        // The rest of a range stays, such as its lease time.
+        let dhcp = self.element().find("dhcp").into_iter();
+        let old = dhcp.flat_map(Element::elements);
+        let old: Vec<_> = old.filter(|it| it.name() == "range").cloned().collect();
         self.change_dhcp("range", |dhcp| {
-            for (start, end) in ranges {
-                let range = Element::new("range")
-                    .with("@start", start)
-                    .with("@end", end);
+            for (index, (start, end)) in ranges.iter().enumerate() {
+                let range = old.get(index).or(old.first()).cloned();
+                let mut range = range.unwrap_or_else(|| Element::new("range"));
+                range.set_attribute("start", start);
+                range.set_attribute("end", end);
                 dhcp.insert_in_order(range, &["range", "host"]);
             }
         });
+    }
+
+    /// For all ranges, in seconds. See `lease_time`.
+    pub fn set_lease_time(&mut self, seconds: Option<u64>) {
+        if self.lease_time() == seconds {
+            return;
+        }
+        let Some(dhcp) = self.element_mut().find_mut("dhcp") else {
+            return;
+        };
+        for range in dhcp.elements_mut().filter(|it| it.name() == "range") {
+            range.remove("lease");
+            if let Some(seconds) = seconds {
+                let (time, unit) = match seconds {
+                    time if time % 3600 == 0 => (time / 3600, "hours"),
+                    time if time % 60 == 0 => (time / 60, "minutes"),
+                    time => (time, "seconds"),
+                };
+                let lease = range.find_or_add("lease");
+                lease.set_attribute("expiry", &time.to_string());
+                lease.set_attribute("unit", unit);
+            }
+        }
     }
 
     pub fn set_dhcp_hosts(&mut self, hosts: Vec<DhcpHost<Element>>) {
@@ -279,6 +321,32 @@ mod tests {
         assert!(address.element().find("dhcp").is_none());
         network.set_forward_mode(None);
         assert_eq!(network.forward_mode(), None);
+    }
+
+    #[test]
+    fn a_lease_time_survives_other_ranges() {
+        let mut network = NetworkDef::parse(DEFAULT).unwrap();
+        let mut address = network.addresses_mut().next().unwrap();
+        assert_eq!(address.lease_time(), None);
+        for (seconds, xml) in [
+            (90, "expiry='90' unit='seconds'"),
+            (120, "expiry='2' unit='minutes'"),
+            (7200, "expiry='2' unit='hours'"),
+            (0, "expiry='0' unit='hours'"),
+        ] {
+            address.set_lease_time(Some(seconds));
+            assert_eq!(address.lease_time(), Some(seconds));
+            assert!(address.element().to_string().contains(xml), "{xml}");
+        }
+        let ranges = [
+            ("192.168.122.5", "192.168.122.9"),
+            ("192.168.122.20", "192.168.122.29"),
+        ];
+        address.set_dhcp_ranges(&ranges);
+        assert_eq!(address.dhcp_ranges(), ranges);
+        assert_eq!(address.element().to_string().matches("<lease").count(), 2);
+        address.set_lease_time(None);
+        assert!(!address.element().to_string().contains("<lease"));
     }
 
     #[test]
