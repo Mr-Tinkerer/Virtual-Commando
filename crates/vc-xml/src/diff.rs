@@ -165,8 +165,8 @@ pub fn pending_changes(live: &DomainDef, inactive: &DomainDef) -> Vec<Change> {
 }
 
 /// Takes out of a running VM what comes from the settings of the host or of a
-/// virtual network: the address that a display listens on, and the VLAN and
-/// port profile of a network card. The values do not tell whether the user
+/// virtual network: the address that a display listens on, and the connection,
+/// VLAN and port profile of a network card. The values do not tell whether the user
 /// chose them, but `original` does, which is the form for migration.
 pub fn forget_host_choices(live: &mut DomainDef, original: &DomainDef) {
     for pair in match_devices(live, original) {
@@ -187,6 +187,15 @@ pub fn forget_host_choices(live: &mut DomainDef, original: &DomainDef) {
                 }
             }
             "interface" if original.attribute("type") == Some("network") => {
+                // With a bridge or a card of the host behind it, libvirt gives
+                // it the type of that connection.
+                if device.attribute("type") != Some("network") {
+                    device.set("@type", Some("network"));
+                    device.remove("source");
+                    if let Some(own) = original.find("source") {
+                        device.push(own.clone());
+                    }
+                }
                 for name in ["vlan", "virtualport"] {
                     device.remove(name);
                     if let Some(own) = original.find(name) {
@@ -1758,6 +1767,39 @@ mod tests {
         edited.remove_device(&DeviceRef::new("memory", 0));
         undo_all(&live, &mut edited, |edited| pending_changes(&live, edited));
         assert_eq!(describe(&diff(&saved, &edited)), [""; 0]);
+    }
+
+    #[test]
+    fn a_network_with_a_bridge_of_the_host_is_no_change() {
+        let vm = |nic: &str| {
+            format!(
+                "<domain><devices>{nic}<mac address='52:54:00:11:22:33'/>\
+                 <model type='virtio'/></interface></devices></domain>"
+            )
+        };
+        let saved = vm("<interface type='network'><source network='lab' portgroup='a'/>");
+        for live in [
+            "<interface type='bridge'><source network='lab' portgroup='a' portid='1' bridge='br0'/>",
+            "<interface type='direct'><source network='lab' portgroup='a' portid='1' dev='eth0' mode='bridge'/>",
+        ] {
+            let [live, saved] = running(&vm(live), &saved);
+            assert_eq!(describe(&pending_changes(&live, &saved)), [""; 0]);
+            let mut edited = saved.clone();
+            edited.remove_device(&DeviceRef::new("interface", 0));
+            undo_all(&live, &mut edited, |edited| pending_changes(&live, edited));
+            assert_eq!(describe(&diff(&saved, &edited)), [""; 0]);
+        }
+        // Another network still is one.
+        let live = "<interface type='bridge'><source network='lab' portid='1' bridge='br0'/>";
+        let mut live = DomainDef::parse(vm(live)).unwrap();
+        let started = "<interface type='network'><source network='lab'/>";
+        forget_host_choices(&mut live, &DomainDef::parse(vm(started)).unwrap());
+        let other = saved.replace("lab", "home").replace(" portgroup='a'", "");
+        let other = DomainDef::parse(other).unwrap();
+        assert_eq!(
+            describe(&pending_changes(&live, &other)),
+            ["interface 0: source@network lab → home"]
+        );
     }
 
     /// libvirt refuses a number with a unit in the text, such as "4194304 KiB".
