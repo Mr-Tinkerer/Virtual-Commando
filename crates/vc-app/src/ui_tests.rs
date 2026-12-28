@@ -792,6 +792,37 @@ fn a_search_without_results_can_be_corrected() {
 }
 
 #[gtk::test]
+fn the_results_of_a_search_stay_right() {
+    set_up();
+    let app = App::new(FakeProvider::full_capabilities());
+    let web = app.host.add_vm("web", VmState::Off);
+    app.start();
+    let sidebar = app.view.imp().sidebar.get();
+    let (search, list) = (sidebar.imp().search.get(), sidebar.imp().list.get());
+    let page = || sidebar.imp().stack.visible_child_name().unwrap();
+    wait_until(|| has_text(&sidebar, "web"));
+    search.set_text("state:running");
+    search.emit_by_name::<()>("search-changed", &[]);
+    settle();
+    assert_eq!(page(), "no-results");
+
+    app.host.change_vm(&web, |vm| vm.state = VmState::Running);
+    settle();
+    assert_eq!(page(), "tree");
+    wait_until(|| has_text(&sidebar, "web"));
+
+    list.scroll_to(1, gtk::ListScrollFlags::FOCUS, None);
+    list.grab_focus();
+    settle();
+    let focus = || gtk::prelude::RootExt::focus(&app.window).expect("a focus");
+    assert!(focus().is_ancestor(&list), "{:?}", focus());
+    app.host.change_vm(&web, |vm| vm.state = VmState::Off);
+    settle();
+    assert_eq!(page(), "no-results");
+    assert!(focus().is_ancestor(&search), "{:?}", focus());
+}
+
+#[gtk::test]
 fn ctrl_tab_goes_to_the_recent_tabs() {
     use gtk::gdk::{Key, ModifierType};
     set_up();
