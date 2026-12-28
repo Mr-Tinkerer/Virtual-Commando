@@ -39,7 +39,8 @@ pub fn plan(connect: &Connect, id: &VmId) -> Result<DeletePlan, VcError> {
         .disks()
         .filter(|disk| !disk.is_removable())
         .collect();
-    let nvram = definition.nvram();
+    let nvram_device = definition.nvram_device();
+    let nvram = definition.nvram().or(nvram_device);
     let tpm = tpm_state(&definition, id.as_str());
     let older = SnapshotFiles::find(connect, &domain)?;
     if !disks.is_empty() || nvram.is_some() || tpm.is_some() || !older.is_empty() {
@@ -81,12 +82,17 @@ pub fn plan(connect: &Connect, id: &VmId) -> Result<DeletePlan, VcError> {
             (VmFileKind::TpmState, tpm.as_deref()),
         ];
         for (kind, path) in more {
+            let is_device = kind == VmFileKind::Nvram && nvram_device.is_some();
             files.extend(path.map(|path| VmFile {
                 kind,
                 // Without one, it is in a folder of libvirt.
                 path: if path == id.as_str() { "" } else { path }.into(),
                 size: None,
-                keep: users.reason_to_keep(path, &HashSet::new()),
+                keep: if is_device {
+                    Some(KeepReason::HostDisk)
+                } else {
+                    users.reason_to_keep(path, &HashSet::new())
+                },
                 backing: None,
             }));
         }

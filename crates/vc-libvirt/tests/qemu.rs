@@ -2301,6 +2301,46 @@ fn firmware_settings_stay_for_the_other_vm() {
     assert!(!exists());
 }
 
+/// libvirt also takes the file as a `<source>`.
+#[test]
+#[ignore = "needs QEMU"]
+fn firmware_settings_in_a_source_go_with_the_vm() {
+    let images = Images::new();
+    let file = |name: &str| images.0.join(format!("{name}_VARS.fd"));
+    let connect_directly = Connect::open(Some(uri().as_str())).unwrap();
+    let old = format!("{NAME}-source");
+    let xml = format!(
+        "<domain type='qemu'><name>{old}</name><memory unit='MiB'>64</memory>\
+         <os firmware='efi'><type machine='q35'>hvm</type>\
+         <nvram type='file'><source file='{}'/></nvram></os><features><acpi/></features></domain>",
+        file(&old).display()
+    );
+    let vm = TestVm(connect_directly.define_domain_xml(&xml).unwrap());
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    // This creates the file.
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    block_on(connection.power(&id, PowerAction::ForceOff)).unwrap();
+    model.wait_for_state(&id, VmState::Off);
+    assert!(file(&old).exists());
+
+    let new = format!("{NAME}-new");
+    block_on(connection.rename(&id, &new, Some(NewName::new(&new)))).unwrap();
+    model.wait_for("the pending name", |model, _| {
+        model.vms[&id].pending_rename.is_some()
+    });
+    conformance::finish(&connection.finish_rename(&model.vms[&id])).unwrap();
+    model.wait_for("the new name", |model, _| model.vms[&id].name == new);
+    assert!(file(&new).exists() && !file(&old).exists());
+
+    let plan = block_on(connection.delete_plan(&id)).unwrap();
+    assert_eq!(plan.files[0].path, file(&new).to_str().unwrap());
+    let summary = model.vms[&id].clone();
+    conformance::finish(&connection.delete(&summary, plan.files)).unwrap();
+    assert!(!file(&new).exists());
+}
+
 /// libvirt cannot rename a VM with a saved state.
 #[test]
 #[ignore = "needs QEMU"]

@@ -582,7 +582,7 @@ fn use_new_nvram(
         return Ok(());
     };
     tracing::info!("the usual file for the UEFI settings may be an old one, so it gets a new name");
-    definition.set_nvram(Some(&new));
+    definition.set_nvram(&new);
     connect
         .define_domain_xml_flags(&definition.xml(), 0)
         .map(drop)

@@ -118,6 +118,7 @@ document! {
     DomainDef root "domain"
         also "currentMemory" "vcpu" "vcpu@current" "metadata" "os@firmware"
              "os/firmware/feature@name" "os/firmware/feature@enabled"
+             "os/nvram" "os/nvram/source@file" "os/nvram/source@dev"
              "os/loader" "os/loader@type" "os/loader@secure" "os/boot@dev"
              "cpu@mode" "cpu@match" "cpu/model" "memoryBacking/source@type"
              "memoryBacking/access@mode" "devices";
@@ -135,8 +136,6 @@ document! {
     /// The firmware image. libvirt picks it when the firmware is UEFI.
     loader / set_loader: str "os/loader";
     loader_read_only / set_loader_read_only: yes_no "os/loader@readonly";
-    /// The file with the VM's UEFI settings.
-    nvram / set_nvram: str "os/nvram";
     /// What a new `nvram` file starts as.
     nvram_template / set_nvram_template: str "os/nvram@template";
     boot_menu / set_boot_menu: yes_no "os/bootmenu@enable";
@@ -805,6 +804,31 @@ impl DomainDef {
         }
     }
 
+    /// The file with the VM's UEFI settings.
+    pub fn nvram(&self) -> Option<&str> {
+        let nvram = self.element().find("os/nvram")?;
+        match nvram.find("source") {
+            Some(source) => source.attribute("file"),
+            None => nvram.get(""),
+        }
+    }
+
+    /// The disk or partition of the host that is there in place of a file.
+    pub fn nvram_device(&self) -> Option<&str> {
+        self.element().get("os/nvram/source@dev")
+    }
+
+    /// Keeps the way in which the file is written.
+    pub fn set_nvram(&mut self, path: &str) {
+        let nvram = self.element_mut().find_or_add("os/nvram");
+        let place = if nvram.find("source").is_some() {
+            "source@file"
+        } else {
+            ""
+        };
+        nvram.set(place, Some(path));
+    }
+
     /// Lets libvirt find the right firmware image. The VM gets new UEFI
     /// settings, because the old ones can have the wrong keys.
     pub fn set_firmware(&mut self, firmware: Firmware) {
@@ -844,7 +868,7 @@ impl DomainDef {
     pub fn reset_nvram(&mut self) -> bool {
         let new = self.nvram().and_then(new_nvram_file);
         if let Some(path) = &new {
-            self.set_nvram(Some(path));
+            self.set_nvram(path);
         }
         new.is_some()
     }
@@ -1635,6 +1659,14 @@ mod tests {
         vm.set_firmware(Firmware::Bios);
         assert_eq!(vm.nvram(), None);
         assert!(!vm.reset_nvram());
+
+        // The other way to write it.
+        let mut vm = domain("<os><nvram type='file'><source file='/a/web_VARS.fd'/></nvram></os>");
+        assert!(vm.reset_nvram());
+        let new = vm.nvram().unwrap();
+        assert_eq!(stem(new), "/a/web_VARS");
+        assert_eq!(vm.element().get("os/nvram/source@file"), Some(new));
+        assert_eq!(vm.element().get("os/nvram"), None);
     }
 
     fn domain(inside: &str) -> DomainDef {
