@@ -28,7 +28,7 @@ pub use diff::{
 };
 pub use domain::{
     BootClass, CpuModel, DeviceRef, DomainDef, Firmware, SectionError, Topology, USB3_PORTS,
-    can_boot,
+    can_boot, new_nvram_file,
 };
 pub use fields::Coverage;
 pub use host::{DomainCapabilities, HostGraphicsCard, HostUsbDevice};

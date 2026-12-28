@@ -713,7 +713,7 @@ impl DomainDef {
         if self.firmware() == Some(firmware) {
             return;
         }
-        let new_nvram = self.nvram().and_then(next_file);
+        let new_nvram = self.nvram().and_then(new_nvram_file);
         let os = self.top_level("os");
         // libvirt stores the image it found here, and would keep using it.
         for name in ["firmware", "loader", "nvram"] {
@@ -744,7 +744,7 @@ impl DomainDef {
     /// Starts over with new UEFI settings, in a new file. The old file stays,
     /// because only the host can delete it. Returns whether there is one.
     pub fn reset_nvram(&mut self) -> bool {
-        let new = self.nvram().and_then(next_file);
+        let new = self.nvram().and_then(new_nvram_file);
         if let Some(path) = &new {
             self.set_nvram(Some(path));
         }
@@ -1416,19 +1416,29 @@ fn boot_class(device: &Element) -> Option<BootClass> {
     }
 }
 
-/// `web_VARS.fd` → `web_VARS-2.fd` → `web_VARS-3.fd`.
-fn next_file(path: &str) -> Option<String> {
+/// `web_VARS.fd` → `web_VARS-1A2B3C4D.fd`, with another number each time. Only
+/// the host knows which files exist, and libvirt would use an old one as it is.
+/// `None` without a folder.
+pub fn new_nvram_file(path: &str) -> Option<String> {
     let name = path.rfind('/')? + 1;
     let (stem, extension) = match path[name..].rfind('.') {
         Some(dot) if dot > 0 => path.split_at(name + dot),
         _ => (path, ""),
     };
-    let (base, number) = stem
+    let is_number = |text: &str| {
+        let is_random = text.len() == 8
+            && text
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'A'..=b'F'));
+        // Older versions of this app counted.
+        is_random || text.parse::<u32>().is_ok_and(|number| number > 1)
+    };
+    let base = stem
         .rsplit_once('-')
-        .and_then(|(base, number)| Some((base, number.parse::<u32>().ok()?)))
-        .filter(|(base, number)| base.len() > name && *number > 1)
-        .unwrap_or((stem, 1));
-    Some(format!("{base}-{}{extension}", number.checked_add(1)?))
+        .filter(|(base, number)| base.len() > name && is_number(number))
+        .map_or(stem, |(base, _)| base);
+    let number = random_serial();
+    Some(format!("{base}-{}{extension}", &number[..8]))
 }
 
 fn bus_prefix(bus: &DiskBus) -> &'static str {
@@ -1489,23 +1499,40 @@ mod tests {
   </devices>
 </domain>"#;
 
+    /// The name without its random number.
+    fn stem(path: &str) -> &str {
+        let (stem, rest) = path.rsplit_once('-').unwrap();
+        assert_eq!(rest.trim_end_matches(".fd").len(), 8, "{path}");
+        stem
+    }
+
     #[test]
     fn new_uefi_settings_get_a_new_file() {
-        assert_eq!(next_file("/a/web_VARS.fd").unwrap(), "/a/web_VARS-2.fd");
-        assert_eq!(next_file("/a/web_VARS-2.fd").unwrap(), "/a/web_VARS-3.fd");
-        assert_eq!(next_file("/a.b/web-1").unwrap(), "/a.b/web-1-2");
-        assert_eq!(next_file("relative"), None);
+        for (old, new) in [
+            ("/a/web_VARS.fd", "/a/web_VARS"),
+            ("/a/web_VARS-2.fd", "/a/web_VARS"),
+            ("/a/web_VARS-0A1B2C3D.fd", "/a/web_VARS"),
+            ("/a.b/web-1", "/a.b/web-1"),
+        ] {
+            assert_eq!(stem(&new_nvram_file(old).unwrap()), new);
+        }
+        // An old file can have any number that was used before.
+        let new = || new_nvram_file("/a/web_VARS.fd");
+        assert_ne!(new(), new());
+        assert_eq!(new_nvram_file("relative"), None);
 
         let mut vm = domain(
             "<os firmware='efi'><type>hvm</type><loader>/x.fd</loader>\
              <nvram template='/t.fd'>/a/web_VARS.fd</nvram></os>",
         );
         assert!(vm.reset_nvram());
-        assert_eq!(vm.nvram(), Some("/a/web_VARS-2.fd"));
+        let first = vm.nvram().unwrap().to_owned();
+        assert_eq!(stem(&first), "/a/web_VARS");
         assert_eq!(vm.nvram_template(), Some("/t.fd"));
         // The new firmware can need another template.
         vm.set_firmware(Firmware::Uefi { secure_boot: true });
-        assert_eq!(vm.nvram(), Some("/a/web_VARS-3.fd"));
+        assert_eq!(stem(vm.nvram().unwrap()), "/a/web_VARS");
+        assert_ne!(vm.nvram(), Some(first.as_str()));
         assert_eq!((vm.nvram_template(), vm.loader()), (None, None));
         vm.set_firmware(Firmware::Bios);
         assert_eq!(vm.nvram(), None);
@@ -2105,11 +2132,11 @@ mod tests {
         assert_eq!(domain.firmware(), Some(uefi));
         assert_eq!(domain.loader(), None);
         // The old file has keys that turn Secure Boot on.
-        assert_eq!(domain.nvram(), Some("/a_VARS-2.fd"));
+        assert_eq!(stem(domain.nvram().unwrap()), "/a_VARS");
         assert_eq!(domain.nvram_template(), None);
         domain.set_firmware(Firmware::UefiWithoutKeys);
         assert_eq!(domain.firmware(), Some(Firmware::UefiWithoutKeys));
-        assert_eq!(domain.nvram(), Some("/a_VARS-3.fd"));
+        assert_eq!(stem(domain.nvram().unwrap()), "/a_VARS");
         domain.set_firmware(Firmware::Bios);
         assert_eq!(
             domain.element().find("os").unwrap().to_string(),

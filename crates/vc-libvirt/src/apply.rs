@@ -17,7 +17,7 @@ use virt::sys;
 use virtual_commando_core::{ErrorKind, FixIt, VcError, VmId};
 use virtual_commando_xml::{
     AppData, Change, Conflict, DeviceRef, DiskSource, DomainDef, Element, Firmware, Item,
-    VolumeDef, diff, match_devices, merge, pending_changes, undo_all,
+    VolumeDef, diff, match_devices, merge, new_nvram_file, pending_changes, undo_all,
 };
 
 use crate::domain::{DomainState, definition, has_managed_save, lookup, pending};
@@ -514,9 +514,8 @@ fn store(
     } else {
         0
     };
-    connect
+    let stored = connect
         .define_domain_xml_flags(&wanted.xml(), flags)
-        .map(drop)
         .map_err(|error| {
             use ErrorNumber as E;
             match error.code().known() {
@@ -538,7 +537,54 @@ fn store(
                     .map_or_else(|| from_virt(&error), |new| new.with_detail(detail(&error))),
                 _ => from_virt(&error),
             }
-        })
+        })?;
+    let result = use_new_nvram(connect, &stored, current, wanted);
+    if result.is_err() {
+        // All or nothing. It worked with these before.
+        let _ = connect.define_domain_xml_flags(&current.xml(), 0);
+    }
+    result
+}
+
+/// Without a name for the file with the UEFI settings, libvirt takes its usual
+/// one. It does not touch a file that is there from an earlier time, which can
+/// be without the keys for Secure Boot. So new firmware gets another name then.
+fn use_new_nvram(
+    connect: &Connect,
+    stored: &Domain,
+    current: &DomainDef,
+    wanted: &DomainDef,
+) -> Result<(), VcError> {
+    let has_name = |definition: &DomainDef| {
+        let nvram = definition.element().find("os/nvram");
+        nvram.is_some_and(|it| !it.text().trim().is_empty() || it.find("source").is_some())
+    };
+    let was_chosen = wanted.firmware() != current.firmware() || has_name(current);
+    if has_name(wanted) || !was_chosen {
+        return Ok(());
+    }
+    let flags = sys::VIR_DOMAIN_XML_INACTIVE | sys::VIR_DOMAIN_XML_SECURE;
+    let mut definition = definition(stored, flags)?;
+    let Some(path) = definition.nvram().map(str::to_owned) else {
+        return Ok(());
+    };
+    let is_local = connect.uri().is_ok_and(|uri| uri.contains(":///"));
+    let is_free = is_local
+        && std::fs::symlink_metadata(&path)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+    // Without an answer, the file may be there.
+    if is_free {
+        return Ok(());
+    }
+    let Some(new) = new_nvram_file(&path) else {
+        return Ok(());
+    };
+    tracing::info!("the usual file for the UEFI settings may be an old one, so it gets a new name");
+    definition.set_nvram(Some(&new));
+    connect
+        .define_domain_xml_flags(&definition.xml(), 0)
+        .map(drop)
+        .map_err(|error| from_virt(&error))
 }
 
 /// Why libvirt could not find a firmware image. It has no error code of its

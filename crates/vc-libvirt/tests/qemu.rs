@@ -2515,6 +2515,51 @@ fn files_get_new_names_with_their_vm() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// libvirt keeps a file that has the usual name, whatever is in it.
+#[test]
+#[ignore = "needs QEMU"]
+fn new_firmware_never_gets_old_settings() {
+    let vm = TestVm::define();
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    let settings = Settings {
+        vm: &vm,
+        connection: Arc::clone(&connection),
+    };
+    let nvram = || {
+        let edit = block_on(settings.libvirt().edit(&id)).unwrap();
+        std::path::PathBuf::from(edit.definition.nvram().expect("a file"))
+    };
+    let mut files = Vec::new();
+    let mut run = || {
+        block_on(connection.power(&id, PowerAction::Start)).unwrap();
+        model.wait_for_state(&id, VmState::Running);
+        block_on(connection.power(&id, PowerAction::ForceOff)).unwrap();
+        model.wait_for_state(&id, VmState::Off);
+        let file = nvram();
+        assert!(!files.contains(&file), "{files:?} {file:?}");
+        let content = std::fs::read(&file).unwrap();
+        assert!(!content.starts_with(b"old"), "{file:?}");
+        // The next one must not find this.
+        std::fs::write(&file, b"old").unwrap();
+        files.push(file);
+    };
+    let plain = Firmware::Uefi { secure_boot: false };
+    let set = |firmware| settings.edit_now(|vm| vm.set_firmware(firmware));
+    set(plain);
+    run();
+    for firmware in [plain, Firmware::UefiWithoutKeys] {
+        set(Firmware::Bios);
+        set(firmware);
+        run();
+    }
+    settings.edit_now(|vm| assert!(vm.reset_nvram()));
+    run();
+    for file in files {
+        let _ = std::fs::remove_file(file);
+    }
+}
+
 #[test]
 #[ignore = "needs QEMU"]
 fn only_the_image_in_use_grows() {
