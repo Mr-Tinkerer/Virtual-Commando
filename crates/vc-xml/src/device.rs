@@ -683,12 +683,12 @@ impl Video<Element> {
 
 impl<E: BorrowMut<Element>> Video<E> {
     /// Also forgets the memory sizes and other options, because each model
-    /// has its own.
+    /// has its own. The main graphics card stays the main one.
     pub fn set_model(&mut self, model: &VideoModel) {
         if self.model().as_ref() == Some(model) {
             return;
         }
-        let heads = self.heads();
+        let (heads, primary) = (self.heads(), self.primary());
         let element = self.element_mut();
         element.remove("address");
         element.remove("driver");
@@ -696,6 +696,9 @@ impl<E: BorrowMut<Element>> Video<E> {
         element.replace("model", new, &[]);
         if matches!(model, VideoModel::Virtio | VideoModel::Qxl) {
             self.set_heads(heads);
+        }
+        if *model != VideoModel::None {
+            self.set_primary(primary);
         }
     }
 

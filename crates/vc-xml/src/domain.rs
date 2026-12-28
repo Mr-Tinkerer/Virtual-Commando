@@ -1608,7 +1608,7 @@ fn letters(mut index: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::device::{DiskFormat, DiskSource, NicModel, NicSource};
+    use crate::device::{DiskFormat, DiskSource, NicModel, NicSource, VideoModel};
 
     const XML: &str = r#"<domain type='kvm' id='1'>
   <name>fedora</name>
@@ -2121,6 +2121,26 @@ mod tests {
         domain.remove_device(&first);
         assert_eq!(domain.disks().next().unwrap().target(), Some("vdb"));
         assert_eq!(domain.free_target(&DiskBus::Virtio), "vda");
+    }
+
+    #[test]
+    fn the_main_graphics_card_stays_the_main_one() {
+        let mut vm = domain(
+            "<devices><video><model type='virtio'/></video>\
+             <video><model type='virtio' heads='2'/></video></devices>",
+        );
+        let set = |vm: &mut DomainDef, index, model| {
+            vm.videos_mut().nth(index).unwrap().set_model(&model);
+        };
+        let primary = |vm: &DomainDef| vm.videos().map(|it| it.primary()).collect::<Vec<_>>();
+        set(&mut vm, 0, VideoModel::Bochs);
+        assert_eq!(primary(&vm), [None, None], "nobody chose one");
+        vm.set_main_video(1);
+        for model in [VideoModel::Qxl, VideoModel::Vga] {
+            set(&mut vm, 1, model);
+            assert_eq!(primary(&vm), [None, Some(true)]);
+            assert_eq!(vm.main_video(), 1);
+        }
     }
 
     #[test]
