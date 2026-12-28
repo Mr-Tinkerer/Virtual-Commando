@@ -149,6 +149,8 @@ mod imp {
             {
                 self.obj().take_scanout(&display);
             }
+            // The guest may not have been asked for the size meanwhile.
+            self.layout_changed();
         }
 
         fn unmap(&self) {
@@ -1216,4 +1218,38 @@ fn log_first(layout: &Layout) {
         spice_gtk = spice::version().as_deref(),
         "The guest draws with OpenGL"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The size may have been wanted while nobody saw the console.
+    #[gtk::test]
+    fn the_guest_is_asked_for_the_size_when_the_console_comes_back() {
+        let console = SpiceConsole::default();
+        let stack = gtk::Stack::new();
+        stack.add_named(&console, Some("console"));
+        stack.add_named(&gtk::Label::new(None), Some("other"));
+        let window = gtk::Window::builder().child(&stack).build();
+        window.present();
+        let context = glib::MainContext::default();
+        let wait_until = |done: &dyn Fn() -> bool| {
+            for _ in 0..200 {
+                if done() {
+                    return;
+                }
+                context.block_on(glib::timeout_future(Duration::from_millis(20)));
+            }
+            panic!("it takes too long");
+        };
+        let is_waiting = || console.imp().resize.borrow().is_some();
+        wait_until(&|| console.is_mapped() && !is_waiting());
+        stack.set_visible_child_name("other");
+        wait_until(&|| !console.is_mapped() && !is_waiting());
+        // GTK does not give it a new size.
+        stack.set_visible_child_name("console");
+        assert!(console.is_mapped() && is_waiting());
+        window.destroy();
+    }
 }
