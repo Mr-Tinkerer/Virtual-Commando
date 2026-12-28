@@ -35,6 +35,10 @@ impl ProviderUi for LibvirtUi {
         definition(vm).map(status::devices).unwrap_or_default()
     }
 
+    fn refresh_devices(&self, vm: &VcVm) {
+        status::refresh(vm);
+    }
+
     fn quick_action(&self, vm: &VcVm, device: &StatusDevice, action: QuickAction) -> Work<()> {
         let (kind, id) = (device.kind, device.id.clone());
         Box::pin(status::quick_action(vm.clone(), kind, id, action))

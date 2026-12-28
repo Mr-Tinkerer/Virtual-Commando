@@ -25,7 +25,7 @@ use virtual_commando_core::test_support::{
 };
 use virtual_commando_core::{
     AppMetadata, AuthBroker, Connection, ConsoleKind, ConsoleSource, ErrorKind, KeepReason,
-    ModelUpdate, NewName, PowerAction, Provider, Uri, VmFileKind, VmId, VmState,
+    ModelUpdate, NewName, PowerAction, Provider, Uri, VcError, VmFileKind, VmId, VmState,
 };
 use virtual_commando_libvirt::{
     ApplyReport, DomainEdit, DomainState, LibvirtConnection, LibvirtProvider, Outcome,
@@ -744,6 +744,94 @@ fn settings_change_while_the_vm_runs() {
         live.disks().next().unwrap().cache(),
         Some(CacheMode::Unsafe)
     );
+}
+
+/// The running VM and the stored definition can be different before.
+#[test]
+#[ignore = "needs QEMU"]
+fn a_device_changes_right_away() {
+    let images = Images::new();
+    let vm = TestVm::define();
+    let id = vm.id();
+    let (connection, _model) = connect();
+    let settings = Settings {
+        vm: &vm,
+        connection,
+    };
+    let (first, waiting) = (images.file("a.iso"), images.file("b.iso"));
+    settings.edit_now(|vm| {
+        vm.add_disk(Disk::new(DiskDevice::CdRom, DiskBus::Sata, DiskFormat::Raw));
+        for _ in 0..2 {
+            let nic = Interface::new(&NicSource::User(UserBackend::Slirp), NicModel::Virtio);
+            vm.add_device(nic.0);
+        }
+    });
+    vm.0.create().unwrap();
+    let saved = || block_on(settings.libvirt().edit(&id)).unwrap().definition;
+    let device = |tag, index| DeviceRef::new(tag, index);
+    let source = |vm: &DomainDef| Disk(vm.device(&device("disk", 0)).unwrap()).source();
+    let link = |vm: &DomainDef| Interface(vm.device(&device("interface", 0)).unwrap()).link_up();
+    // What `virsh` does without options.
+    let update = |change: &dyn Fn(&mut DomainDef) -> Element| {
+        let xml = change(&mut settings.live()).to_string();
+        let flags = sys::VIR_DOMAIN_AFFECT_LIVE;
+        vm.0.update_device_flags(&xml, flags).unwrap();
+    };
+    let insert = |disc: &DiskSource| {
+        update(&|vm| {
+            let disk = vm.device_mut(&device("disk", 0)).unwrap();
+            Disk(&mut *disk).set_source(Some(disc));
+            disk.clone()
+        });
+    };
+    let gone = || VcError::new(ErrorKind::NotFound, "gone");
+    let now = |change: fn(&mut DomainDef) -> Option<()>| {
+        let change = move |vm: &mut DomainDef, _: Option<&DomainDef>| change(vm).ok_or_else(gone);
+        block_on(settings.libvirt().change_now(&id, change))
+    };
+
+    update(&|vm| {
+        let nic = vm.device_mut(&device("interface", 0)).unwrap();
+        Interface(&mut *nic).set_link_up(false);
+        nic.clone()
+    });
+    assert_eq!((link(&settings.live()), link(&saved())), (false, true));
+    now(|vm| {
+        vm.interfaces_mut().next()?.set_link_up(true);
+        Some(())
+    })
+    .unwrap();
+    assert!(link(&settings.live()) && link(&saved()));
+
+    let eject = || {
+        now(|vm| {
+            vm.disks_mut().next()?.set_source(None);
+            Some(())
+        })
+    };
+    insert(&first);
+    assert_eq!(
+        (source(&settings.live()), source(&saved())),
+        (Some(first), None)
+    );
+    eject().unwrap();
+    assert_eq!(source(&settings.live()), None);
+
+    // Only the stored definition lacks the device.
+    insert(&waiting);
+    let mut without = saved();
+    without.remove_device(&device("disk", 0));
+    let connect_directly = vm.0.connect().unwrap();
+    connect_directly.define_domain_xml(&without.xml()).unwrap();
+    eject().unwrap();
+    assert_eq!(
+        (source(&settings.live()), saved().disks().count()),
+        (None, 0)
+    );
+
+    // A device that the running VM does not have.
+    let change = |vm: &mut DomainDef| vm.interfaces_mut().nth(2).map(drop);
+    assert_eq!(now(change).unwrap_err().kind(), ErrorKind::NotFound);
 }
 
 /// Two of the models only know the first unit of each target.

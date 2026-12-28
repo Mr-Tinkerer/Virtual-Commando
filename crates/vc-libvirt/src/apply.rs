@@ -409,6 +409,72 @@ pub fn apply(connect: &Connect, id: &VmId, edit: &DomainEdit) -> Result<ApplyRep
     })
 }
 
+/// Changes the devices of a running VM right away, and its stored definition
+/// with them, so that both can be different before and the rest of it stays.
+/// If the running VM can't do it, nothing changes.
+///
+/// `change` gets each of the two, and for the stored one also what the VM ran
+/// with. An error of the kind `NotFound` means that a device is not there,
+/// which is fine if only the stored definition lacks it.
+pub fn change_now(
+    connect: &Connect,
+    id: &VmId,
+    change: impl Fn(&mut DomainDef, Option<&DomainDef>) -> Result<(), VcError>,
+) -> Result<(), VcError> {
+    let virt = |error: Error| from_virt(&error);
+    let domain = lookup(connect, id).map_err(virt)?;
+    if !domain.is_active().map_err(virt)? {
+        return Err(VcError::new(
+            ErrorKind::InvalidState,
+            gettext("The virtual machine is not running"),
+        ));
+    }
+    let before = definition(&domain, sys::VIR_DOMAIN_XML_SECURE)?;
+    let mut after = before.clone();
+    change(&mut after, None)?;
+    change_live(&domain, &before, &after)?;
+    if !domain.is_persistent().map_err(virt)? {
+        return Ok(());
+    }
+
+    let current = read_for_edit(connect, id)?;
+    let mut wanted = current.clone();
+    match change(&mut wanted, Some(&before)) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        result => result?,
+    }
+    let changes = diff(&current, &wanted);
+    if changes.is_empty() {
+        return Ok(());
+    }
+    // Settings that were wrong before are not the fault of this change.
+    let result = store(connect, &domain, &current, &wanted, &changes, false);
+    if result.is_err()
+        && let Err(error) = change_live(&domain, &after, &before)
+    {
+        tracing::warn!("Could not take the change back: {error}");
+    }
+    result
+}
+
+fn change_live(domain: &Domain, before: &DomainDef, after: &DomainDef) -> Result<(), VcError> {
+    let live = Live {
+        domain,
+        before,
+        wanted: after,
+        stored: after,
+        keep: &[],
+    };
+    for outcome in live.apply(&diff(before, after)) {
+        match outcome {
+            Outcome::Applied | Outcome::Requested => {}
+            Outcome::NextStart(reason) => return Err(reason.unwrap_or_else(VcError::unsupported)),
+            Outcome::Failed(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 /// All or none of them.
 fn create_volumes(connect: &Connect, edit: &DomainEdit) -> Result<Vec<StorageVol>, VcError> {
     let mut created = Vec::new();

@@ -63,6 +63,14 @@ impl DeviceIcons {
         if *self.shown.borrow() == devices {
             return;
         }
+        // Opening a menu can bring news about it.
+        let is_open = |button: &gtk::MenuButton| {
+            let popover = button.popover();
+            popover.is_some_and(|popover| popover.is_visible())
+        };
+        let old = self.buttons.take();
+        let open = old.iter().find(|(_, button)| is_open(button));
+        let open = open.map(|(kind, _)| *kind);
         while let Some(child) = place.first_child() {
             place.remove(&child);
         }
@@ -75,9 +83,14 @@ impl DeviceIcons {
             place.append(&button);
             Some((kind, button))
         });
-        let buttons = buttons.collect();
-        self.buttons.replace(buttons);
+        let buttons: Vec<_> = buttons.collect();
         self.shown.replace(devices);
+        let open = buttons.iter().find(|(kind, _)| Some(*kind) == open);
+        let open = open.map(|(_, button)| button.clone());
+        self.buttons.replace(buttons);
+        if let Some(button) = open {
+            button.popup();
+        }
     }
 
     /// Lights up what did something since the last time.
@@ -117,6 +130,15 @@ fn button(vm: &VcVm, kind: DeviceKind, devices: &[&StatusDevice]) -> gtk::MenuBu
     for device in devices {
         list.append(&row(vm, device, &popover));
     }
+    popover.connect_show(glib::clone!(
+        #[strong]
+        vm,
+        move |_| {
+            if let Some(ui) = ui(&vm) {
+                ui.refresh_devices(&vm);
+            }
+        }
+    ));
     let button = gtk::MenuButton::builder()
         .icon_name(icon(kind))
         .tooltip_text(lines.collect::<Vec<_>>().join("\n"))
