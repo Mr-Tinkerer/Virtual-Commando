@@ -281,6 +281,9 @@ fn is_runtime_value(live: &Element, value: &ValueChange) -> bool {
         }
         "channel" => &["target@state"],
         "tpm" => &["backend/profile@name"],
+        // What virtio-mem and virtio-pmem have right now, and where. An address
+        // of the user is in the definition too.
+        "memory" => &["target/current", "target/address"],
         // Without the IDs, the address is what the user has chosen.
         "hostdev"
             if live.attribute("type") == Some("usb") && live.get("source/vendor@id").is_some() =>
@@ -758,7 +761,7 @@ fn without_runtime_parts(device: &Element) -> Element {
         if value.path.contains(['@', '[']) {
             result.set(&value.path[..end], None);
         } else {
-            result.remove(&value.path);
+            result.remove_options([value.path.as_str()]);
         }
     }
     for name in ["alias", "backingStore", "mirror"] {
@@ -1731,6 +1734,30 @@ mod tests {
             "{:#?}",
             describe(&left)
         );
+    }
+
+    #[test]
+    fn memory_modules_get_their_place_from_libvirt() {
+        let vm = |address: &str, current: &str| {
+            let xml = format!(
+                "<domain><devices><memory model='virtio-mem'><target><size unit='KiB'>131072</size>\
+                 <node>0</node><block unit='KiB'>2048</block><requested unit='KiB'>65536</requested>\
+                 {current}{address}</target></memory></devices></domain>"
+            );
+            DomainDef::parse(xml).unwrap()
+        };
+        let address = "<address base='0x140000000'/>";
+        let live = vm(address, "<current unit='KiB'>65536</current>");
+        let saved = vm("", "");
+        assert_eq!(describe(&pending_changes(&live, &saved)), [""; 0]);
+        assert_eq!(describe(&pending_changes(&live, &vm(address, ""))), [""; 0]);
+        let other = vm("<address base='0x180000000'/>", "");
+        assert_eq!(pending_changes(&live, &other).len(), 1);
+
+        let mut edited = saved.clone();
+        edited.remove_device(&DeviceRef::new("memory", 0));
+        undo_all(&live, &mut edited, |edited| pending_changes(&live, edited));
+        assert_eq!(describe(&diff(&saved, &edited)), [""; 0]);
     }
 
     /// libvirt refuses a number with a unit in the text, such as "4194304 KiB".
