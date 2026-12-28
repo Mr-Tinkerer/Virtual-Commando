@@ -28,7 +28,8 @@ use virtual_commando_core::{
     ModelUpdate, NewName, PowerAction, Provider, Uri, VmFileKind, VmId, VmState,
 };
 use virtual_commando_libvirt::{
-    ApplyReport, DomainEdit, DomainState, LibvirtConnection, LibvirtProvider, Outcome,
+    ApplyReport, DomainEdit, DomainState, LibvirtConnection, LibvirtProvider, NetworkState,
+    Outcome, PoolState, VolumeRole, new_network,
 };
 use virtual_commando_xml::*;
 
@@ -2513,4 +2514,167 @@ fn files_get_new_names_with_their_vm() {
     }
     drop(vm);
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// Networks need the rights of the system connection:
+/// `VC_TEST_URI=qemu:///system`.
+struct TestNetwork;
+
+impl Drop for TestNetwork {
+    fn drop(&mut self) {
+        let connect = Connect::open(Some(uri().as_str())).unwrap();
+        if let Ok(network) = connect.lookup_network_by_name(NAME) {
+            let _ = network.destroy();
+            let _ = network.undefine();
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs the system connection"]
+fn a_running_network_takes_over_what_it_can() {
+    if !uri().as_str().contains("/system") {
+        eprintln!("skipped: only the system connection can make networks");
+        return;
+    }
+    let (connection, _model) = connect();
+    let libvirt: &LibvirtConnection = connection.as_any().downcast_ref().unwrap();
+    let subnet = block_on(libvirt.free_subnet()).unwrap().unwrap();
+    let _network = TestNetwork;
+    let definition = new_network(NAME, Some(&ForwardMode::Nat), subnet);
+    let uuid = block_on(libvirt.create_network(definition, true, false)).unwrap();
+    let read = || -> NetworkState {
+        let networks = block_on(libvirt.networks()).unwrap();
+        networks.into_iter().find(|it| it.uuid == uuid).unwrap()
+    };
+    let network = read();
+    assert!(network.active && !network.needs_restart, "{network:?}");
+    let bridge = network.definition.bridge().unwrap().to_owned();
+    assert!(bridge.starts_with("virbr"), "{bridge}");
+    assert_eq!(block_on(libvirt.leases(&uuid)).unwrap(), []);
+
+    // DHCP changes at once.
+    let mut new = network.definition.clone();
+    let at = |last: u32| {
+        let (first, _) = subnet.guest_range().unwrap();
+        let std::net::IpAddr::V4(first) = first else {
+            panic!("not IPv4");
+        };
+        std::net::Ipv4Addr::from(u32::from(first) - 2 + last).to_string()
+    };
+    for mut address in new.addresses_mut() {
+        address.set_dhcp_ranges(&[(&at(50), &at(99))]);
+        address.set_dhcp_hosts(vec![DhcpHost::new("52:54:00:12:34:56", &at(20))]);
+    }
+    block_on(libvirt.change_network(&uuid, network.definition, new)).unwrap();
+    let network = read();
+    assert!(!network.needs_restart, "{}", network.definition.xml());
+
+    // Its mode only changes with a restart.
+    let mut new = network.definition.clone();
+    new.set_forward_mode(None);
+    block_on(libvirt.change_network(&uuid, network.definition, new)).unwrap();
+    assert!(read().needs_restart);
+    block_on(libvirt.restart_network(&uuid)).unwrap();
+    assert!(!read().needs_restart);
+
+    // Another network can't have the same subnet at the same time.
+    let same = new_network("virtual-commando-test-2", None, subnet);
+    let error = block_on(libvirt.create_network(same, true, false)).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Conflict, "{error:?}");
+    let networks = block_on(libvirt.networks()).unwrap();
+    assert!(
+        networks
+            .iter()
+            .all(|it| it.name != "virtual-commando-test-2")
+    );
+
+    block_on(libvirt.stop_network(&uuid)).unwrap();
+    let error = block_on(libvirt.stop_network(&uuid)).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidState, "{error:?}");
+    block_on(libvirt.delete_network(&uuid)).unwrap();
+}
+
+#[test]
+#[ignore = "needs libvirt"]
+fn a_folder_pool_with_real_volumes() {
+    let (connection, _model) = connect();
+    let libvirt: &LibvirtConnection = connection.as_any().downcast_ref().unwrap();
+    let folder = std::env::temp_dir().join(format!("{NAME} pool {}", std::process::id()));
+    let path = folder.to_str().unwrap();
+    // The app makes the folder.
+    let uuid = block_on(libvirt.create_folder_pool(NAME, path, false)).unwrap();
+    struct Cleanup<'a>(&'a LibvirtConnection, String, std::path::PathBuf);
+    impl Drop for Cleanup<'_> {
+        fn drop(&mut self) {
+            let _ = block_on(self.0.delete_pool(&self.1));
+            let _ = std::fs::remove_dir_all(&self.2);
+        }
+    }
+    let _cleanup = Cleanup(libvirt, uuid.clone(), folder.clone());
+    let pools = block_on(libvirt.storage_pools()).unwrap();
+    let pool: &PoolState = pools.iter().find(|pool| pool.uuid == uuid).unwrap();
+    assert!(pool.active && !pool.autostart);
+    assert!(pool.definition.capacity().unwrap() > 0);
+
+    let volume = |name: &str| {
+        let volumes = block_on(libvirt.pool_volumes(&uuid)).unwrap();
+        volumes.into_iter().find(|volume| volume.name() == name)
+    };
+    let qemu_io = |command: &str, name: &str| {
+        let output = Command::new("qemu-io")
+            .args(["-c", command])
+            .arg(folder.join(name))
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    for (name, format) in [("a.qcow2", DiskFormat::Qcow2), ("b.img", DiskFormat::Raw)] {
+        let new = VolumeDef::new(name, 4 << 20, &format);
+        block_on(libvirt.create_volume(&uuid, new.clone())).unwrap();
+        let error = block_on(libvirt.create_volume(&uuid, new)).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Conflict, "{error:?}");
+        assert_eq!(volume(name).unwrap().role, VolumeRole::Disk);
+        assert_eq!(
+            volume(name).unwrap().definition.format(),
+            Some(format.clone())
+        );
+
+        block_on(libvirt.resize_volume(&uuid, name, 8 << 20)).unwrap();
+        assert_eq!(volume(name).unwrap().definition.capacity(), Some(8 << 20));
+        let error = block_on(libvirt.resize_volume(&uuid, name, 1 << 20)).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Unsupported);
+
+        qemu_io("write -P 0xab 0 65536", name);
+        let copy = format!("copy of {name}");
+        conformance::finish(&libvirt.clone_volume(&uuid, name, &copy)).unwrap();
+        let has_pattern =
+            |name: &str| !qemu_io("read -P 0xab 0 65536", name).contains("verification failed");
+        assert!(has_pattern(name) && has_pattern(&copy));
+        conformance::finish(&libvirt.wipe_volume(&uuid, name, None)).unwrap();
+        assert!(!has_pattern(name) && has_pattern(&copy));
+        // It is still an empty disk of the same kind.
+        let wiped = volume(name).unwrap().definition;
+        assert_eq!(wiped.format(), Some(format));
+        assert_eq!(wiped.capacity(), Some(8 << 20));
+        conformance::finish(&libvirt.delete_volume(&uuid, name, None)).unwrap();
+        assert!(volume(name).is_none() && !folder.join(name).exists());
+    }
+
+    // Files of other programs show up too.
+    std::fs::write(folder.join("notes.txt"), "text").unwrap();
+    assert_eq!(volume("notes.txt").unwrap().role, VolumeRole::Unknown);
+
+    // libvirt would stop the pool if the app asked it to look again.
+    let away = folder.with_extension("away");
+    std::fs::rename(&folder, &away).unwrap();
+    assert!(block_on(libvirt.pool_volumes(&uuid)).is_err());
+    let pools = block_on(libvirt.storage_pools()).unwrap();
+    assert!(pools.iter().any(|pool| pool.uuid == uuid && pool.active));
+    std::fs::rename(&away, &folder).unwrap();
+    assert_eq!(block_on(libvirt.pool_volumes(&uuid)).unwrap().len(), 3);
+
+    // The folder and what is in it stay without the pool.
+    block_on(libvirt.delete_pool(&uuid)).unwrap();
+    assert!(folder.join("notes.txt").exists());
 }

@@ -155,6 +155,22 @@ impl LibvirtConnection {
         })
     }
 
+    /// The same for something that is not a VM.
+    pub(crate) fn object_job(
+        &self,
+        spec: JobSpec,
+        work: impl FnOnce(&Connect, &mut JobContext) -> Result<(), VcError> + Send + 'static,
+    ) -> JobHandle {
+        let turn = Arc::clone(&self.job);
+        let shared = Arc::downgrade(&self.shared);
+        job::spawn(spec, move |job| {
+            with_connect(&shared, |connect| {
+                let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
+                work(connect, job)
+            })
+        })
+    }
+
     /// What there is to choose from for the settings of a VM.
     pub fn host_options(&self, vm: &VmId) -> BoxFuture<'static, Result<HostOptions, VcError>> {
         let id = vm.clone();
@@ -223,7 +239,7 @@ impl LibvirtConnection {
     }
 
     /// Runs `work` on a worker.
-    fn call<T: Send + 'static>(
+    pub(crate) fn call<T: Send + 'static>(
         &self,
         call: Call,
         work: impl FnOnce(&Connect) -> Result<T, VcError> + Send + 'static,

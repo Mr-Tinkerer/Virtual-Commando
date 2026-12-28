@@ -97,11 +97,14 @@ crates/vc-libvirt/src/connection.rs
 crates/vc-libvirt/src/crash_report.rs
 crates/vc-libvirt/src/delete.rs
 crates/vc-libvirt/src/error.rs
+crates/vc-libvirt/src/networks.rs
+crates/vc-libvirt/src/object_error.rs
 crates/vc-libvirt/src/open.rs
 crates/vc-libvirt/src/qemu_log.rs
 crates/vc-libvirt/src/rename.rs
 crates/vc-libvirt/src/setup.rs
 crates/vc-libvirt/src/start_error.rs
+crates/vc-libvirt/src/storage.rs
 crates/vc-libvirt/src/sync.rs
 data/io.github.Mr_Tinkerer.VirtualCommando.desktop.in
 data/io.github.Mr_Tinkerer.VirtualCommando.metainfo.xml.in
