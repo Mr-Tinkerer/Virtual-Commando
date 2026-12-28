@@ -21,7 +21,7 @@ use wayland_client::protocol::{
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
 use wayland_protocols::wp::pointer_constraints::zv1::client::{
     zwp_confined_pointer_v1::ZwpConfinedPointerV1,
-    zwp_locked_pointer_v1::ZwpLockedPointerV1,
+    zwp_locked_pointer_v1::{self, ZwpLockedPointerV1},
     zwp_pointer_constraints_v1::{Lifetime, ZwpPointerConstraintsV1},
 };
 use wayland_protocols::wp::relative_pointer::zv1::client::{
@@ -51,8 +51,9 @@ pub enum LockKind {
     /// window, such as Super and the left button, which otherwise move the
     /// window itself.
     Confined(graphene::Rect),
-    /// It stays in place, and only the distance is known.
-    Locked,
+    /// It stays in place, and only the distance is known. On Wayland, that
+    /// starts when it is in this part of the window's surface.
+    Locked(graphene::Rect),
 }
 
 enum Backend {
@@ -86,9 +87,22 @@ impl PointerLock {
             let surface = surface.downcast_ref::<X11Surface>()?;
             Some(Self(match kind {
                 LockKind::Confined(area) => x11_confine(surface, area),
-                LockKind::Locked => x11_lock(view, surface, on_motion),
+                LockKind::Locked(_) => x11_lock(view, surface, on_motion),
             }))
         }
+    }
+
+    /// Whether the pointer has to be over the console first. A Wayland
+    /// compositor may hold a pointer that is somewhere else in the window, and
+    /// does not say where. A click would press the button of the app there.
+    pub fn needs_pointer(view: &ConsoleView) -> bool {
+        let surface = view.native().and_then(|native| native.surface());
+        surface.is_some_and(|surface| surface.is::<WaylandSurface>())
+    }
+
+    /// Whether a lock finds out itself where the console is.
+    pub fn follows_view(&self) -> bool {
+        matches!(self.0, Backend::X11 { .. })
     }
 }
 
@@ -130,6 +144,8 @@ struct Wayland {
     lock: Option<ZwpLockedPointerV1>,
     confinement: Option<ZwpConfinedPointerV1>,
     motion: Option<ZwpRelativePointerV1>,
+    /// Motions also come before that.
+    is_locked: bool,
     /// Given out after the queue is free again.
     moved: (f64, f64),
 }
@@ -183,6 +199,7 @@ fn wayland_lock(surface: &WaylandSurface, kind: LockKind, on_motion: OnMotion) -
             lock: None,
             confinement: None,
             motion: None,
+            is_locked: false,
             moved: (0.0, 0.0),
         },
     )));
@@ -265,22 +282,29 @@ impl Dispatch<wl_callback::WlCallback, ()> for Wayland {
         };
         let (surface, pointer) = (&state.surface, &state.pointer);
         let lifetime = Lifetime::Persistent;
-        if let LockKind::Confined(area) = state.kind {
-            let region = state.compositor.as_ref().map(|compositor| {
-                let region = compositor.create_region(queue, ());
-                let (left, top, right, bottom) = edges(&area, 1.0);
-                region.add(left, top, right - left, bottom - top);
-                region
-            });
+        let (LockKind::Confined(area) | LockKind::Locked(area)) = state.kind;
+        let region = state.compositor.as_ref().map(|compositor| {
+            let region = compositor.create_region(queue, ());
+            let (left, top, right, bottom) = edges(&area, 1.0);
+            region.add(left, top, right - left, bottom - top);
+            region
+        });
+        let confines = matches!(state.kind, LockKind::Confined(_));
+        if confines {
             let confined =
                 constraints.confine_pointer(surface, pointer, region.as_ref(), lifetime, queue, ());
-            if let Some(region) = region {
-                region.destroy();
-            }
             state.confinement = Some(confined);
+        } else {
+            let locked =
+                constraints.lock_pointer(surface, pointer, region.as_ref(), lifetime, queue, ());
+            state.lock = Some(locked);
+        }
+        if let Some(region) = region {
+            region.destroy();
+        }
+        if confines {
             return;
         }
-        state.lock = Some(constraints.lock_pointer(surface, pointer, None, lifetime, queue, ()));
         state.motion = Some(relative.get_relative_pointer(pointer, queue, ()));
     }
 }
@@ -294,9 +318,28 @@ impl Dispatch<ZwpRelativePointerV1, ()> for Wayland {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let zwp_relative_pointer_v1::Event::RelativeMotion { dx, dy, .. } = event {
+        if let zwp_relative_pointer_v1::Event::RelativeMotion { dx, dy, .. } = event
+            && state.is_locked
+        {
             state.moved.0 += dx;
             state.moved.1 += dy;
+        }
+    }
+}
+
+impl Dispatch<ZwpLockedPointerV1, ()> for Wayland {
+    fn event(
+        state: &mut Self,
+        _: &ZwpLockedPointerV1,
+        event: zwp_locked_pointer_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwp_locked_pointer_v1::Event::Locked => state.is_locked = true,
+            zwp_locked_pointer_v1::Event::Unlocked => state.is_locked = false,
+            _ => {}
         }
     }
 }
@@ -305,7 +348,6 @@ wayland_client::delegate_noop!(Wayland: ignore wl_compositor::WlCompositor);
 wayland_client::delegate_noop!(Wayland: ignore wl_region::WlRegion);
 wayland_client::delegate_noop!(Wayland: ignore ZwpPointerConstraintsV1);
 wayland_client::delegate_noop!(Wayland: ignore ZwpRelativePointerManagerV1);
-wayland_client::delegate_noop!(Wayland: ignore ZwpLockedPointerV1);
 wayland_client::delegate_noop!(Wayland: ignore ZwpConfinedPointerV1);
 
 /// The whole pixels inside `area`: left, top, right and bottom.

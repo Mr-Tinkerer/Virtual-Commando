@@ -335,15 +335,26 @@ mod imp {
                     && view.capture_settings().system_shortcuts
                     && view.holds_window_key()
             };
-            let needed = if view.is_mouse_locked() && !self.is_absolute.get() {
-                Some(LockKind::Locked)
+            // The hold starts when the pointer comes in.
+            let is_away = !view.has_pointer() && PointerLock::needs_pointer(view.upcast_ref());
+            let needed = if is_away {
+                None
+            } else if view.is_mouse_locked() && !self.is_absolute.get() {
+                view.visible_area().map(LockKind::Locked)
             } else if view.is_mouse_locked() || takes_drags() {
                 view.visible_area().map(LockKind::Confined)
             } else {
                 None
             };
-            let current = self.lock.borrow().as_ref().map(|(kind, _)| *kind);
-            if needed == current {
+            let is_right = match (needed, &*self.lock.borrow()) {
+                (Some(LockKind::Locked(_)), Some((LockKind::Locked(_), lock)))
+                    if lock.follows_view() =>
+                {
+                    true
+                }
+                (needed, current) => needed == current.as_ref().map(|(kind, _)| *kind),
+            };
+            if is_right {
                 return;
             }
             // A window can only have one at a time.
@@ -358,7 +369,7 @@ mod imp {
                         move |x, y| imp.send_motion(x, y)
                     ),
                 );
-                if lock.is_none() && kind == LockKind::Locked {
+                if lock.is_none() && matches!(kind, LockKind::Locked(_)) {
                     tracing::warn!("This display cannot lock the pointer");
                 }
                 self.lock.replace(lock.map(|lock| (kind, lock)));
@@ -491,6 +502,10 @@ mod imp {
             if !view.is_grabbed() && !view.is_mouse_locked() {
                 self.release_buttons();
             }
+            self.update_lock();
+        }
+
+        fn pointer_crossed(&self) {
             self.update_lock();
         }
 

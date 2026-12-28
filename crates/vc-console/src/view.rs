@@ -137,6 +137,7 @@ mod imp {
         pub(super) key: fn(&super::ConsoleView, u32, bool),
         pub(super) has_caps_lock: fn(&super::ConsoleView) -> bool,
         pub(super) grab_changed: fn(&super::ConsoleView),
+        pub(super) pointer_crossed: fn(&super::ConsoleView),
         pub(super) layout_changed: fn(&super::ConsoleView),
         pub(super) screenshot: fn(&super::ConsoleView) -> Option<gdk::Texture>,
     }
@@ -162,6 +163,7 @@ mod imp {
             class.key = |_, _, _| {};
             class.has_caps_lock = |_| false;
             class.grab_changed = |_| {};
+            class.pointer_crossed = |_| {};
             class.layout_changed = |_| {};
             class.screenshot = |_| None;
         }
@@ -308,6 +310,8 @@ pub trait ConsoleViewImpl:
     fn has_caps_lock(&self) -> bool;
     /// See `is_grabbed` and `is_mouse_locked`.
     fn grab_changed(&self);
+    /// See `has_pointer`.
+    fn pointer_crossed(&self);
     /// The space or the settings for it are different.
     fn layout_changed(&self);
     fn screenshot(&self) -> Option<gdk::Texture>;
@@ -331,6 +335,7 @@ unsafe impl<T: ConsoleViewImpl> IsSubclassable<T> for ConsoleView {
         class.key = |view, key, is_pressed| imp::<T>(view).key(key, is_pressed);
         class.has_caps_lock = |view| imp::<T>(view).has_caps_lock();
         class.grab_changed = |view| imp::<T>(view).grab_changed();
+        class.pointer_crossed = |view| imp::<T>(view).pointer_crossed();
         class.layout_changed = |view| imp::<T>(view).layout_changed();
         class.screenshot = |view| imp::<T>(view).screenshot();
     }
@@ -435,6 +440,11 @@ impl ConsoleView {
         self.imp().grab.get().mouse
     }
 
+    /// Whether the pointer is over the console.
+    pub(crate) fn has_pointer(&self) -> bool {
+        self.imp().has_pointer.get()
+    }
+
     /// Gives all input to the VM.
     pub fn grab_input(&self) {
         self.set_grab(Grab {
@@ -462,7 +472,9 @@ impl ConsoleView {
     /// The keyboard follows the pointer, so that nobody has to click first.
     fn pointer_came(&self) {
         let imp = self.imp();
-        imp.has_pointer.set(true);
+        if !imp.has_pointer.replace(true) {
+            (self.class().as_ref().pointer_crossed)(self);
+        }
         let Some(root) = self.root() else { return };
         let old = root.focus();
         let in_popover = old
@@ -477,7 +489,9 @@ impl ConsoleView {
 
     fn pointer_left(&self) {
         let imp = self.imp();
-        imp.has_pointer.set(false);
+        if imp.has_pointer.replace(false) {
+            (self.class().as_ref().pointer_crossed)(self);
+        }
         if imp.grab.get() == Grab::default() && imp.suspended.get().is_none() {
             self.give_focus_back();
         }
@@ -910,6 +924,7 @@ mod tests {
                 self.caps_lock.get()
             }
             fn grab_changed(&self) {}
+            fn pointer_crossed(&self) {}
             fn layout_changed(&self) {}
             fn screenshot(&self) -> Option<gdk::Texture> {
                 None
