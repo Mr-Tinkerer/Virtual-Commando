@@ -21,6 +21,8 @@ The planning docs are the source of truth. Read the ones your task touches:
 
 If the code has to differ from a doc, update the doc in the same commit. If that would change a decision the doc marks as decided, ask the owner first.
 
+**Don't create new markdown files unless the owner asks for one.** Updating the ones that exist is fine.
+
 Keep the planning docs technical. They are written for the humans and agents who build the app, so don't simplify them or leave out details to make them easier to read.
 
 ## Privacy: this repo is public
