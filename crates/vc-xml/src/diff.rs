@@ -672,7 +672,7 @@ fn put_back(old: &Element, current: &mut Element, value: &ValueChange) {
     // Elements that come in numbers or have no value go back as a whole.
     if path.contains('[') || (is_text && current.get(path).or(old.get(path)).is_none()) {
         put_back_child(old, current, path);
-    } else if matches!(old.name(), "memory" | "currentMemory") && path.is_empty() {
+    } else if matches!(old.name(), "memory" | "currentMemory" | "maxMemory") && path.is_empty() {
         // The text only makes sense with its unit.
         current.put(old.clone());
     } else {
@@ -1731,6 +1731,22 @@ mod tests {
             "{:#?}",
             describe(&left)
         );
+    }
+
+    /// libvirt refuses a number with a unit in the text, such as "4194304 KiB".
+    #[test]
+    fn the_limit_for_memory_modules_comes_back() {
+        let old = DomainDef::parse(
+            "<domain><maxMemory slots='16' unit='KiB'>4194304</maxMemory>\
+             <memory unit='KiB'>2097152</memory>\
+             <currentMemory unit='KiB'>2097152</currentMemory></domain>",
+        )
+        .unwrap();
+        let mut new = old.clone();
+        new.set_memory(5 << 30, 5 << 30);
+        assert_eq!(diff(&old, &new).len(), 3);
+        undo_all(&old, &mut new, |new| diff(&old, new));
+        assert_eq!(new.xml(), old.xml());
     }
 
     #[test]
