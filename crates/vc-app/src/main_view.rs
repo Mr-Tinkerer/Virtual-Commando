@@ -368,6 +368,21 @@ impl VcMainView {
             move |_| view.current_tab_changed()
         ));
         imp.tab_view.connect_close_page(|tab_view, page| {
+            let tab = page.child().downcast::<VcTab>().ok();
+            if let Some(tab) = tab
+                && let Some(notes) = tab.unsaved_notes()
+            {
+                tab_view.set_selected_page(page);
+                let (tab_view, page) = (tab_view.clone(), page.clone());
+                steps::spawn(async move {
+                    let may_close = notes.may_leave().await;
+                    if may_close {
+                        tracing::info!(tab = tab.key(), "tab closed");
+                    }
+                    tab_view.close_page_finish(&page, may_close);
+                });
+                return glib::Propagation::Stop;
+            }
             if let Some(tab) = page.child().downcast_ref::<VcTab>() {
                 tracing::info!(tab = tab.key(), "tab closed");
             }
@@ -495,6 +510,12 @@ impl VcMainView {
         }
         let key = node.key();
         let tabs = self.tabs();
+        // The text would get lost with another VM in the tab.
+        for (_, tab) in &tabs {
+            if tab.unsaved_notes().is_some() {
+                tab.keep();
+            }
+        }
         let existing = tabs.iter().find(|(_, tab)| tab.key() == key);
         let reusable = tabs.iter().find(|(_, tab)| !tab.is_kept());
         let page = if let Some((page, _)) = existing {
@@ -556,6 +577,10 @@ impl VcMainView {
                 let text = gettext("{vm} no longer exists").replace("{vm}", &tab.title());
                 // A window with only this tab is about to close.
                 view.main().show_toast(&text);
+            }
+            // There is nothing left to save them in.
+            if let Some(notes) = tab.unsaved_notes() {
+                notes.discard();
             }
             let tab_view = &view.imp().tab_view;
             tab_view.close_page(&tab_view.page(tab));

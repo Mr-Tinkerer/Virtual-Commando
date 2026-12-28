@@ -177,7 +177,7 @@ The popup closes by itself when the guest makes it after all. It waits while ano
 
 Three columns, collapsing to one column on narrow windows. The Hardware and Performance columns share the space equally next to the fixed-width identity column:
 
-1. **Identity:** live thumbnail (click to open the console), tags/pills (state with uptime, autostart, firmware, user tags), then a boxed list that starts with the **display name** and a **Rename** button, then OS (from libosinfo or the guest agent), IP address with a copy button, guest agent status, and the current snapshot with a "Manage" button. Notes below (the libvirt `<description>`), editable in place.
+1. **Identity:** live thumbnail (click to open the console), tags/pills (state with uptime, autostart, firmware, user tags), then a boxed list that starts with the **display name** and a **Rename** button, then OS (from libosinfo or the guest agent), IP address with a copy button, guest agent status, and the current snapshot with a "Manage" button. Notes below (the libvirt `<description>`), editable in place. Notes that are not saved keep their tab when the user looks at another VM. Closing the tab or the window, or Escape in the text, asks “Save the Notes?” first.
    The OS row has a **Change Icon** button. It opens a small dialog (the mockup shows a popover) with bundled generic icons, the letter tile, "Choose Image…" (PNG or SVG) and "Use Detected Icon". The choice is saved in the VM's `<metadata>`, so it follows the VM when it's exported or migrated. The same option is in the sidebar's right-click menu.
 
    ![Change icon](mockups/03b-change-icon.png)
