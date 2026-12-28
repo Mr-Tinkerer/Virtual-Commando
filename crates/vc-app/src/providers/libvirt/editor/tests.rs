@@ -1757,6 +1757,30 @@ fn an_old_choice_keeps_other_changes() {
 }
 
 #[gtk::test]
+fn the_old_console_type_brings_everything_back() {
+    let setup = Setup::new(None);
+    let graphics = DeviceRef::new("graphics", 0);
+    setup.editor.change(|edit| {
+        let vm = &mut edit.definition;
+        vm.remove_device(&DeviceRef::new("audio", 0));
+        let spice = "<graphics type='spice' autoport='yes' listen='0.0.0.0' passwd='secret'>\
+                     <listen type='address' address='0.0.0.0'/></graphics>";
+        vm.replace_device(&graphics, Element::parse(spice).unwrap());
+        vm.add_device(Element::parse("<redirdev bus='usb' type='spicevmc'/>").unwrap());
+        vm.add_device(Element::parse("<audio id='1' type='none'/>").unwrap());
+    });
+    assert!(glib::MainContext::default().block_on(setup.editor.apply()));
+    setup.show(Page::Device(graphics));
+    let before = setup.definition().xml();
+    choose(&setup.row("Console type"), "libmks (Beta)");
+    assert_ne!(setup.definition().xml(), before);
+    assert_eq!(setup.device("audio").get("@type"), Some("none"));
+    choose(&setup.row("Console type"), "SPICE");
+    assert_eq!(setup.definition().xml(), before);
+    assert!(!setup.editor.has_changes());
+}
+
+#[gtk::test]
 fn the_size_of_an_image_that_waits_is_not_shown() {
     let setup = Setup::new(Some("disk 0"));
     assert!(setup.find_row::<adw::SpinRow>("Grow by (GiB)").is_some());

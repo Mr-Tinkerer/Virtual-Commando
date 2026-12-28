@@ -360,19 +360,26 @@ impl DomainDef {
         if *kind != GraphicsType::Vnc && new.listen_type() != Some("address") {
             new.set_gl(old.gl());
         }
+        // Without sound from a display, nobody chose that there is none.
+        let can_have_sound = matches!(old.kind(), Some(GraphicsType::Spice | GraphicsType::DBus));
+        let is_silent = self.audios().all(|audio| {
+            let kind = audio.element().attribute("type");
+            kind.is_none_or(|kind| kind == "none")
+        });
         self.replace_device(place, new.0);
-        self.fit_to_displays(true);
+        self.fit_to_displays(true, is_silent && !can_have_sound);
     }
 
     pub fn remove_graphics(&mut self, place: &DeviceRef) {
         self.remove_device(place);
-        self.fit_to_displays(false);
+        self.fit_to_displays(false, false);
     }
 
     /// A VM does not start if its clipboard, sound or USB redirection needs a
     /// kind of display that it does not have. With `is_new`, a display gets the
-    /// clipboard and the sound if nothing has them.
-    fn fit_to_displays(&mut self, is_new: bool) {
+    /// clipboard if nothing has it, and with `needs_sound` the outputs without
+    /// sound.
+    fn fit_to_displays(&mut self, is_new: bool, needs_sound: bool) {
         let has = |kind| self.graphics_types().contains(&kind);
         let (has_spice, has_dbus) = (has("spice"), has("dbus"));
         let (sound, agent) = match (has_spice, has_dbus) {
@@ -390,7 +397,7 @@ impl DomainDef {
                 let fits = match kind {
                     "spice" => has_spice,
                     "dbus" => has_dbus,
-                    "none" => !is_new,
+                    "none" => !needs_sound,
                     _ => true,
                 };
                 if !fits {
@@ -1892,6 +1899,35 @@ mod tests {
         assert_eq!((spice.gl(), spice.auto_port()), (None, Some(true)));
         domain.set_graphics_kind(&place, &GraphicsType::Vnc);
         assert_eq!(get(&domain).password(), None);
+    }
+
+    #[test]
+    fn a_muted_output_stays_silent() {
+        let place = DeviceRef::new("graphics", 0);
+        let sound = |domain: &DomainDef| -> Vec<String> {
+            let kinds = domain.audios().map(|audio| audio.0.get("@type"));
+            kinds.flatten().map(str::to_owned).collect()
+        };
+        let vm = |kind: &str, audio: &str| {
+            domain(&format!(
+                "<devices><graphics type='{kind}'/>{audio}</devices>"
+            ))
+        };
+        let muted = "<audio id='1' type='none'/>";
+        let mut spice = vm("spice", muted);
+        spice.set_graphics_kind(&place, &GraphicsType::DBus);
+        assert_eq!(sound(&spice), ["none"]);
+        let mut both = vm("spice", &format!("{muted}<audio id='2' type='spice'/>"));
+        both.set_graphics_kind(&place, &GraphicsType::DBus);
+        assert_eq!(sound(&both), ["none", "dbus"]);
+        // The other output has the sound already.
+        let mut host = vm("vnc", &format!("{muted}<audio id='2' type='pipewire'/>"));
+        host.set_graphics_kind(&place, &GraphicsType::Spice);
+        assert_eq!(sound(&host), ["none", "pipewire"]);
+        // VNC has no sound that anybody could turn off.
+        let mut vnc = vm("vnc", muted);
+        vnc.set_graphics_kind(&place, &GraphicsType::Spice);
+        assert_eq!(sound(&vnc), ["spice"]);
     }
 
     #[test]
