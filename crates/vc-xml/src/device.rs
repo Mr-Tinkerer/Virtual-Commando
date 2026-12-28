@@ -337,8 +337,8 @@ impl<E: std::borrow::Borrow<Element>> Controller<E> {
 }
 
 impl<E: std::borrow::BorrowMut<Element>> Controller<E> {
-    /// For everything but USB, where more has to change.
-    pub fn change_model(&mut self, model: Option<&str>) {
+    /// Call `DomainDef::set_controller_model`, because more can have to change.
+    pub(crate) fn change_model(&mut self, model: Option<&str>) {
         if self.model() == model {
             return;
         }

@@ -269,7 +269,9 @@ impl DomainDef {
             disk.set_serial(None);
         }
         self.add_controller(&bus);
-        self.add_device(disk.0)
+        let place = self.add_device(disk.0);
+        self.fit_scsi_addresses();
+        place
     }
 
     /// Moves a disk to another bus, where it gets a new name and loses the
@@ -296,6 +298,101 @@ impl DomainDef {
             disk.set_serial(None);
         }
         self.add_controller(&bus);
+        self.fit_scsi_addresses();
+    }
+
+    /// Gives a controller for disks another model. For USB, there is
+    /// `set_usb_model`.
+    pub fn set_controller_model(&mut self, controller: &DeviceRef, model: Option<&str>) {
+        if let Some(element) = self.device_mut(controller) {
+            Controller(element).change_model(model);
+            self.fit_scsi_addresses();
+        }
+    }
+
+    /// Gives the disks on SCSI controllers a place that the model has. libvirt
+    /// only counts the units up, and refuses or passes on what does not work.
+    pub fn fit_scsi_addresses(&mut self) {
+        let controllers: Vec<_> = self
+            .controllers()
+            .filter(|controller| controller.kind() == Some(ControllerType::Scsi))
+            .filter_map(|controller| {
+                let has_targets = match controller.model() {
+                    Some("lsisas1068" | "vmpvscsi") => true,
+                    // The default can be this one.
+                    Some("lsilogic") | None => false,
+                    // They work with both.
+                    Some(_) => return None,
+                };
+                Some((controller.index().unwrap_or(0), has_targets))
+            })
+            .collect();
+        for (index, has_targets) in controllers {
+            self.fit_addresses_on(index, has_targets);
+        }
+    }
+
+    /// With `has_targets`, each disk gets a target of its own, and otherwise a
+    /// unit. The disks that are right already stay where they are.
+    fn fit_addresses_on(&mut self, index: u32, has_targets: bool) {
+        let number =
+            |device: &Element, path: &str| -> Option<u32> { device.get(path)?.parse().ok() };
+        let is_here = |device: &Element| number(device, "address@controller").unwrap_or(0) == index;
+        // The number that tells the devices apart, if the other one is 0.
+        let own_number = |device: &Element| {
+            let target = number(device, "address@target").unwrap_or(0);
+            let unit = number(device, "address@unit").unwrap_or(0);
+            match (has_targets, device.find("address")) {
+                (true, Some(_)) => (unit == 0).then_some(target),
+                (false, Some(_)) => (target == 0).then_some(unit),
+                (true, None) => None,
+                // libvirt takes the unit from the name.
+                (false, None) => Disk(device).target().and_then(|name| {
+                    (0..16).find(|unit| name == format!("sd{}", letters(*unit as usize)))
+                }),
+            }
+        };
+        let is_disk =
+            |device: &Element| device.name() == "disk" && Disk(device).bus() == Some(DiskBus::Scsi);
+        let mut taken: Vec<u32> = self
+            .devices()
+            .filter(|device| {
+                device.name() == "hostdev" && device.get("address@type") == Some("drive")
+            })
+            .filter(|device| is_here(device))
+            .filter_map(own_number)
+            .collect();
+        let mut wrong = Vec::new();
+        for (place, disk) in self.device_refs() {
+            if !is_disk(disk) || !is_here(disk) {
+                continue;
+            }
+            match own_number(disk) {
+                Some(number) if !taken.contains(&number) => taken.push(number),
+                // libvirt finds a place for it.
+                _ if !has_targets && disk.find("address").is_none() => {}
+                _ => wrong.push(place),
+            }
+        }
+        for place in wrong {
+            // The controller itself has the seventh one.
+            let free = (0..).find(|number| *number != 7 && !taken.contains(number));
+            let (Some(free), Some(disk)) = (free, self.device_mut(&place)) else {
+                continue;
+            };
+            taken.push(free);
+            let (target, unit) = if has_targets { (free, 0) } else { (0, free) };
+            disk.remove("address");
+            for (path, value) in [
+                ("address@type", "drive".to_owned()),
+                ("address@controller", index.to_string()),
+                ("address@bus", "0".to_owned()),
+                ("address@target", target.to_string()),
+                ("address@unit", unit.to_string()),
+            ] {
+                disk.set(path, Some(&value));
+            }
+        }
     }
 
     // USB
@@ -660,6 +757,7 @@ impl DomainDef {
         if has_virtiofs && other.shared_memory() && !self.shared_memory() {
             self.set_shared_memory(true);
         }
+        self.fit_scsi_addresses();
     }
 
     /// The first name on `bus` that no disk has yet, such as `vdb`.
@@ -1986,6 +2084,50 @@ mod tests {
         domain.remove_device(&first);
         assert_eq!(domain.disks().next().unwrap().target(), Some("vdb"));
         assert_eq!(domain.free_target(&DiskBus::Virtio), "vda");
+    }
+
+    #[test]
+    fn scsi_disks_get_places_that_the_controller_has() {
+        let mut vm = domain("");
+        let new = |bus| Disk::new(DiskDevice::Disk, bus, DiskFormat::Qcow2);
+        vm.add_disk(new(DiskBus::Sata));
+        for _ in 0..2 {
+            vm.add_disk(new(DiskBus::Scsi));
+        }
+        let places = |vm: &DomainDef| -> Vec<_> {
+            let scsi = vm.disks().filter(|disk| disk.bus() == Some(DiskBus::Scsi));
+            let place = |disk: Disk<&Element>| {
+                let number = |name| disk.element().get(&format!("address@{name}"))?.parse().ok();
+                Some((number("target")?, number("unit")?))
+            };
+            scsi.map(place).collect::<Vec<Option<(u32, u32)>>>()
+        };
+        assert_eq!(places(&vm), [None, None], "libvirt picks them");
+        let mut controllers = vm.device_refs();
+        let is_scsi = |device: &Element| device.get("@type") == Some("scsi");
+        let controller = controllers.find(|(_, it)| is_scsi(it)).unwrap().0;
+        drop(controllers);
+
+        vm.set_controller_model(&controller, Some("vmpvscsi"));
+        assert_eq!(places(&vm), [Some((0, 0)), Some((1, 0))]);
+        // One that comes later.
+        vm.add_disk(new(DiskBus::Scsi));
+        let sata = DeviceRef::new("disk", 0);
+        vm.set_disk_bus(&sata, DiskBus::Scsi);
+        let targets = [3, 0, 1, 2].map(|target| Some((target, 0)));
+        assert_eq!(places(&vm), targets);
+        vm.set_controller_model(&controller, Some("lsisas1068"));
+        assert_eq!(places(&vm), targets, "they are right already");
+        vm.set_controller_model(&controller, Some("virtio-scsi"));
+        assert_eq!(places(&vm), targets, "it works with both");
+        // This one has no targets.
+        vm.set_controller_model(&controller, Some("lsilogic"));
+        let units = [1, 0, 2, 3].map(|unit| Some((0, unit)));
+        assert_eq!(places(&vm), units);
+
+        // As libvirt stores them.
+        vm.set_controller_model(&controller, Some("vmpvscsi"));
+        assert!(places(&vm).iter().flatten().all(|(_, unit)| *unit == 0));
     }
 
     #[test]

@@ -115,9 +115,13 @@ pub fn page(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
             get(place, |controller| {
                 Controller(controller).model().map(str::to_owned)
             }),
-            set_to(place, |controller, model: &Option<String>| {
-                Controller(controller).change_model(model.as_deref());
-            }),
+            {
+                let place = place.clone();
+                move |edit: &mut DomainEdit, model: &Option<String>| {
+                    let definition = &mut edit.definition;
+                    definition.set_controller_model(&place, model.as_deref());
+                }
+            },
         );
     }
     if is_storage {

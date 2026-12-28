@@ -1211,6 +1211,7 @@ impl VcHardwareEditor {
                             .map(|paths| paths.iter().map(String::as_str).collect());
                         undo(&running, definition, change, paths.as_deref());
                     }
+                    definition.fit_scsi_addresses();
                 });
             }
             Undo::BootOrder => {

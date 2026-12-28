@@ -229,6 +229,8 @@ impl DomainEdit {
             undo_all(running, &mut definition, |definition| {
                 self.waiting_in(definition, state)
             });
+            // Places of disks don't count as changes.
+            definition.fit_scsi_addresses();
             self.definition = definition;
         }
     }

@@ -746,6 +746,43 @@ fn settings_change_while_the_vm_runs() {
     );
 }
 
+/// Two of the models only know the first unit of each target.
+#[test]
+#[ignore = "needs QEMU"]
+fn a_vm_starts_with_every_scsi_controller() {
+    let images = Images::new();
+    let vm = TestVm::define();
+    let (connection, _model) = connect();
+    let settings = Settings {
+        vm: &vm,
+        connection,
+    };
+    settings.edit_now(|vm| {
+        vm.add_disk(images.disk("a.iso", DiskDevice::CdRom, DiskBus::Sata));
+        vm.add_disk(images.disk("one", DiskDevice::Disk, DiskBus::Scsi));
+        vm.add_disk(images.disk("two", DiskDevice::Disk, DiskBus::Scsi));
+    });
+    for model in [
+        "vmpvscsi",
+        "lsilogic",
+        "lsisas1068",
+        "am53c974",
+        "lsisas1078",
+        "virtio-scsi",
+    ] {
+        settings.edit_now(|vm| {
+            let is_scsi = |device: &Element| device.get("@type") == Some("scsi");
+            let mut places = vm.device_refs().filter(|(_, device)| is_scsi(device));
+            let place = places.next().unwrap().0;
+            drop(places);
+            vm.set_controller_model(&place, Some(model));
+        });
+        vm.0.create()
+            .unwrap_or_else(|error| panic!("{model}: {error}"));
+        vm.0.destroy().unwrap();
+    }
+}
+
 /// Such as an ISA port that keeps the PCI address of the model before.
 #[test]
 #[ignore = "needs QEMU"]
