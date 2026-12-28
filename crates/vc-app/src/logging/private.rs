@@ -458,6 +458,13 @@ impl Private {
                     }
                 }
                 "vm.move-to-folder" => self.learn(target, "folder"),
+                _ if action.starts_with("network.") => self.learn(target, "net"),
+                _ if action.starts_with("pool.") => self.learn(target, "pool"),
+                // Jobs have the name of the file in their titles.
+                _ if action.starts_with("volume.") && target.starts_with('/') => {
+                    self.learn_path(target, true);
+                }
+                "volume.new" => self.learn(target, "pool"),
                 _ => {}
             }
         }
@@ -1046,6 +1053,23 @@ mod tests {
         assert!(private.hide_text("/home/sam/b.iso").starts_with("~/iso-"));
         let hidden = private.hide_text("'/data/My Files/top secret.iso' is gone");
         assert!(hidden.ends_with(".iso' is gone"), "{hidden}");
+    }
+
+    #[test]
+    fn steps_say_what_they_are_about() {
+        const LOG: &str = "\
+2026-12-24T10:00:00.000Z INFO  #1 step: Add a network action=network.create target=secretnet
+2026-12-24T10:00:01.000Z INFO  #2 step: Add a storage pool action=pool.create target=secretpool
+2026-12-24T10:00:02.000Z INFO  #3 step: Delete a volume action=volume.delete target=\"/data/secret/payroll\"
+";
+        let records = Record::parse_all(LOG);
+        assert_eq!(records.len(), 3);
+        let mut private = Private::new(Owner::default(), records.iter(), &[]);
+        let text = private.hide_text("secretnet, secretpool, Deleting payroll");
+        for name in ["secret", "payroll"] {
+            assert!(!text.contains(name), "{text}");
+        }
+        assert!(text.starts_with("net-1, pool-1, "), "{text}");
     }
 
     #[test]

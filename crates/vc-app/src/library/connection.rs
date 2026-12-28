@@ -86,9 +86,15 @@ mod imp {
         fn signals() -> &'static [glib::subclass::Signal] {
             static SIGNALS: OnceLock<Vec<glib::subclass::Signal>> = OnceLock::new();
             SIGNALS.get_or_init(|| {
-                ["changed", "vms-changed", "host-changed"]
-                    .map(|name| glib::subclass::Signal::builder(name).build())
-                    .into()
+                [
+                    "changed",
+                    "vms-changed",
+                    "host-changed",
+                    "networks-changed",
+                    "storage-changed",
+                ]
+                .map(|name| glib::subclass::Signal::builder(name).build())
+                .into()
             })
         }
 
@@ -337,9 +343,13 @@ impl VcConnection {
                 }
             }
             ModelUpdate::ObjectsChanged(kind) => {
-                if matches!(kind, ObjectKind::Network | ObjectKind::StoragePool) {
-                    self.read_host();
-                }
+                let signal = match kind {
+                    ObjectKind::Network => "networks-changed",
+                    ObjectKind::StoragePool => "storage-changed",
+                    _ => return,
+                };
+                self.read_host();
+                self.emit_by_name::<()>(signal, &[]);
             }
             ModelUpdate::Synced => {
                 self.imp().next_retry.set(FIRST_RETRY);

@@ -66,6 +66,13 @@ crates/vc-app/src/providers/libvirt/editor/storage.rs
 crates/vc-app/src/providers/libvirt/editor/video.rs
 crates/vc-app/src/providers/libvirt/editor/xml.rs
 crates/vc-app/src/providers/libvirt/mod.rs
+crates/vc-app/src/providers/libvirt/objects/mod.rs
+crates/vc-app/src/providers/libvirt/objects/network_details.rs
+crates/vc-app/src/providers/libvirt/objects/network_dialogs.rs
+crates/vc-app/src/providers/libvirt/objects/networks.rs
+crates/vc-app/src/providers/libvirt/objects/storage.rs
+crates/vc-app/src/providers/libvirt/objects/storage_dialogs.rs
+crates/vc-app/src/providers/libvirt/objects/table.rs
 crates/vc-app/src/providers/libvirt/status.rs
 crates/vc-app/src/recent_tabs.rs
 crates/vc-app/src/rename_dialog.rs

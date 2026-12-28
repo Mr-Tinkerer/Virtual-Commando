@@ -2,6 +2,14 @@
 
 Every release of Virtual Commando, newest first.
 
+## Unreleased
+
+### Networks and storage
+
+- **Virtual networks:** Add NAT and isolated networks, change their subnets, DHCP ranges and static leases, and see which guest has which address. Everything else can be changed as XML.
+- **Storage pools:** Use folders as storage pools, and see how full they are, what each volume is and which VMs use it.
+- **Volumes:** Create, resize, clone, wipe and delete disk images. The app doesn't wipe or delete a volume that a VM or another image needs.
+
 ## 0.1.0 (alpha) - 2026-12-27
 
 The first alpha release. It shows, starts and changes the virtual machines that you already have, but can't create new ones yet. Expect bugs, and back up any VM that you can't afford to lose.

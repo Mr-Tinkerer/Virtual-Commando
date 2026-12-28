@@ -314,8 +314,8 @@ fn add_row(list: &gtk::ListBox, file: &VmFile, all: &[VmFile]) -> gtk::CheckButt
     check
 }
 
-/// Why it is not ticked.
-fn reason(keep: &KeepReason) -> String {
+/// Why a file is not ticked, or should stay.
+pub fn reason(keep: &KeepReason) -> String {
     match keep {
         KeepReason::UsedBy(vm) => gettext("“{vm}” uses it too").replace("{vm}", vm),
         KeepReason::BackingFileOf(file) => {

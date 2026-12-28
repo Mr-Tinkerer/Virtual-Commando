@@ -6,7 +6,7 @@
 
 This document turns the **P1 (Phase 1)** rows of doc 02 into an ordered list of milestones. Each milestone says what it builds, which crates it touches, which mockups it implements, how it is tested, and when it counts as done. The last section maps every P1 row in doc 02 to its milestone, so nothing falls through.
 
-**M0 to M7 are done (2026-12-24).** M8 is next.
+**M0 to M8 are done (2026-12-28).** M9 is next.
 
 ---
 
@@ -23,7 +23,7 @@ This document turns the **P1 (Phase 1)** rows of doc 02 into an ordered list of 
 | **M5.5** ✓ | Logging and reports | all | L | Every error shows the steps that led to it, and a report can be saved |
 | **M6** ✓ | SPICE console | `vc-console`, `vc-app` | XL | VMs run in a tab, fullscreen, input capture |
 | **M7** ✓ | Hardware editor and XML editor | `vc-xml`, `vc-libvirt`, `vc-app` | XL | Every P1 device editable, live vs. pending shown |
-| **M8** | Storage pools and virtual networks | `vc-xml`, `vc-libvirt`, `vc-app` | L | Networks and Storage tabs |
+| **M8** ✓ | Storage pools and virtual networks | `vc-xml`, `vc-libvirt`, `vc-app` | L | Networks and Storage tabs |
 | **M9** | Create VM wizard | `libosinfo`, `vc-xml`, `vc-libvirt`, `vc-app` | L | ISO to running VM in under a minute (flow 4.1) |
 | **M10** | Snapshots | `vc-libvirt`, `vc-app` | L | Tree view, revert, branching (flow 4.2) |
 | **M11** | Clone, import and export | `vc-libvirt`, `vc-app` | L | Full clone, native bundle, disk and XML import/export |
@@ -298,6 +298,18 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 **Exit:** flow 4.3 works: change several devices on a running VM, Apply, hot-pluggable ones apply now, the rest show in Review and apply after shutdown. Every P1 device row in doc 02 §6 has a form.
 
 ### M8 · Storage pools and virtual networks
+
+**Done 2026-12-28,** except for the checks with real guests below. What later milestones need to know:
+
+- **The pages** are in `vc-app/src/providers/libvirt/objects/`. `ProviderUi::networks_page` and `storage_page` return an `ObjectPage`: the content and what goes into the header bar. `table.rs` is a table for things that are read again and again, and `FormDialog` is a small form with a check while typing.
+- **For the wizard (M9),** `LibvirtConnection` has `networks()`, `storage_pools()`, `create_volume()` and `free_subnet()`.
+- **Changes to a network are stored at once.** There is no Apply button, except in the XML view. libvirt only takes over DHCP ranges and static leases while a network runs. For everything else, a bar offers to restart the network.
+- **The subnet of a network can move.** Its host address, DHCP ranges and static leases move along.
+- **The XML of pools and volumes can only be looked at.** libvirt can't change a volume that exists, and a pool in P1 has nothing to change but its name and folder.
+- **Delete and Wipe check first who needs the volume,** with the same rules as deleting a VM. If a VM or another image needs it, they say so and do nothing. A doubt is part of the question.
+- **Reading the volumes refreshes the pool,** which sends an event for the pool. So `storage-changed` must never make the page read the volumes again, only the list of pools.
+
+**Still to check on a real machine:** the lease table with real guests, a restart of a network that a running guest uses, and resizing, wiping and cloning large volumes.
 
 **Builds:** the two libvirt-only pages (doc 03 §3.8, §3.9), shown only when `Capabilities` has storage and networks. Mockups: 08, 09.
 

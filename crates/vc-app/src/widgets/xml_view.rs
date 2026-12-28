@@ -48,6 +48,8 @@ mod imp {
         pub editor: TemplateChild<sourceview::View>,
         #[template_child]
         pub diff: TemplateChild<sourceview::View>,
+        #[template_child]
+        pub note: TemplateChild<gtk::Label>,
         /// The app itself changes the text.
         pub is_setting: Cell<bool>,
     }
@@ -101,6 +103,26 @@ fn buffer(view: &sourceview::View) -> sourceview::Buffer {
 }
 
 impl VcXmlView {
+    /// Only shows `xml`.
+    pub fn new_read_only(xml: &str) -> Self {
+        let view: Self = glib::Object::new();
+        let imp = view.imp();
+        imp.mode.set_visible(false);
+        imp.status_icon.set_visible(false);
+        imp.note.set_visible(false);
+        imp.status.set_label(&gettext(
+            "You can look at this XML and copy it, but not change it",
+        ));
+        imp.editor.set_editable(false);
+        view.set_text(xml);
+        view
+    }
+
+    /// The text below the XML.
+    pub fn set_note(&self, text: &str) {
+        self.imp().note.set_label(text);
+    }
+
     fn set_up(&self) {
         let imp = self.imp();
         let language = sourceview::LanguageManager::default().language("xml");

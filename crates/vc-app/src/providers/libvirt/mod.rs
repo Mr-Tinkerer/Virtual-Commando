@@ -5,16 +5,20 @@
 
 mod devices;
 mod editor;
+mod objects;
 mod status;
 
+use std::rc::Rc;
+
+use gtk::prelude::*;
 use virtual_commando_core::VmSummary;
 use virtual_commando_libvirt::DomainState;
 pub use virtual_commando_libvirt::setup;
 use virtual_commando_xml::{DomainDef, VideoModel};
 
 use self::devices::Description;
-use super::{HardwareRow, ProviderUi, QuickAction, StatusDevice, UsbChoice, Work};
-use crate::library::VcVm;
+use super::{HardwareRow, ObjectPage, ProviderUi, QuickAction, StatusDevice, UsbChoice, Work};
+use crate::library::{Library, VcConnection, VcVm};
 
 pub struct LibvirtUi;
 
@@ -46,6 +50,24 @@ impl ProviderUi for LibvirtUi {
 
     fn set_usb(&self, vm: &VcVm, choice: &UsbChoice, is_connected: bool) -> Work<()> {
         Box::pin(status::set_usb(vm.clone(), choice.clone(), is_connected))
+    }
+
+    fn storage_page(&self, connection: &VcConnection, library: &Rc<Library>) -> ObjectPage {
+        let page = objects::VcStoragePage::new(connection, library);
+        ObjectPage {
+            start: page.start_widget(),
+            end: page.end_widget(),
+            content: page.upcast(),
+        }
+    }
+
+    fn networks_page(&self, connection: &VcConnection) -> ObjectPage {
+        let page = objects::VcNetworksPage::new(connection);
+        ObjectPage {
+            start: page.start_widget(),
+            end: page.end_widget(),
+            content: page.upcast(),
+        }
     }
 }
 
