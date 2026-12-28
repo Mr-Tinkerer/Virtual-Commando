@@ -486,7 +486,18 @@ impl VcHardwareEditor {
         let imp = self.imp();
         self.update_titles();
         let old = imp.state.borrow().clone();
+        let was_running = self.is_running();
         self.read_state();
+        if self.is_running() != was_running {
+            // It can have other images now.
+            self.spawn(|editor| async move {
+                editor.read_disk_sizes().await;
+                let form = editor.imp().current_form.borrow().clone();
+                if let Some(form) = form {
+                    form.sync(&editor);
+                }
+            });
+        }
         if imp.edit.borrow().is_none() {
             return;
         }
@@ -578,10 +589,14 @@ impl VcHardwareEditor {
         call.ok()?.await.ok()?
     }
 
-    /// `target` is the name of a disk in the saved settings.
-    pub fn disk_size(&self, target: &str) -> Option<DiskSize> {
+    /// `target` is the name of a disk in the saved settings. `None` while the
+    /// VM runs with another image there.
+    pub fn disk_size(&self, target: &str, source: &DiskSource) -> Option<DiskSize> {
         let sizes = self.imp().disk_sizes.borrow();
-        sizes.iter().find(|size| size.target == target).cloned()
+        let mut sizes = sizes.iter();
+        let is_it =
+            |size: &&DiskSize| size.target == target && size.source.as_ref() == Some(source);
+        sizes.find(is_it).cloned()
     }
 
     // Changing

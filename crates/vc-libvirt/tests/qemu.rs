@@ -2514,3 +2514,36 @@ fn files_get_new_names_with_their_vm() {
     drop(vm);
     std::fs::remove_dir_all(&folder).unwrap();
 }
+
+#[test]
+#[ignore = "needs QEMU"]
+fn only_the_image_in_use_grows() {
+    let images = Images::new();
+    let vm = TestVm::define();
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    let settings = Settings {
+        vm: &vm,
+        connection: Arc::clone(&connection),
+    };
+    settings.edit_now(|vm| {
+        vm.add_disk(images.disk("old", DiskDevice::Disk, DiskBus::Virtio));
+    });
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    let old = settings.live().disks().next().unwrap().source();
+    let new = images.file("new");
+    settings.edit(|edit| {
+        let mut disks = edit.definition.disks_mut();
+        disks.next().unwrap().set_source(Some(&new));
+    });
+
+    let sizes = block_on(settings.libvirt().disk_sizes(&id)).unwrap();
+    assert_eq!(sizes[0].source, old);
+    let report = settings.edit(|edit| edit.grow_disk("vda", 32 << 20));
+    let Outcome::Failed(error) = &report.disks[0].1 else {
+        panic!("{report:#?}");
+    };
+    assert_eq!(error.kind(), ErrorKind::InvalidState);
+    assert_eq!(vm.0.block_info("vda", 0).unwrap().capacity, 16 << 20);
+}

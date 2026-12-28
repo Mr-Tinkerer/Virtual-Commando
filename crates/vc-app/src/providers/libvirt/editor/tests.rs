@@ -1655,3 +1655,15 @@ fn a_report_has_no_names_from_changed_settings() {
     }
     assert!(hidden.contains("iso-1.iso"), "{hidden}");
 }
+
+#[gtk::test]
+fn the_size_of_an_image_that_waits_is_not_shown() {
+    let setup = Setup::new(Some("disk 0"));
+    assert!(setup.find_row::<adw::SpinRow>("Grow by (GiB)").is_some());
+    // The VM still runs with another one.
+    let old = DiskSource::File("/images/old.qcow2".into());
+    setup.editor.imp().disk_sizes.borrow_mut()[0].source = Some(old);
+    setup.show(setup.editor.page());
+    assert!(setup.find_row::<adw::SpinRow>("Grow by (GiB)").is_none());
+    assert!(setup.find_row::<adw::ActionRow>("Size").is_none());
+}

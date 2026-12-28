@@ -902,6 +902,16 @@ fn grow_disk(
         ))
     };
     if active {
+        // libvirt only knows the name, which can still have another image.
+        let running = source_of(&crate::domain::definition(domain, 0)?, target);
+        if running.is_some() && running != source_of(definition, target) {
+            return Err(VcError::new(
+                ErrorKind::InvalidState,
+                gettext(
+                    "The running virtual machine still uses another image for this disk. It can grow after the virtual machine shuts down.",
+                ),
+            ));
+        }
         check(domain.block_info(target, 0).map_err(virt)?.capacity)?;
         return domain
             .block_resize(target, bytes, sys::VIR_DOMAIN_BLOCK_RESIZE_BYTES)
