@@ -1295,6 +1295,34 @@ fn memory_modules_are_not_added_to_the_new_size() {
     }
 }
 
+/// libvirt picks the address of the module, and says how large it is now.
+#[test]
+#[ignore = "needs QEMU"]
+fn a_new_memory_module_is_no_change() {
+    let vm = TestVm::define();
+    let id = vm.id();
+    let xml = vm.0.xml_desc(sys::VIR_DOMAIN_XML_INACTIVE).unwrap();
+    let xml = xml
+        .replace(
+            "<memory ",
+            "<maxMemory slots='4' unit='GiB'>4</maxMemory><memory ",
+        )
+        .replace(
+            "<devices>",
+            "<cpu><numa><cell id='0' cpus='0' memory='64' unit='MiB'/></numa></cpu><devices>\
+             <memory model='virtio-mem'><target><size unit='MiB'>128</size><node>0</node>\
+             <block unit='MiB'>2</block><requested unit='MiB'>64</requested></target></memory>",
+        );
+    let connect_directly = Connect::open(Some(uri().as_str())).unwrap();
+    connect_directly.define_domain_xml(&xml).unwrap();
+    let (connection, mut model) = connect();
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    let live = vm.0.xml_desc(0).unwrap();
+    assert!(live.contains("<address base="), "{live}");
+    assert_eq!(pending(&model, &id), [""; 0]);
+}
+
 #[test]
 #[ignore = "needs QEMU"]
 fn numa_cells_follow_the_vcpus() {
