@@ -293,6 +293,13 @@ pub fn groups(running: &DomainDef, wanted: &DomainDef, changes: &[Change]) -> Ve
                     has.then(|| (change.clone(), Some(vec!["topology".into()])))
                 }));
             }
+            if page == Page::Memory {
+                // libvirt only looks at the cell.
+                undo.extend(changes.iter().filter_map(|change| {
+                    let paths = only_cell_memory(running, wanted, change);
+                    (!paths.is_empty()).then(|| (change.clone(), Some(paths)))
+                }));
+            }
             let line = Line {
                 label,
                 old,
@@ -350,6 +357,12 @@ pub fn groups(running: &DomainDef, wanted: &DomainDef, changes: &[Change]) -> Ve
                         wanted.element().find(name),
                         name,
                     );
+                    // Its line is the one with the size.
+                    if summed.contains(&"memory") {
+                        let cell = only_cell_memory(running, wanted, change);
+                        lines
+                            .retain(|line| !cell.iter().any(|path| line.is_only_about(name, path)));
+                    }
                     // Its line is the one with the vCPUs.
                     let has_count = summed.contains(&"vcpu");
                     if name == "cpu" && has_count {
@@ -473,6 +486,21 @@ pub fn groups(running: &DomainDef, wanted: &DomainDef, changes: &[Change]) -> Ve
         }
     }
     groups
+}
+
+/// The values in `change` about the memory of the only NUMA cell, which
+/// `set_memory` changes together with the size.
+fn only_cell_memory(running: &DomainDef, wanted: &DomainDef, change: &Change) -> Vec<String> {
+    let has_one = |domain: &DomainDef| domain.numa_cells().count() == 1;
+    if change.item != Item::Setting("cpu".into()) || !has_one(running) || !has_one(wanted) {
+        return Vec::new();
+    }
+    let values = change.values.iter();
+    let values = values.filter(|value| {
+        value.is_under("numa/cell")
+            && (value.path.ends_with("]@memory") || value.path.ends_with("]@unit"))
+    });
+    values.map(|value| value.path.clone()).collect()
 }
 
 type Part = (Change, Option<Vec<String>>);
@@ -1729,6 +1757,36 @@ mod tests {
             }
             assert_eq!(pending_changes(&old, &new), []);
         }
+    }
+
+    #[test]
+    fn the_only_numa_cell_goes_back_with_the_memory() {
+        let old = DomainDef::parse(
+            "<domain><memory unit='KiB'>2097152</memory>\
+             <currentMemory unit='KiB'>2097152</currentMemory><vcpu>1</vcpu>\
+             <cpu mode='host-model'><numa><cell id='0' cpus='0' memory='2' unit='GiB'/></numa></cpu>\
+             <devices/></domain>",
+        )
+        .unwrap();
+        let mut new = old.clone();
+        new.set_memory(1 << 30, 1 << 30);
+        new.set_cpu(&CpuModel::Maximum);
+        let groups = groups(&old, &new, &diff(&old, &new));
+        let lines: Vec<_> = groups.into_iter().flat_map(|group| group.lines).collect();
+        let labels: Vec<_> = lines.iter().map(|line| line.label.as_str()).collect();
+        assert_eq!(labels, ["Size", "Model"]);
+        let Undo::Values(parts) = &lines[0].undo else {
+            panic!("{lines:#?}");
+        };
+        for (change, paths) in parts {
+            let paths = paths.as_ref();
+            let paths = paths.map(|it| it.iter().map(String::as_str).collect::<Vec<_>>());
+            undo(&old, &mut new, change, paths.as_deref());
+        }
+        // The other change of the processor stays.
+        let mut expected = old.clone();
+        expected.set_cpu(&CpuModel::Maximum);
+        assert_eq!(diff(&expected, &new), []);
     }
 
     #[test]
