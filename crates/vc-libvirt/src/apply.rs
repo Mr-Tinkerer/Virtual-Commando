@@ -161,6 +161,22 @@ impl DomainEdit {
             .retain(|(target, source, _)| source_of(definition, target) == *source);
     }
 
+    /// Uses `definition` instead, which can have other names for the same
+    /// disks. Their new sizes stay.
+    pub fn replace_definition(&mut self, definition: DomainDef) {
+        for (target, source, _) in &mut self.disk_sizes {
+            if source_of(&definition, target) == *source {
+                continue;
+            }
+            let mut disks = definition.disks();
+            let same = disks.find(|disk| source.is_some() && disk.source() == *source);
+            if let Some(name) = same.and_then(|disk| disk.target().map(str::to_owned)) {
+                *target = name;
+            }
+        }
+        self.definition = definition;
+    }
+
     /// What `grow_disk` set.
     pub fn new_disk_size(&self, target: &str) -> Option<u64> {
         let mut sizes = self.disk_sizes.iter();

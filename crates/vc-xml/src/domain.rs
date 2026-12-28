@@ -7,8 +7,8 @@ use crate::app_data::AppData;
 use crate::character::{CharDevice, console_of};
 use crate::device::{
     Audio, Channel, Controller, ControllerType, DEVICE_ORDER, Disk, DiskBus, DiskDevice,
-    Filesystem, Graphics, GraphicsType, HostDevice, Interface, MemoryBalloon, Rng, Tpm,
-    VNC_PASSWORD, Video, Watchdog, WatchdogAction, random_serial,
+    Filesystem, FilesystemDriver, Graphics, GraphicsType, HostDevice, Interface, MemoryBalloon,
+    Rng, Tpm, VNC_PASSWORD, Video, Watchdog, WatchdogAction, random_serial,
 };
 use crate::fields::document;
 use crate::tree::{Element, XmlError};
@@ -637,6 +637,21 @@ impl DomainDef {
             controller.set_kind(Some(kind));
             controller.set_index(Some(0));
             self.add_device(controller.0);
+        }
+    }
+
+    /// Adds what devices need that got their own choice while `other` had it
+    /// for another device. See `go_back`.
+    pub(crate) fn keep_what_others_need(&mut self, other: &Self) {
+        let buses: Vec<_> = self.disks().filter_map(|disk| disk.bus()).collect();
+        for bus in buses {
+            self.add_controller(&bus);
+        }
+        let has_virtiofs = self
+            .filesystems()
+            .any(|folder| folder.driver() == FilesystemDriver::Virtiofs);
+        if has_virtiofs && other.shared_memory() && !self.shared_memory() {
+            self.set_shared_memory(true);
         }
     }
 

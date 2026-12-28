@@ -505,6 +505,114 @@ pub fn undo(old: &DomainDef, current: &mut DomainDef, change: &Change, paths: Op
     }
 }
 
+/// For going back to an old choice. `old` is from before another choice was
+/// made, and `after` from right after that. The result is `old` with what
+/// changed from `after` to `now`, as far as it still fits to the old choice:
+/// `plain` is `now` with the old choice, but without what the other one lost.
+pub fn go_back(
+    old: &DomainDef,
+    after: &DomainDef,
+    now: &DomainDef,
+    plain: &DomainDef,
+) -> DomainDef {
+    let mut result = old.clone();
+    let ours = diff(after, now);
+    if ours.is_empty() {
+        return result;
+    }
+    let (in_result, in_plain) = (places(after, old), places(now, plain));
+    let mut removed = Vec::new();
+    let mut added = Vec::new();
+    for change in &ours {
+        // Values that the old choice cannot have are not in `plain`.
+        let fits = |values: &Values| -> Vec<ValueChange> {
+            let find = |path: &str| values.iter().find(|(other, _)| other == path);
+            change
+                .values
+                .iter()
+                .filter(|value| find(&value.path).map(|(_, value)| value) == value.new.as_ref())
+                // `undo` looks from the other side.
+                .map(|value| ValueChange {
+                    path: value.path.clone(),
+                    old: value.new.clone(),
+                    new: value.old.clone(),
+                })
+                .collect()
+        };
+        let (item, values) = match &change.item {
+            Item::Setting(name) => (change.item.clone(), fits(&setting_values(plain, name))),
+            Item::Metadata(_) => (change.item.clone(), change.values.clone()),
+            Item::Device {
+                old: Some(before),
+                new: None,
+            } => {
+                removed.extend(in_result.get(before).cloned());
+                continue;
+            }
+            Item::Device {
+                old: None,
+                new: Some(new),
+            } => {
+                let device = now.device(new).filter(|_| in_plain.contains_key(new));
+                added.extend(device.cloned());
+                continue;
+            }
+            Item::Device {
+                old: Some(before),
+                new: Some(new),
+            } => {
+                let (Some(place), Some(device)) = (
+                    in_result.get(before),
+                    in_plain.get(new).and_then(|place| plain.device(place)),
+                ) else {
+                    continue;
+                };
+                let item = Item::Device {
+                    old: Some(new.clone()),
+                    new: Some(place.clone()),
+                };
+                (item, fits(&flatten(device)))
+            }
+            Item::Device {
+                old: None,
+                new: None,
+            } => continue,
+        };
+        if values.is_empty() {
+            continue;
+        }
+        let paths: Vec<_> = values.iter().map(|value| value.path.clone()).collect();
+        let paths: Vec<_> = paths.iter().map(String::as_str).collect();
+        undo(now, &mut result, &Change { item, values }, Some(&paths));
+    }
+    // From the end, so that the other places stay right.
+    removed.sort_by_key(|device| std::cmp::Reverse(device.index));
+    for device in &removed {
+        result.remove_device(device);
+    }
+    for device in added {
+        result.add_device(device);
+    }
+    result.keep_what_others_need(plain);
+    result
+}
+
+/// Where the devices of `from` are in `to`, which is the same VM with another
+/// choice for one device. That one can look like another device.
+fn places(from: &DomainDef, to: &DomainDef) -> HashMap<DeviceRef, DeviceRef> {
+    let pairs = match_devices(from, to);
+    let is_new = |place: &DeviceRef| {
+        let mut pairs = pairs.iter();
+        pairs.any(|(old, new)| old.is_none() && new.as_ref() == Some(place))
+    };
+    let pairs = pairs.iter().filter_map(|(old, new)| {
+        let old = old.clone()?;
+        let new = new.clone().or_else(|| Some(old.clone()).filter(is_new))?;
+        Some((old, new))
+    });
+    pairs.collect()
+}
+
 /// Undoes everything that `changes` finds, which is called again after each
 /// step, because the places of the devices can move.
 pub fn undo_all(
@@ -1781,5 +1889,44 @@ mod tests {
         let mut current = base.clone();
         current.disks_mut().next().unwrap().set_serial(Some("1"));
         assert!(merge(&base, &edited, &current).is_err());
+    }
+
+    #[test]
+    fn going_back_only_keeps_what_fits() {
+        use crate::{CpuModel, DomainDef, GraphicsType};
+
+        let vm = |inside: &str| DomainDef::parse(format!("<domain>{inside}</domain>")).unwrap();
+        let old = vm("<vcpu>4</vcpu><cpu mode='host-model' check='partial'>\
+             <topology sockets='4' cores='1' threads='1'/>\
+             <feature policy='disable' name='vmx'/></cpu>");
+        let mut now = old.clone();
+        now.set_cpu(&CpuModel::Maximum);
+        let after = now.clone();
+        now.set_vcpus(2, 2);
+        let mut plain = now.clone();
+        plain.set_cpu(&CpuModel::HostModel);
+        let result = go_back(&old, &after, &now, &plain);
+        assert_eq!(result.cpu(), CpuModel::HostModel);
+        assert_eq!(result.topology(), now.topology());
+        assert_eq!(result.max_vcpus(), 2);
+        let cpu = result.element().find("cpu").unwrap();
+        assert_eq!(cpu.get("feature@name"), Some("vmx"));
+        assert_eq!(cpu.attribute("check"), Some("partial"));
+
+        // What only the other choice can have goes away with it.
+        let place = DeviceRef::new("graphics", 0);
+        let old = vm("<devices><graphics type='dbus' p2p='yes'/></devices>");
+        let mut now = old.clone();
+        now.set_graphics_kind(&place, &GraphicsType::Spice);
+        let after = now.clone();
+        now.device_mut(&place).unwrap().set("@passwd", Some("x"));
+        now.add_device(Element::parse("<redirdev bus='usb' type='spicevmc'/>").unwrap());
+        now.add_device(Element::parse("<rng model='virtio'/>").unwrap());
+        let mut plain = now.clone();
+        plain.set_graphics_kind(&place, &GraphicsType::DBus);
+        let result = go_back(&old, &after, &now, &plain);
+        let left: Vec<_> = result.devices().map(Element::name).collect();
+        assert_eq!(left, ["graphics", "rng"]);
+        assert_eq!(result.device(&place), old.device(&place));
     }
 }

@@ -25,6 +25,7 @@ mod tests;
 mod video;
 mod xml;
 
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -41,7 +42,7 @@ use virtual_commando_libvirt::{
 };
 use virtual_commando_xml::{
     Change, Controller, DeviceRef, DiskFormat, DiskSource, DomainDef, Item, VolumeDef, Watchdog,
-    WatchdogModel, match_devices, undo, undo_all,
+    WatchdogModel, go_back, match_devices, undo, undo_all,
 };
 
 use self::changes::{Group, Undo};
@@ -159,6 +160,8 @@ mod imp {
         /// What the VM gets after it shuts down.
         pub waits: RefCell<Vec<Change>>,
         pub groups: RefCell<Vec<Group>>,
+        /// For going back to them before they are applied.
+        pub old_choices: RefCell<Vec<OldChoice>>,
         pub filling_list: Cell<bool>,
         pub rebuild_planned: Cell<bool>,
         /// The text in the XML view cannot be used.
@@ -198,6 +201,16 @@ mod imp {
             self.obj().ask_before_closing();
         }
     }
+}
+
+/// What the settings were before another choice was made in a row.
+pub struct OldChoice {
+    /// The title of the row, and its page in `after`.
+    row: (String, Page),
+    value: Box<dyn Any>,
+    definition: DomainDef,
+    /// The settings right after the last other choice.
+    after: DomainDef,
 }
 
 glib::wrapper! {
@@ -458,6 +471,7 @@ impl VcHardwareEditor {
         let id = self.vm().id();
         let edit = self.libvirt(|libvirt| libvirt.edit(&id))?.await?;
         let old = imp.edit.replace(Some(edit));
+        imp.old_choices.take();
         let page = imp.page.borrow().clone().unwrap_or(Page::Overview);
         let page = match (page, old) {
             (Page::Device(device), Some(old)) => {
@@ -540,6 +554,8 @@ impl VcHardwareEditor {
         };
         if is_new {
             tracing::debug!("The open settings took over the new names of the VM");
+            // They still have the old names.
+            imp.old_choices.take();
             self.edited();
             // The XML view does not follow by itself.
             self.show_mode();
@@ -612,6 +628,87 @@ impl VcHardwareEditor {
             edit.forget_old_disk_sizes();
         }
         self.edited();
+    }
+
+    /// Makes a choice in the row called `title` of the current page. Going back
+    /// to the one from before brings back all that the others lost.
+    pub fn pick<T: Clone + PartialEq + 'static>(
+        &self,
+        title: &str,
+        get: &dyn Fn(&DomainEdit) -> T,
+        set: &dyn Fn(&mut DomainEdit, &T),
+        value: &T,
+    ) {
+        let page = self.page();
+        let Some(before) = self.read(Clone::clone) else {
+            return;
+        };
+        let now = get(&before);
+        if now == *value {
+            return;
+        }
+        let row = (title.to_owned(), page.clone());
+        let (first, old) = self
+            .take_old_choice(&row, &before, get, set)
+            .filter(|(first, _)| *first != now)
+            .unwrap_or_else(|| (now, before.definition.clone()));
+        self.change(|edit| {
+            set(edit, value);
+            if first == *value {
+                edit.replace_definition(old);
+                return;
+            }
+            let choice = OldChoice {
+                row,
+                value: Box::new(first),
+                definition: old,
+                after: edit.definition.clone(),
+            };
+            self.imp().old_choices.borrow_mut().push(choice);
+        });
+        // Other devices can come and go with it.
+        let Page::Device(place) = page else { return };
+        let new = self.read(|edit| follow(&place, &before.definition, &edit.definition));
+        if let Some(new) = new.flatten().filter(|new| *new != place) {
+            // Not now, because the row is still in use.
+            glib::idle_add_local_once(glib::clone!(
+                #[weak(rename_to = editor)]
+                self,
+                move || editor.show_page(Page::Device(new))
+            ));
+        }
+    }
+
+    /// The first choice in a row, and the settings with it. They have all other
+    /// changes since then.
+    fn take_old_choice<T: PartialEq + 'static>(
+        &self,
+        row: &(String, Page),
+        now: &DomainEdit,
+        get: &dyn Fn(&DomainEdit) -> T,
+        set: &dyn Fn(&mut DomainEdit, &T),
+    ) -> Option<(T, DomainDef)> {
+        let is_it = |choice: &OldChoice| {
+            let (title, page) = &choice.row;
+            let page = match page {
+                Page::Device(place) => {
+                    follow(place, &choice.after, &now.definition).map(Page::Device)
+                }
+                page => Some(page.clone()),
+            };
+            *title == row.0 && page.as_ref() == Some(&row.1)
+        };
+        let mut choices = self.imp().old_choices.borrow_mut();
+        let position = choices.iter().position(is_it)?;
+        let choice = choices.remove(position);
+        drop(choices);
+        let first = *choice.value.downcast::<T>().ok()?;
+        let mut edit = now.clone();
+        set(&mut edit, &first);
+        let (old, after) = (&choice.definition, &choice.after);
+        edit.definition = go_back(old, after, &now.definition, &edit.definition);
+        // Not if something else changed too much meanwhile.
+        (get(&edit) == first).then_some((first, edit.definition))
     }
 
     fn has_changes(&self) -> bool {

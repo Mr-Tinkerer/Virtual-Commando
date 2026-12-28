@@ -1656,6 +1656,106 @@ fn a_report_has_no_names_from_changed_settings() {
     assert!(hidden.contains("iso-1.iso"), "{hidden}");
 }
 
+/// The place of the device that was added last.
+fn add_device(setup: &Setup, xml: &str) -> DeviceRef {
+    let device = Element::parse(xml).unwrap();
+    let mut place = None;
+    let is_applied = {
+        setup
+            .editor
+            .change(|edit| place = Some(edit.definition.add_device(device)));
+        glib::MainContext::default().block_on(setup.editor.apply())
+    };
+    assert!(is_applied);
+    settle();
+    place.unwrap()
+}
+
+#[gtk::test]
+fn an_old_choice_brings_everything_back() {
+    let setup = Setup::new(None);
+    let serial =
+        "<serial type='file'><source path='/data/log.txt' append='on'/><target port='0'/></serial>";
+    let serial = add_device(&setup, serial);
+    let page = |tag: &str| Page::Device(DeviceRef::new(tag, 0));
+    let before = setup.definition().xml();
+    for (page, title, others, first) in [
+        (page("disk"), "Bus", &["SCSI", "NVMe", "SATA"][..], "VirtIO"),
+        (page("filesystem"), "Method", &["virtiofs"], "9p"),
+        (page("tpm"), "Type", &["Emulated"], "The host's TPM"),
+        (page("video"), "Model", &["VirtIO", "VGA"], "QXL"),
+        (page("memballoon"), "Model", &["None"], "VirtIO"),
+        (
+            page("watchdog"),
+            "When the guest hangs",
+            &["Do nothing"],
+            "Reset",
+        ),
+        (
+            Page::Device(serial),
+            "Connected to",
+            &["A terminal", "The network (TCP)"],
+            "A file",
+        ),
+    ] {
+        setup.show(page);
+        let row = || setup.row::<adw::ComboRow>(title);
+        let selected = |row: &adw::ComboRow| {
+            let item = row.selected_item().and_downcast::<gtk::StringObject>();
+            item.unwrap().string().to_string()
+        };
+        assert_eq!(selected(&row()), first, "{title}");
+        for other in others {
+            choose(&row(), other);
+            assert!(setup.editor.has_changes(), "{title}: {other}");
+        }
+        // Also after a look at another page.
+        let page = setup.editor.page();
+        setup.show(Page::Overview);
+        setup.show(page);
+        choose(&row(), first);
+        assert_eq!(setup.definition().xml(), before, "{title}");
+        assert!(!setup.editor.imp().apply_button.is_sensitive(), "{title}");
+    }
+}
+
+#[gtk::test]
+fn an_old_choice_keeps_other_changes() {
+    let setup = Setup::new(Some("disk 0"));
+    let place = DeviceRef::new("disk", 0);
+    let bus = |name: &str| {
+        choose(&setup.row("Bus"), name);
+    };
+    bus("NVMe");
+    assert_eq!(Disk(&setup.device("disk")).serial(), None);
+    choose(&setup.row("Cache"), "none");
+    setup.editor.change(|edit| {
+        edit.definition.set_title(Some("Mine"));
+        // This one needs the controller, too.
+        let other = DeviceRef::new("disk", 2);
+        edit.definition.set_disk_bus(&other, DiskBus::Nvme);
+        edit.definition.remove_device(&DeviceRef::new("rng", 0));
+    });
+    bus("SATA");
+    let sound = Element::parse("<sound model='ac97'/>").unwrap();
+    setup.editor.change(|edit| {
+        edit.definition.add_device(sound);
+    });
+    bus("VirtIO");
+
+    let now = setup.definition();
+    let disk = Disk(now.device(&place).unwrap());
+    assert_eq!((disk.target(), disk.serial()), (Some("vda"), Some("abc")));
+    assert_eq!(disk.cache().unwrap().as_str(), "none");
+    assert_eq!(now.title(), Some("Mine"));
+    assert_eq!(now.disks().nth(2).unwrap().bus(), Some(DiskBus::Nvme));
+    let mut controllers = now.controllers();
+    assert!(controllers.any(|it| it.kind() == Some(virtual_commando_xml::ControllerType::Nvme)));
+    assert_eq!(now.rngs().count(), 0);
+    let sounds = now.devices().filter(|device| device.name() == "sound");
+    assert_eq!(sounds.count(), 2);
+}
+
 #[gtk::test]
 fn the_size_of_an_image_that_waits_is_not_shown() {
     let setup = Setup::new(Some("disk 0"));

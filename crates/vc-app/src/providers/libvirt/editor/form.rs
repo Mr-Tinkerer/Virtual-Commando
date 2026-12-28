@@ -284,9 +284,11 @@ impl Form {
         self.track(&row, "", key);
         let options = Rc::new(RefCell::new(options));
         let weak = row.downgrade();
+        let get = Rc::new(get);
+        let current = Rc::clone(&get);
         let known = Rc::clone(&options);
         self.on_update(move |editor| {
-            let (Some(row), Some(value)) = (weak.upgrade(), editor.read(&get)) else {
+            let (Some(row), Some(value)) = (weak.upgrade(), editor.read(&*current)) else {
                 return;
             };
             row.set_subtitle(&help(&value));
@@ -305,7 +307,11 @@ impl Form {
             }
         });
         let form = Rc::downgrade(self);
-        let set = Rc::new(set);
+        let title = title.to_owned();
+        // It must be possible to look around without losing anything.
+        let pick = Rc::new(move |editor: &VcHardwareEditor, value: &T| {
+            editor.pick(&title, &*get, &set, value);
+        });
         row.connect_selected_notify(move |row| {
             let value = options.borrow().get(row.selected() as usize).cloned();
             let (Some(form), Some(value)) = (form.upgrade(), value) else {
@@ -315,12 +321,12 @@ impl Form {
                 return;
             };
             let Some(question) = editor.read(|edit| warn(edit, &value)).flatten() else {
-                editor.change(|edit| set(edit, &value));
+                pick(&editor, &value);
                 return;
             };
             // It only changes after a yes.
             form.sync(&editor);
-            let set = Rc::clone(&set);
+            let pick = Rc::clone(&pick);
             let step = Step::new("vm.change-setting", N_("Question: change this setting?"));
             steps::on_answer(
                 &question,
@@ -330,7 +336,7 @@ impl Form {
                     editor,
                     move |answer| {
                         if answer == "change" {
-                            editor.change(|edit| set(edit, &value));
+                            pick(&editor, &value);
                         }
                     }
                 ),

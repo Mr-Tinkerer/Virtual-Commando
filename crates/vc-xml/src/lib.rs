@@ -23,7 +23,7 @@ pub use app_data::AppData;
 pub use character::{CharDevice, CharKind, DEFAULT_DEBUG_IOBASE, FIRMWARE_IOBASE, SerialModel};
 pub use device::*;
 pub use diff::{
-    Change, Conflict, Item, ValueChange, diff, forget_host_choices, match_devices, merge,
+    Change, Conflict, Item, ValueChange, diff, forget_host_choices, go_back, match_devices, merge,
     pending_changes, undo, undo_all,
 };
 pub use domain::{
