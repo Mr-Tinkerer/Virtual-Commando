@@ -1212,6 +1212,7 @@ impl VcHardwareEditor {
                         undo(&running, definition, change, paths.as_deref());
                     }
                     definition.fit_scsi_addresses();
+                    definition.fit_displays();
                 });
             }
             Undo::BootOrder => {

@@ -468,6 +468,11 @@ impl DomainDef {
 
     pub fn remove_graphics(&mut self, place: &DeviceRef) {
         self.remove_device(place);
+        self.fit_displays();
+    }
+
+    /// Corrects what needs a kind of display that is not there.
+    pub fn fit_displays(&mut self) {
         self.fit_to_displays(false, false);
     }
 
