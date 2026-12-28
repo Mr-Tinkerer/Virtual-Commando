@@ -11,7 +11,7 @@ use virt::error::{Error, ErrorNumber};
 use virt::network::Network;
 use virt::sys;
 use virtual_commando_core::{BoxFuture, ErrorKind, VcError};
-use virtual_commando_xml::{DhcpHost, Element, ForwardMode, NetworkDef};
+use virtual_commando_xml::{DhcpHost, Element, ForwardMode, NetworkAddress, NetworkDef};
 
 use crate::call::Call;
 use crate::connection::LibvirtConnection;
@@ -309,12 +309,57 @@ pub fn new_network(name: &str, mode: Option<&ForwardMode>, subnet: Subnet) -> Ne
 /// Adds a subnet with DHCP for all of it.
 pub fn add_subnet(definition: &mut NetworkDef, subnet: Subnet) {
     let host = subnet.host_address().to_string();
-    let mut address =
-        virtual_commando_xml::NetworkAddress::new(&subnet.family(), &host, subnet.prefix());
+    let mut address = NetworkAddress::new(&subnet.family(), &host, subnet.prefix());
     if let Some((first, last)) = subnet.guest_range() {
         address.set_dhcp_ranges(&[(&first.to_string(), &last.to_string())]);
     }
     definition.add_address(address);
+}
+
+/// Moves an address of the host with its DHCP to another subnet. Fails without
+/// a change if a static lease has no place there.
+pub fn move_subnet(address: &mut NetworkAddress<&mut Element>, new: Subnet) -> Result<(), String> {
+    let old = Subnet::of(&NetworkAddress(address.element()));
+    let moved = |text: &str| -> Option<String> {
+        let address = old?.move_to(text.parse().ok()?, &new)?;
+        Some(address.to_string())
+    };
+    let mut hosts = Vec::new();
+    for host in address.dhcp_hosts() {
+        let mut host = DhcpHost(host.element().clone());
+        if let Some(ip) = host.ip().map(str::to_owned) {
+            let ip = moved(&ip).ok_or(ip)?;
+            host.set_ip(Some(&ip));
+        }
+        hosts.push(host);
+    }
+    let old_ranges = address.dhcp_ranges();
+    let all = old.and_then(|old| old.guest_range());
+    let all = all.map(|(first, last)| (first.to_string(), last.to_string()));
+    let mut ranges = Vec::new();
+    for (start, end) in &old_ranges {
+        let is_all = all
+            .as_ref()
+            .is_some_and(|all| (&*all.0, &*all.1) == (*start, *end));
+        let range = moved(start).zip(moved(end)).filter(|_| !is_all);
+        let whole = || {
+            let (first, last) = new.guest_range()?;
+            Some((first.to_string(), last.to_string()))
+        };
+        ranges.extend(range.or_else(whole));
+    }
+    ranges.dedup();
+    let ip = address.address().and_then(moved);
+    address.set_address(Some(&ip.unwrap_or_else(|| new.host_address().to_string())));
+    address.set_netmask(None);
+    address.set_prefix(Some(new.prefix()));
+    let ranges: Vec<_> = ranges
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    address.set_dhcp_ranges(&ranges);
+    address.set_dhcp_hosts(hosts);
+    Ok(())
 }
 
 /// Whether DHCP keeps the address of this lease for the guest.
@@ -431,6 +476,33 @@ mod tests {
                      </forward></network>";
         let other = parse(other.into()).unwrap();
         assert_ne!(without_state(&other), without_state(&stored));
+    }
+
+    #[test]
+    fn dhcp_moves_with_the_subnet() {
+        let subnet = |text| Subnet::parse(text).unwrap();
+        let mut network = new_network("a", None, subnet("10.0.0.0/24"));
+        let mut address = network.addresses_mut().next().unwrap();
+        address.set_dhcp_hosts(vec![DhcpHost::new("52:54:00:aa:00:01", "10.0.0.100")]);
+        move_subnet(&mut address, subnet("192.168.7.0/24")).unwrap();
+        assert_eq!(address.address(), Some("192.168.7.1"));
+        assert_eq!(address.dhcp_ranges(), [("192.168.7.2", "192.168.7.254")]);
+        let host = address.dhcp_hosts().next().unwrap();
+        assert_eq!(host.ip(), Some("192.168.7.100"));
+
+        // The whole subnet stays the whole subnet.
+        address.set_dhcp_hosts(Vec::new());
+        move_subnet(&mut address, subnet("10.0.0.0/16")).unwrap();
+        assert_eq!(address.dhcp_ranges(), [("10.0.0.2", "10.0.255.254")]);
+        address.set_dhcp_ranges(&[("10.0.0.50", "10.0.0.60")]);
+        move_subnet(&mut address, subnet("10.9.0.0/24")).unwrap();
+        assert_eq!(address.dhcp_ranges(), [("10.9.0.50", "10.9.0.60")]);
+
+        address.set_dhcp_hosts(vec![DhcpHost::new("52:54:00:aa:00:01", "10.9.0.50")]);
+        let before = address.element().clone();
+        let result = move_subnet(&mut address, subnet("10.9.0.0/28"));
+        assert_eq!(result, Err("10.9.0.50".into()));
+        assert_eq!(*address.element(), before);
     }
 
     #[test]

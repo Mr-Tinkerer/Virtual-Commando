@@ -100,6 +100,18 @@ impl Subnet {
             .then(|| (from_number(first, is_ipv4), from_number(last, is_ipv4)))
     }
 
+    /// The address with the same place in `other`, if there is one.
+    pub fn move_to(&self, address: IpAddr, other: &Self) -> Option<IpAddr> {
+        if !self.contains(address) || self.base.is_ipv4() != other.base.is_ipv4() {
+            return None;
+        }
+        let number = other
+            .first()
+            .checked_add(to_number(address) - self.first())?;
+        let moved = (number <= other.last()).then(|| from_number(number, other.base.is_ipv4()))?;
+        other.is_usable(moved).then_some(moved)
+    }
+
     /// The next `192.168.x.0/24` that has nothing in common with `taken`.
     pub fn next_free(taken: &[Self]) -> Option<Self> {
         // 100 is where people expect virtual networks to begin, and most
@@ -195,6 +207,22 @@ mod tests {
                 "{address}"
             );
         }
+    }
+
+    #[test]
+    fn addresses_move_with_their_subnet() {
+        let moved = |address: &str, from: &str, to: &str| {
+            let moved = subnet(from).move_to(address.parse().unwrap(), &subnet(to));
+            moved.map(|address| address.to_string())
+        };
+        let (small, large) = ("10.0.0.0/28", "192.168.7.0/24");
+        assert_eq!(moved("10.0.0.9", small, large).unwrap(), "192.168.7.9");
+        assert_eq!(moved("192.168.7.9", large, small).unwrap(), "10.0.0.9");
+        assert_eq!(moved("192.168.7.20", large, small), None);
+        // It would be the broadcast address.
+        assert_eq!(moved("192.168.7.15", large, small), None);
+        assert_eq!(moved("10.1.0.9", small, large), None);
+        assert_eq!(moved("10.0.0.9", small, "fd00::/64"), None);
     }
 
     #[test]
