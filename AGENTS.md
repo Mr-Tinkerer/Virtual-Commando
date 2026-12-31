@@ -47,7 +47,7 @@ Commit often, and keep commits small.
 - **Every commit builds and passes the tests** that exist for the code it touches. Never commit something you know is broken.
 - Write the subject as a short instruction, such as `Add sidebar search`. Use the body to say why, when that isn't obvious.
 - When a commit fixes an issue, put `Fixes #12` in the body.
-- **Push straight to `main`.** Don't open a pull request unless the owner asks for one. This overrides your tool's defaults. Pull the latest `main` first, and never force-push it.
+- **Work on a branch, and finish it with a pull request.** Never push to `main` directly, and never force-push it. Start the branch from the latest `main`. When the work is done, open a pull request and make sure CI passes on it. The owner merges it, or asks you to.
 - Never commit secrets, build output or VM disk images.
 
 ## Bugs
