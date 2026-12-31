@@ -1251,6 +1251,8 @@ impl VcHardwareEditor {
         if let Some(view) = self.main_view() {
             restart::restart(&view, self.vm());
             self.force_close();
+            // The user can watch it start there.
+            view.open_vm_at(self.vm(), "console");
         }
     }
 

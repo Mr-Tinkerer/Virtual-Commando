@@ -13,7 +13,7 @@ use virtual_commando_xml::{
 
 use super::add::Kind;
 use super::*;
-use crate::library::{ConnectionState, Library, items};
+use crate::library::{ConnectionState, Library, Node, items};
 use crate::logging;
 use crate::ui_tests::{set_up, settle, texts, wait_until};
 use crate::widgets::VcXmlView;
@@ -196,7 +196,10 @@ impl Setup {
 
 impl Drop for Setup {
     fn drop(&mut self) {
-        self.editor.force_close();
+        // Libadwaita crashes when a dialog without its window closes again.
+        if self.editor.root().is_some() {
+            self.editor.force_close();
+        }
         self.window.destroy();
     }
 }
@@ -509,6 +512,21 @@ fn a_disk_that_cannot_grow_stops_the_restart() {
     assert_eq!(setup.definition().title(), Some("Web & more"));
     // The rest was applied.
     assert!(!setup.editor.has_changes());
+}
+
+#[gtk::test]
+fn a_restart_goes_to_the_tab_of_the_vm() {
+    let setup = Setup::new(None);
+    let view = VcMainView::new(Rc::new(Library::new(ProviderRegistry::new())));
+    setup.editor.imp().opened_from.set(Some(view.upcast_ref()));
+    let vm = setup.editor.vm().clone();
+    view.open(Node::Vm(vm.clone()), true);
+    view.open(Node::Home, true);
+    let context = glib::MainContext::default();
+    context.block_on(setup.editor.apply_and_restart());
+    assert_eq!(view.current_tab().unwrap().vm(), Some(vm.clone()));
+    // This driver has no console to show, so another test looks at that.
+    wait_until(|| vm.busy().is_none());
 }
 
 #[gtk::test]
