@@ -418,7 +418,7 @@ fn every_kind_of_device_can_be_added() {
         .editor
         .read(|edit| edit.new_volumes().map(|new| new.path.clone()).collect())
         .unwrap();
-    assert_eq!(volumes, ["/images/web.qcow2", "/images/web-2.qcow2"]);
+    assert_eq!(volumes, ["/images/web-2.qcow2", "/images/web-3.qcow2"]);
     let serial: adw::EntryRow = setup.row("Serial number");
     assert_eq!(serial.text().len(), 16);
     setup
@@ -481,7 +481,7 @@ fn a_new_disk_starts_without_an_image() {
     assert!(chosen.get());
     context.block_on(storage::create_image(&setup.editor, &place));
     settle();
-    let new = Some(DiskSource::File("/images/web.qcow2".into()));
+    let new = Some(DiskSource::File("/images/web-2.qcow2".into()));
     assert_eq!(source(), new);
     for title in ["New image", "Size (GiB)", "Format", "Bus", "Advanced"] {
         assert!(is_shown(title), "{title}");
@@ -492,6 +492,23 @@ fn a_new_disk_starts_without_an_image() {
     settle();
     assert_eq!(setup.row::<adw::SpinRow>("Size (GiB)").value(), 7.0);
     assert_eq!(source(), new);
+
+    // It does not look as if the file was there already.
+    let row: adw::ActionRow = setup.row("Image");
+    assert_eq!(
+        row.subtitle().as_deref(),
+        Some("Apply creates /images/web-2.qcow2")
+    );
+
+    // Another image instead leaves nothing to create.
+    let before = setup.editor.read(Clone::clone).unwrap();
+    setup.editor.change(|edit| {
+        let disk = edit.definition.device_mut(&place).unwrap();
+        Disk(disk).set_source(Some(&DiskSource::File("/images/old.qcow2".into())));
+    });
+    let count = setup.editor.read(|edit| edit.new_volumes().count());
+    assert_eq!(count, Some(0));
+    setup.editor.change(|edit| *edit = before);
 
     // Once it exists, it is like any other image.
     assert!(context.block_on(setup.editor.apply()));

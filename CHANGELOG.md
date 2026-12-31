@@ -8,7 +8,7 @@ Every release of Virtual Commando, newest first.
 
 - **Menu of a tab:** Right-click the tab of a VM for its power options, settings and snapshots.
 - **Menu of a VM:** The power options in the right-click menu of a VM are in a submenu.
-- **New disks:** A new disk starts empty. Choose an image that you have, or Create New Disk at the top of the list.
+- **New disks:** A new disk starts empty. Choose an image that you have, or Create New Disk at the top of the list. The page says that Apply creates it, and it never gets the name of a file that another disk of the VM uses.
 - **Suspend to Disk:** The console shows how much of the VM is saved. While a VM is restored, it shows a spinner.
 - **Apply & Reboot:** Goes to the console of the VM afterwards, where you can watch it start.
 - **Changes by other programs:** What `virsh` or another program changes only in the running VM is no longer shown as a waiting change. The settings show it with a purple dot, which goes away when you look at it or turn the VM off.

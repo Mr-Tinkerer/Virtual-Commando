@@ -69,6 +69,10 @@ fn image(form: &Rc<Form>, place: &DeviceRef, removable: bool) {
             editor
                 .read(|edit| {
                     let source = edit.definition.device(&place).map(Disk)?.source();
+                    if let Some(new) = new_volume(edit, &place) {
+                        let text = gettext("Apply creates {file}");
+                        return Some(text.replace("{file}", &new.path));
+                    }
                     Some(match source {
                         Some(DiskSource::File(path) | DiskSource::Block(path)) => path,
                         Some(source) => devices::source_name(&source),
@@ -166,6 +170,13 @@ fn new_volume(edit: &DomainEdit, place: &DeviceRef) -> Option<NewVolume> {
         .cloned()
 }
 
+fn path_of(source: DiskSource) -> Option<String> {
+    match source {
+        DiskSource::File(path) | DiskSource::Block(path) => Some(path),
+        _ => None,
+    }
+}
+
 /// Such as `web-2.qcow2`, for the first number that is free.
 fn free_name(vm: &str, format: &DiskFormat, is_taken: impl Fn(&str) -> bool) -> String {
     let vm = vm.replace('/', "-");
@@ -234,12 +245,17 @@ async fn new_disk(editor: &VcHardwareEditor) -> Result<Option<NewVolume>, VcErro
     let volumes = editor.volumes(&pool.name).await?;
     let format = DiskFormat::Qcow2;
     let vm = editor.vm().with(|vm| vm.name.clone());
-    let planned: Vec<String> = editor
-        .read(|edit| edit.new_volumes().map(|new| new.path.clone()).collect())
+    let used: Vec<String> = editor
+        .read(|edit| {
+            // Also those that the pool does not list, for example because
+            // they are missing.
+            let sources = edit.definition.disks().filter_map(|disk| disk.source());
+            sources.filter_map(path_of).collect()
+        })
         .unwrap_or_default();
     let name = free_name(&vm, &format, |name| {
         volumes.iter().any(|volume| volume.name() == Some(name))
-            || planned.contains(&format!("{}/{name}", pool.path))
+            || used.contains(&format!("{}/{name}", pool.path))
     });
     Ok(Some(NewVolume {
         path: format!("{}/{name}", pool.path),
@@ -292,8 +308,9 @@ fn new_image(form: &Rc<Form>, editor: &VcHardwareEditor, volume: NewVolume) {
                 let volume = current(edit)?;
                 let pool = pools.iter().find(|pool| pool.name == volume.pool)?;
                 let path = format!("{}/{name}", pool.path);
-                let is_planned =
-                    path != volume.path && edit.new_volumes().any(|volume| volume.path == path);
+                let mut sources = edit.definition.disks().filter_map(|disk| disk.source());
+                let is_planned = path != volume.path
+                    && sources.any(|source| path_of(source).as_ref() == Some(&path));
                 let exists = editor.upgrade().is_some_and(|editor| {
                     let volumes = editor.known_volumes(&pool.name);
                     volumes.iter().any(|volume| volume.name() == Some(name))
