@@ -24,7 +24,7 @@ This document turns the **P1 (Phase 1)** rows of doc 02 into an ordered list of 
 | **M6** ✓ | SPICE console | `vc-console`, `vc-app` | XL | VMs run in a tab, fullscreen, input capture |
 | **M7** ✓ | Hardware editor and XML editor | `vc-xml`, `vc-libvirt`, `vc-app` | XL | Every P1 device editable, live vs. pending shown |
 | **M8** | Storage pools and virtual networks | `vc-xml`, `vc-libvirt`, `vc-app` | L | Networks and Storage tabs |
-| **M9** | Create VM wizard | `libosinfo`, `vc-xml`, `vc-libvirt`, `vc-app` | L | ISO to running VM in under a minute (flow 4.1) |
+| **M9** | Create VM wizard, OS logos and credits | `libosinfo`, `vc-xml`, `vc-libvirt`, `vc-app` | L | ISO to running VM in under a minute (flow 4.1), real OS logos after one click |
 | **M10** | Snapshots | `vc-libvirt`, `vc-app` | L | Tree view, revert, branching (flow 4.2) |
 | **M11** | Clone, import and export | `vc-libvirt`, `vc-app` | L | Full clone, native bundle, disk and XML import/export |
 | **M12** | Performance graphs and libmks (Beta) | `vc-libvirt`, `vc-console`, `libmks`, `vc-app` | M | Live graphs, opt-in libmks (Beta) console |
@@ -165,7 +165,7 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 - **A VM's tab opens on Details.** M6 changes that to Console in `VcVmPage::new`. Console, Snapshots, Networks and Storage show a note that they aren't ready.
 - **`ProviderUi`** (`providers/mod.rs`) describes the hardware and firmware of a VM. Editors and wizards get added to it.
 - **IP addresses** have no row on Details yet. M5 adds it with the addresses.
-- **Left for later:** OS logos (every VM has a letter tile, or a window for Windows), "Keep running in the background", the `tag:` filter, and passwords for remote hosts (all P2 or without a milestone). Connections can only be added in GSettings, under `connections`.
+- **Left for later:** OS logos (every VM has a letter tile, or a window for Windows; M9 adds the download), "Keep running in the background", the `tag:` filter, and passwords for remote hosts (all P2 or without a milestone). Connections can only be added in GSettings, under `connections`.
 - **The Ask Before switches** in Preferences are saved, but nothing asks yet. M5 and M9 use them.
 - **Checked on a real libvirt** with software emulation: define, start, pause, stop, undefine and a libvirt restart. The owner checked the pages on Arch Linux with KVM, on Niri and KDE Plasma. **Not tested yet:** the polkit password dialog of the fixes, and a screen reader.
 
@@ -271,7 +271,7 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 - **The XML view** is the widget `VcXmlView`, which knows nothing about VMs, so that M8 and M10 can use it. It checks the schema with `xmllint`, which is optional: without it, the view says that the XML was not checked, and libvirt still refuses what it can't read.
 - **Apply & Reboot** is `restart.rs`. It works for any provider, and waits for a pending rename before it starts the VM again. `guest_wait.rs` waits for the guest, also after a plain Shut Down or Reboot.
 - **Name** has a Rename… button that opens M5's dialog, because a rename has its own rules and is not part of Apply.
-- **The operating system list** is a short one of our own (`os::KNOWN`) until M9 brings libosinfo. **Change Icon** is a dialog and not a popover, and has generic icons but no OS logos.
+- **The operating system list** is a short one of our own (`os::KNOWN`) until M9 brings libosinfo. **Change Icon** is a dialog and not a popover, and has generic icons but no OS logos until M9.
 - **Only what the host offers is listed,** such as disk buses, CPU models and TPM types. Without an answer from libvirt, everything is.
 - **In a narrow window** the Settings / XML switch, Revert and Apply & Reboot move to a bar at the bottom.
 - **Checked on a real QEMU** with software emulation: the hot-plug matrix in `crates/vc-libvirt/tests/qemu.rs`, and Apply & Reboot with a guest that ignores the request. **Checked inside a Linux guest,** also with software emulation: every form of the editor, on Q35 and i440FX, with BIOS, UEFI and Secure Boot. Disks, media, network cards, random numbers, memory and the size of a disk change while the guest runs. A Q35 VM has only a few spare PCI ports. When they run out, further PCI devices wait for the VM to shut down. **Not tested yet:** vCPUs that are added to a running guest (Linux left them switched off there, and the Processor page has a hint about that), the sound servers, the TPM and serial ports of the host, a graphics card of the host, USB passthrough of a real device, and undoing a rename that needed the administrator's password. The owner checked renaming, also of a disk with the administrator's password, the diff, Apply, and Apply & Reboot with its notification on KVM, on KDE Plasma.
@@ -310,9 +310,9 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 
 **Exit:** every P1 row in doc 02 §11 and §13 works, and the wizard (M9) can pick any pool and network these pages create.
 
-### M9 · Create VM wizard
+### M9 · Create VM wizard, OS logos and credits
 
-**Builds:** the New VM wizard (doc 03 §3.6) and the VM builders in `vc-xml` (doc 02 §4). Mockups: 04, 04b, 05, 05b, 13c.
+**Builds:** the New VM wizard (doc 03 §3.6) and the VM builders in `vc-xml` (doc 02 §4), the download of the OS logos (doc 03 §2.1), and the credits screen (doc 03 §3.14). Mockups: 04, 04b, 05, 05b, 11 (the "OS logos" row), 13 (the same row), 13c, 15.
 
 - `libosinfo` / `libosinfo-sys` generated with `gir` from `Libosinfo-1.0.gir` (doc 04 §2).
 - Builders: a domain tree from libosinfo recommendations, domain capabilities and wizard choices. Defaults: q35, firmware auto-selection (`<os firmware='efi'>` with Secure Boot features when chosen), TPM 2.0 on by default for Windows 11, virtio devices where the OS supports them, qemu-ga and spice vdagent channels, `<graphics type='spice'/>` (or D-Bus per the M12 default), virtio-rng.
@@ -321,10 +321,22 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 - Finish: create the disk volume, define, start, open the tab on the console (flow 4.1). Errors roll back the volume and definition.
 - Preferences › New VMs page: default connection, pool, network, firmware, disk format.
 - The New VM button on the connection view targets that connection; Ctrl+N.
+- **OS logos** (doc 03 §2.1). Nothing is bundled, and nothing is fetched before the user clicks.
+  - Logos come from the Dashboard Icons collection through jsDelivr, and from the project's own site if the collection doesn't have one (Pop!_OS: from Wikimedia Commons). Start with the tables in doc 03: check that each name still exists, check the address of the Pop!_OS logo on Wikimedia Commons, and pick the files for FreeBSD and OpenBSD. An OS that isn't on the list keeps the letter tile.
+  - A list in the app maps libosinfo's OS IDs to a name in the collection or an address on the project's site. It has no image data. Windows is on it too, by version.
+  - The "OS logos" row on the first-run page, with one **Download** button for all of them. It isn't a check, so it never makes the page come back. A setting of its own (`os-logos-asked`) shows the page once more to users who finished the first run before M9. It is set when the user leaves the page.
+  - The download runs on a worker thread with a blocking HTTP client such as `ureq` (doc 04 §3.3), which must pass `cargo deny`. HTTPS only, also after a redirect, with a timeout and a size limit for each file. A file is kept only if it decodes as an SVG or PNG, and replaces the old one in one step.
+  - Files go to `$XDG_DATA_HOME/virtual-commando/os-logos/` (doc 04 §5.3). `VcOsTile` uses them when they are there, and the letter tile, or the window tile for Windows, otherwise.
+  - Preferences › General gets the same row (Download, Check for Updates, Remove), and Change Icon lists the logos that are downloaded.
+  - Log steps as in doc 07 §2.1.
+- **Credits** (doc 03 §3.14). A dialog that names every third-party library, crate, program and asset, with its license.
+  - The crates come from `Cargo.lock`, only those that end up in the app, with the license and notice files from their sources. A script in `build-aux/` writes them into a data file that is committed, because distro builders have no network access.
+  - C libraries, programs, artwork and build tools are in a second data file that is written by hand. Start from doc 05's table, the package recipes and `REUSE.toml`.
+  - Both files are GResources. The dialog reads them when it opens, not at startup.
 
-**Tests:** builder golden files per OS family; wizard view-model tests; the full flow on the KVM suite with Fedora, Ubuntu, Debian, Alpine and Windows 11 ISOs.
+**Tests:** builder golden files per OS family; wizard view-model tests; the logo download against a local test server (success, one logo missing, wrong file type, too large, redirect to plain HTTP, offline), and a test that no request is made before the click; a CI check that the credits match `Cargo.lock` and that every entry has a license text; the full flow on the KVM suite with Fedora, Ubuntu, Debian, Alpine and Windows 11 ISOs.
 
-**Exit:** flow 4.1 in under a minute from Home to a booting installer, for each test ISO, with UEFI and TPM where recommended.
+**Exit:** flow 4.1 in under a minute from Home to a booting installer, for each test ISO, with UEFI and TPM where recommended. One click on the first-run page gives the VMs their logos, and the packages contain none. Credits names everything the app links, runs or shows from others.
 
 ### M10 · Snapshots
 
@@ -384,7 +396,7 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 - Adaptive layout check at the doc 03 §7 widths; keyboard shortcuts complete and listed in the shortcuts window; light and dark screenshots compared with the mockups.
 - Error-path review: every libvirt error P1 can hit has a plain-language summary.
 - Performance pass: startup with 50 VMs on `test:///`, event storms (coalescing), memory use with several consoles open.
-- Licensing and trademarks (doc 05): `cargo deny` and `reuse lint` clean; OS logos, if shipped, in `data/os-logos/` with per-file `LICENSES` notes after checking each distro's trademark guidelines, otherwise generic icons only; trademark search on "Virtual Commando".
+- Licensing and trademarks (doc 05): `cargo deny` and `reuse lint` clean; no OS logo in any package or in the release tarball's app data, each logo of M9 can still be downloaded; trademark search on "Virtual Commando".
 - Packages: RPM spec (COPR-ready), Debian packaging (PPA-ready), PKGBUILD (AUR-ready), each built offline from the vendored release tarball. **Whether to publish them is your decision** (doc 02 §18 leaves publishing open).
 - Doc 02's coverage checklist regenerated, and the XML-only list recorded as the starting point for P2.
 
@@ -502,6 +514,8 @@ Every P1 row in doc 02 and the milestone that delivers it.
 | §18 | Preferences | M4 (General), M6 (Console), M9 (New VMs), M12 (Monitoring) |
 | §18 | Error dialogs with Copy Details | M4 |
 | §18 | First-run checks | M4 |
+| §18 | OS logos, downloaded with one click | M9 |
+| §18 | Credits screen | M9 |
 
 ## 5. After Phase 1
 

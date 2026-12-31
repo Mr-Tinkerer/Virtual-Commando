@@ -45,7 +45,7 @@ The app is called **Virtual Commando** (decided). The crate is `virtual-commando
 | Area | Widget | Notes |
 |---|---|---|
 | Window | `AdwApplicationWindow` + `AdwOverlaySplitView` | Sidebar collapses into an overlay below ~900 px wide (toggle button appears in the header). |
-| Sidebar header | `AdwHeaderBar` | "+" menu button (New VM, Import, Add Connection, New Network, New Pool), app title, main menu (Preferences, Keyboard Shortcuts, About). |
+| Sidebar header | `AdwHeaderBar` | "+" menu button (New VM, Import, Add Connection, New Network, New Pool), app title, main menu (Preferences, Keyboard Shortcuts, Credits, About). |
 | Search | `GtkSearchEntry` | Always visible. Filters the tree live by name, folder, OS and state (`state:running`), and by tag (`tag:dev`) once tags exist (P2). Ctrl+F focuses it. |
 | Library tree | `GtkListView` + `GtkTreeListModel` | One section per connection, then folders, then VMs, then "Networks" and "Storage" rows for that connection. |
 | Jobs card | Custom, bottom of sidebar | Only shown while a background job runs (export, import, clone, block copy, backup, migration). Click opens the Jobs popover with all jobs and cancel buttons. |
@@ -67,20 +67,38 @@ The app is called **Virtual Commando** (decided). The crate is `virtual-commando
   | Shut off | hollow ring | grey "Shut off" |
   | Crashed / error | red | red "Crashed" |
 
-- **VM icons** use the guest OS's real logo (Windows, Fedora, Ubuntu, Debian, Arch, Kali, Alpine, …), picked from the OS that libosinfo or the guest agent detected. If the OS can't be detected, the icon falls back to a colored rounded tile with the first letter of the VM name (see `legacy-app` in the mockups). Users can replace any VM's icon (section 3.4).
-  - **Which logos can ship with the app** (checked 2026-12-21, not legal advice):
+- **VM icons** use the guest OS's real logo (Windows, Fedora, Ubuntu, Debian, Arch, Kali, Alpine, …) once the user has downloaded the logos, picked from the OS that libosinfo or the guest agent detected. Until then, Windows VMs have a neutral window tile, as in the mockups. For other systems, or if the OS can't be detected, the icon is a colored rounded tile with the first letter of the VM name (see `legacy-app` in the mockups). Users can replace any VM's icon (section 3.4).
+  - **No OS logo ships with the app** (decided 2026-12-31). That covers the packages and the app data in the repository and the release tarball, and also logos whose license would allow it, such as Debian's. The app has only the addresses of the logos. The letter tile, the window tile and the generic icons are our own artwork and do ship.
+  - **Logos come from [Dashboard Icons](https://github.com/homarr-labs/dashboard-icons) first, then from the project's own site** (decided 2026-12-31). Dashboard Icons is a community collection under Apache-2.0. Its address is `https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/svg/<name>.svg`, the CDN that its README recommends, or `png/<name>.png` where there is no SVG. An OS that isn't in the collection gets its logo from its project's site.
 
-    | Logo | Rule | Plan |
-    |---|---|---|
-    | Debian (open use logo) | Free license: LGPL-3+ or CC-BY-SA 3.0 | Bundle it. |
-    | Arch Linux | Allowed for non-commercial open source use that refers to Arch, doesn't imply endorsement, and keeps the logo unmodified with its ™ | Bundle it while the app is non-commercial. |
-    | Ubuntu | Canonical's policy needs written permission to use its logos | Download on request, or ask Canonical. |
-    | Kali Linux | Uses outside the policy need written permission from OffSec | Download on request, or ask OffSec. |
-    | Fedora | Couldn't read Fedora's current guidelines (their docs site blocked automated access); historically the logo needs approval for most uses | Download on request until confirmed. |
-    | Alpine and others | Not checked yet | Check before bundling. |
-    | Windows | Microsoft says its logos can never be used as an app icon without a license | Don't bundle or download. Windows VMs get a neutral blue "window" tile drawn by us. |
+    | OS | Name in the collection |
+    |---|---|
+    | Windows 11, Windows 10 | `windows-11`, `windows-10` |
+    | Windows 7, Vista, XP, 98 | `windows-7`, `windows-vista`, `windows-xp`, `windows-98` (PNG only) |
+    | Windows 95 | `windows-95` |
+    | Windows Server and any other Windows | `microsoft-windows` |
+    | Fedora, CentOS, Red Hat Enterprise Linux | `fedora`, `centos`, `redhat-linux` |
+    | Rocky Linux, AlmaLinux, Oracle Linux | `rocky-linux`, `alma-linux`, `oracle` |
+    | Ubuntu, Debian, Linux Mint, Zorin OS, Kali Linux | `ubuntu-linux`, `debian-linux`, `linux-mint`, `zorin-linux`, `kali-linux` |
+    | Arch Linux, Manjaro, EndeavourOS, CachyOS, Garuda | `arch-linux`, `manjaro-linux`, `endeavouros-linux`, `cachyos-linux`, `garuda-linux` |
+    | Alpine, openSUSE, Gentoo, NixOS, Void Linux, Solus, Haiku | `alpine-linux`, `opensuse`, `gentoo-linux`, `nixos`, `void-linux`, `solus`, `haiku` |
 
-  - **First run, "OS logos" row** (and the same switch in Preferences): "Download…" fetches the logos we can't bundle straight from each project's official site into the user's local data folder, so the app itself never redistributes them. Until then, or if the user declines, those VMs use the letter tile.
+    All names were checked on 2026-12-31. The logos are readable at 16 px, except `windows-98`, which has text in it. Debian's, Alpine's and Windows 98's are dark on the dark style, so check their contrast there.
+
+    | Not in the collection | Where to get it |
+    |---|---|
+    | FreeBSD | The [FreeBSD Foundation's logo page](https://freebsdfoundation.org/about/project/), which has PNGs and a ZIP archive |
+    | NetBSD | `https://www.netbsd.org/images/NetBSD-tb.png`, from its [logo page](https://www.netbsd.org/gallery/logos.html) |
+    | OpenBSD | Its [artwork page](https://www.openbsd.org/artwork.html). The file still has to be picked. |
+    | Pop!_OS | [`Pop!_OS_Icon.svg` on Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Pop!_OS_Icon.svg), because its product page has no logo. By Commons' naming scheme, the file is at `https://upload.wikimedia.org/wikipedia/commons/4/46/Pop!_OS_Icon.svg`. Not opened yet: check the address, the license and how it looks at 16 px. |
+    | Any other | Its project's site. Letter tile until it is on the list. |
+
+  - **Trademark policies don't decide which logos are on the list** (decided 2026-12-31). The logos are trademarks of their owners, and Dashboard Icons' license doesn't cover that. Canonical, OffSec, Fedora and Microsoft ask for permission for many uses. The app shows each logo unmodified, only to say which system a VM runs, and Credits (section 3.14) says so. The list is a single file, so that a logo can be taken out easily.
+  - **The first-run page asks for it** (section 3.11, mockup 11). The "OS logos" row has a **Download** button. One click fetches all logos in the table, with no dialog and no list to choose from. While it runs, the button is a spinner. Afterwards the row says "Downloaded" with the names, and every VM icon changes at once.
+  - **It is never automatic.** The app doesn't contact the CDN or any project's site before the click. Continue without a download is fine, and the VMs keep their tiles. The app doesn't ask again.
+  - **Users who finished the first run in an older version** see the page once more, because they were never asked.
+  - **If a logo fails,** the others are kept. The row names the missing ones in plain words, and the button becomes **Try Again**, which fetches only those.
+  - **Preferences › General** has the same row, for later: Download, or Check for Updates and Remove once there are logos. Remove deletes the files, and the tiles come back.
 - **Tree guide lines:** dotted lines connect each item to its parent (connection → folder → VM), with an elbow into each child and the line ending at the last child, so it's easy to see what belongs where in deep or long trees.
 - **Folders** are user-made groups stored in the VM's `<metadata>` (doc 02, §2). Drag a VM onto a folder to move it. A VM in a folder counts as that folder, and the connection or a VM without a folder takes it out again. Dragging only works within a connection. Right-click a folder for **Power**, **Rename…** and **Ungroup**. The last two are for all of its VMs, also those that a search hides.
 - **Several VMs:** Shift selects all VMs in between, and Ctrl adds single ones or takes them out. Both skip every row that is not a VM. The selected VMs are dark blue (`#15539e`), unlike the grey row of the current tab. No tab opens then. Dragging one of them drags all, and right-clicking one gives a menu for all: **Power**, **Group in New Folder…** and **Move to Folder**. Opening a tab ends the selection.
@@ -317,7 +335,7 @@ The **Export wizard** mirrors it: format (native bundle, OVA, OVF, disk only, XM
 
 ![First run](mockups/11-first-run.png)
 
-Shown on first launch, and again whenever a required check fails. Each check is a row with a status icon and, where possible, a one-click fix: adding the user to the `libvirt` group through polkit, enabling `virtqemud.socket`, or installing optional tools like virt-v2v (through PackageKit). "Continue" is always allowed; the app works with reduced function and repeats the warnings in context.
+Shown on first launch, and again whenever a required check fails. Each check is a row with a status icon and, where possible, a one-click fix: adding the user to the `libvirt` group through polkit, enabling `virtqemud.socket`, or installing optional tools like virt-v2v (through PackageKit). The last row, "OS logos", isn't a check: it asks the user to download the logos with one click (section 2.1). "Continue" is always allowed; the app works with reduced function and repeats the warnings in context.
 
 ---
 
@@ -325,7 +343,7 @@ Shown on first launch, and again whenever a required check fails. Each check is 
 
 Opened from the main menu or Ctrl+,. It's a dialog (`AdwPreferencesDialog`) with four pages in a view switcher across the top. Every setting applies straight away, so there's no Apply button.
 
-- **General:** a row that opens the Logs page, style (System, Light or Dark), "Use system title bar", the order of Ctrl+Tab (most recent tab first by default, or from left to right), OS logos (download status, Check for Updates, Remove), startup behaviour (reopen tabs, auto-connect saved connections, keep running in the background), a switch for system notifications, and **Ask Before** switches for forcing off, reverting a snapshot, discarding a saved state, and closing with jobs running. Deleting a VM or storage always asks and has no switch.
+- **General:** a row that opens the Logs page, style (System, Light or Dark), "Use system title bar", the order of Ctrl+Tab (most recent tab first by default, or from left to right), OS logos (Download, or once downloaded, the status, Check for Updates and Remove), startup behaviour (reopen tabs, auto-connect saved connections, keep running in the background), a switch for system notifications, and **Ask Before** switches for forcing off, reverting a snapshot, discarding a saved state, and closing with jobs running. Deleting a VM or storage always asks and has no switch.
 - **Console:** the default console type (Compatible/SPICE, the default, or Fast · libmks (Beta), with the per-VM override and remote rule explained underneath). Input capture has the shortcut to **capture and release all input** (Ctrl+Alt), the one to **lock and free the mouse** (Ctrl+G), and "Send system shortcuts to the VM". Clicking a shortcut records a new one, and a button turns the mouse lock off. The other one can't be turned off, or nobody could leave the console. Display has default scaling, resize-guest-with-window, and pinning the fullscreen toolbar.
 - **New VMs:** the wizard's defaults (connection, storage pool, network, firmware, disk format), the unattended-install username and "copy time zone and keyboard layout", and where downloaded ISOs go.
 - **Monitoring:** the stats polling interval, which stats to collect, how much history the Performance graphs keep, and thumbnail refresh rate (with a pause for remote connections).
@@ -340,6 +358,18 @@ Opened from the main menu or Ctrl+,. It's a dialog (`AdwPreferencesDialog`) with
 A tab with what the user did, what followed from it and what went wrong, opened from the main menu. Error dialogs show the steps before the error, and Save Report writes a file for a bug report. See [07 · Logging](07-logging.md), sections 5 and 6.
 
 ![Logs](mockups/14-logs.png)
+
+### 3.14 Credits
+
+Credits everything by others that the project uses. A dialog, opened with **Credits** in the main menu, just above About. It's a dialog of our own, because `AdwAboutDialog` has no search and shows all license texts on one long page.
+
+![Credits](mockups/15-credits.png)
+
+- **Groups:** Libraries (GTK, libadwaita, libvirt, …), Rust crates, Programs (what the app runs or talks to, such as QEMU and `xmllint`), Artwork (Dashboard Icons, Adwaita icons, …) and Build tools (Meson, Blueprint, …).
+- **Each row** has the name, what the app uses it for, and its license. It opens a page with the version if it is known, the copyright notice, the full license text and a link to the project's site.
+- **Search** covers names and licenses.
+- **OS logos:** a note under Artwork says that the logos are trademarks of their owners, only identify each OS, and don't mean that anyone endorses the app.
+- **It works offline.** All texts are part of the app.
 
 ---
 
