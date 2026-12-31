@@ -578,7 +578,6 @@ pub fn menu(vm: &VcVm, view: &VcMainView, is_open: bool) -> gio::Menu {
         let open = gio::Menu::new();
         open.append(Some(&gettext("_Open in New Tab")), Some("vm.open"));
         menu.append_section(None, &open);
-        menu.append_section(None, &power_that_fits(vm));
     } else if view.has_buttons_in_menu() {
         let window = gio::Menu::new();
         let text = gettext("Move _Back to Main Window");
@@ -587,6 +586,10 @@ pub fn menu(vm: &VcVm, view: &VcMainView, is_open: bool) -> gio::Menu {
     }
 
     let edit = gio::Menu::new();
+    let power = power_that_fits(vm);
+    if !is_open && power.n_items() > 0 {
+        edit.append_submenu(Some(&gettext("_Power")), &power);
+    }
     if view.has_window_action("vm-settings") {
         edit.append(Some(&gettext("Se_ttings")), Some("vm.settings"));
     }

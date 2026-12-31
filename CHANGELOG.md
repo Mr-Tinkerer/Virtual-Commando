@@ -7,6 +7,7 @@ Every release of Virtual Commando, newest first.
 ### Tabs and settings
 
 - **Menu of a tab:** Right-click the tab of a VM for its power options, settings and snapshots.
+- **Menu of a VM:** The power options in the right-click menu of a VM are in a submenu.
 - **Apply & Reboot:** Goes to the console of the VM afterwards, where you can watch it start.
 - **System notifications:** A switch in the preferences turns off the notifications about jobs that end while you are in another window.
 

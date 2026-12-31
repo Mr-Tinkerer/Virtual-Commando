@@ -181,12 +181,18 @@ fn a_host_without_an_action_greys_it_out() {
 fn the_menu_shows_what_fits_the_state() {
     let (app, vm) = app_with_vm(VmState::Off, FakeProvider::full_capabilities());
     let menu = |is_open| entries(&vm_actions::menu(&vm, &app.view, is_open));
-    assert_eq!(menu(false)[..2], ["Open in New Tab", "Start"]);
+    let power = || {
+        let menu = vm_actions::menu(&vm, &app.view, false);
+        let section = menu.item_link(1, "section").unwrap();
+        entries(&section.item_link(0, "submenu").unwrap())
+    };
+    assert_eq!(menu(false)[..3], ["Open in New Tab", "Power", "Settings"]);
+    assert_eq!(power(), ["Start"]);
     // Its tab has the power buttons next to the menu.
     assert_eq!(menu(true)[0], "Settings");
     app.host.change_vm(&vm.id(), |vm| vm.has_saved_state = true);
     wait_until(|| vm.status() == Status::Suspended);
-    assert_eq!(menu(false)[1..3], ["Restore", "Discard Saved State"]);
+    assert_eq!(power(), ["Restore", "Discard Saved State"]);
 }
 
 fn details(app: &App) -> crate::vm_details::VcVmDetails {
