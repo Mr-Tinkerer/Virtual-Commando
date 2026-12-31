@@ -20,7 +20,7 @@ use wayland_client::protocol::{
 };
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
 use wayland_protocols::wp::pointer_constraints::zv1::client::{
-    zwp_confined_pointer_v1::ZwpConfinedPointerV1,
+    zwp_confined_pointer_v1::{self, ZwpConfinedPointerV1},
     zwp_locked_pointer_v1::{self, ZwpLockedPointerV1},
     zwp_pointer_constraints_v1::{Lifetime, ZwpPointerConstraintsV1},
 };
@@ -39,6 +39,7 @@ use crate::view::ConsoleView;
 const LAYOUT_TIME: Duration = Duration::from_millis(100);
 
 type OnMotion = Rc<dyn Fn(f64, f64)>;
+type OnFree = Rc<dyn Fn()>;
 
 /// The pointer is free again when this is dropped.
 pub struct PointerLock(Backend);
@@ -73,16 +74,19 @@ enum Backend {
 }
 
 impl PointerLock {
-    /// `on_motion` gets the distance that the mouse moved.
+    /// `on_motion` gets the distance that the mouse moved. `on_free` runs when
+    /// a Wayland compositor stops holding the pointer by itself, and may drop
+    /// the lock.
     pub fn new(
         view: &ConsoleView,
         kind: LockKind,
         on_motion: impl Fn(f64, f64) + 'static,
+        on_free: impl Fn() + 'static,
     ) -> Option<Self> {
         let surface = view.native()?.surface()?;
         let on_motion: OnMotion = Rc::new(on_motion);
         if let Some(surface) = surface.downcast_ref::<WaylandSurface>() {
-            wayland_lock(surface, kind, on_motion).map(Self)
+            wayland_lock(surface, kind, on_motion, Rc::new(on_free)).map(Self)
         } else {
             let surface = surface.downcast_ref::<X11Surface>()?;
             Some(Self(match kind {
@@ -98,6 +102,16 @@ impl PointerLock {
     pub fn needs_pointer(view: &ConsoleView) -> bool {
         let surface = view.native().and_then(|native| native.surface());
         surface.is_some_and(|surface| surface.is::<WaylandSurface>())
+    }
+
+    /// Whether a Wayland compositor holds the pointer right now. It rounds the
+    /// position, so the pointer can then still be up to half a pixel outside of
+    /// the console, where GTK says that it left.
+    pub fn is_held(&self) -> bool {
+        match &self.0 {
+            Backend::Wayland { state, .. } => state.try_borrow().is_ok_and(|state| state.1.is_held),
+            Backend::X11 { .. } | Backend::X11Barriers { .. } => false,
+        }
     }
 
     /// Whether a lock finds out itself where the console is.
@@ -145,7 +159,7 @@ struct Wayland {
     confinement: Option<ZwpConfinedPointerV1>,
     motion: Option<ZwpRelativePointerV1>,
     /// Motions also come before that.
-    is_locked: bool,
+    is_held: bool,
     /// Given out after the queue is free again.
     moved: (f64, f64),
 }
@@ -170,7 +184,12 @@ impl Wayland {
     }
 }
 
-fn wayland_lock(surface: &WaylandSurface, kind: LockKind, on_motion: OnMotion) -> Option<Backend> {
+fn wayland_lock(
+    surface: &WaylandSurface,
+    kind: LockKind,
+    on_motion: OnMotion,
+    on_free: OnFree,
+) -> Option<Backend> {
     let display = surface.display().downcast::<WaylandDisplay>().ok()?;
     let pointer = display
         .default_seat()?
@@ -199,7 +218,7 @@ fn wayland_lock(surface: &WaylandSurface, kind: LockKind, on_motion: OnMotion) -
             lock: None,
             confinement: None,
             motion: None,
-            is_locked: false,
+            is_held: false,
             moved: (0.0, 0.0),
         },
     )));
@@ -215,20 +234,25 @@ fn wayland_lock(surface: &WaylandSurface, kind: LockKind, on_motion: OnMotion) -
             #[strong]
             connection,
             move |_, _| {
-                let moved = {
+                let (moved, was_freed) = {
                     let Ok(mut state) = state.try_borrow_mut() else {
                         return glib::ControlFlow::Continue;
                     };
                     let (queue, wayland) = &mut *state;
+                    let was_held = wayland.is_held;
                     if let Err(error) = queue.dispatch_pending(wayland) {
                         tracing::warn!("The pointer lock failed: {error}");
                         return glib::ControlFlow::Break;
                     }
-                    std::mem::take(&mut wayland.moved)
+                    let moved = std::mem::take(&mut wayland.moved);
+                    (moved, was_held && !wayland.is_held)
                 };
                 let _ = connection.flush();
                 if moved != (0.0, 0.0) {
                     on_motion(moved.0, moved.1);
+                }
+                if was_freed {
+                    on_free();
                 }
                 glib::ControlFlow::Continue
             }
@@ -319,7 +343,7 @@ impl Dispatch<ZwpRelativePointerV1, ()> for Wayland {
         _: &QueueHandle<Self>,
     ) {
         if let zwp_relative_pointer_v1::Event::RelativeMotion { dx, dy, .. } = event
-            && state.is_locked
+            && state.is_held
         {
             state.moved.0 += dx;
             state.moved.1 += dy;
@@ -337,8 +361,25 @@ impl Dispatch<ZwpLockedPointerV1, ()> for Wayland {
         _: &QueueHandle<Self>,
     ) {
         match event {
-            zwp_locked_pointer_v1::Event::Locked => state.is_locked = true,
-            zwp_locked_pointer_v1::Event::Unlocked => state.is_locked = false,
+            zwp_locked_pointer_v1::Event::Locked => state.is_held = true,
+            zwp_locked_pointer_v1::Event::Unlocked => state.is_held = false,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ZwpConfinedPointerV1, ()> for Wayland {
+    fn event(
+        state: &mut Self,
+        _: &ZwpConfinedPointerV1,
+        event: zwp_confined_pointer_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwp_confined_pointer_v1::Event::Confined => state.is_held = true,
+            zwp_confined_pointer_v1::Event::Unconfined => state.is_held = false,
             _ => {}
         }
     }
@@ -348,7 +389,6 @@ wayland_client::delegate_noop!(Wayland: ignore wl_compositor::WlCompositor);
 wayland_client::delegate_noop!(Wayland: ignore wl_region::WlRegion);
 wayland_client::delegate_noop!(Wayland: ignore ZwpPointerConstraintsV1);
 wayland_client::delegate_noop!(Wayland: ignore ZwpRelativePointerManagerV1);
-wayland_client::delegate_noop!(Wayland: ignore ZwpConfinedPointerV1);
 
 /// The whole pixels inside `area`: left, top, right and bottom.
 fn edges(area: &graphene::Rect, scale: f64) -> (i32, i32, i32, i32) {

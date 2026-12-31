@@ -335,8 +335,15 @@ mod imp {
                     && view.capture_settings().system_shortcuts
                     && view.holds_window_key()
             };
-            // The hold starts when the pointer comes in.
-            let is_away = !view.has_pointer() && PointerLock::needs_pointer(view.upcast_ref());
+            // The hold starts when the pointer comes in, and only ends with the
+            // capture or when the compositor ends it.
+            let is_held = self
+                .lock
+                .borrow()
+                .as_ref()
+                .is_some_and(|(_, lock)| lock.is_held());
+            let is_away =
+                !view.has_pointer() && !is_held && PointerLock::needs_pointer(view.upcast_ref());
             let needed = if is_away {
                 None
             } else if view.is_mouse_locked() && !self.is_absolute.get() {
@@ -367,6 +374,11 @@ mod imp {
                         #[weak(rename_to = imp)]
                         self,
                         move |x, y| imp.send_motion(x, y)
+                    ),
+                    glib::clone!(
+                        #[weak(rename_to = imp)]
+                        self,
+                        move || imp.update_lock()
                     ),
                 );
                 if lock.is_none() && matches!(kind, LockKind::Locked(_)) {
