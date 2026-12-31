@@ -42,6 +42,9 @@ pub struct DomainState {
     pub running: Option<DomainDef>,
     /// What only changes after it shuts down.
     pub pending: Vec<Change>,
+    /// What another program changed only in the running VM. These are changes
+    /// from `running` to `inactive` too, because that is what they go back to.
+    pub outside: Vec<Change>,
 }
 
 impl DomainState {
@@ -95,6 +98,8 @@ impl DomainState {
             inactive,
             running,
             pending,
+            // `outside::sort_out` finds them.
+            outside: Vec::new(),
         })
     }
 

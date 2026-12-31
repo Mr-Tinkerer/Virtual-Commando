@@ -22,6 +22,7 @@ mod image_format;
 mod manage;
 mod open;
 mod options;
+mod outside;
 mod private_names;
 mod provider;
 pub mod qemu_log;

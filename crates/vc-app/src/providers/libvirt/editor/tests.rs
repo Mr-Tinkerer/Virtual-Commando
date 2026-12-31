@@ -8,10 +8,11 @@ use std::sync::Arc;
 use tracing_subscriber::prelude::*;
 use virtual_commando_core::{ProviderRegistry, Time, Uri};
 use virtual_commando_xml::{
-    Controller, Disk, DiskBus, Element, Firmware, Interface, WatchdogAction,
+    Controller, Disk, DiskBus, Element, Firmware, HostDevice, Interface, UsbDevice, WatchdogAction,
 };
 
 use super::add::Kind;
+use super::form::Key;
 use super::*;
 use crate::library::{ConnectionState, Library, Node, items};
 use crate::logging;
@@ -1883,4 +1884,109 @@ fn the_size_of_an_image_that_waits_is_not_shown() {
     setup.show(setup.editor.page());
     assert!(setup.find_row::<adw::SpinRow>("Grow by (GiB)").is_none());
     assert!(setup.find_row::<adw::ActionRow>("Size").is_none());
+}
+
+/// `change` happens only in the running VM, as another program does it.
+fn change_outside(setup: &Setup, change: impl FnOnce(&mut DomainDef)) {
+    let imp = setup.editor.imp();
+    let mut state = imp.state.borrow().clone().unwrap();
+    let running = state.running.as_mut().unwrap();
+    change(running);
+    state.live = Some(running.clone());
+    state.outside =
+        virtual_commando_xml::pending_changes(running, state.inactive.as_ref().unwrap());
+    show_state(setup, state);
+}
+
+fn show_state(setup: &Setup, state: DomainState) {
+    setup.editor.imp().state.replace(Some(state));
+    let editor = setup.editor.clone();
+    let done = Rc::new(Cell::new(false));
+    let is_done = Rc::clone(&done);
+    glib::spawn_future_local(async move {
+        editor.read_edit().await.unwrap();
+        done.set(true);
+    });
+    wait_until(|| is_done.get());
+    settle();
+}
+
+#[gtk::test]
+fn a_change_from_outside_has_its_own_dot_until_someone_looks() {
+    let setup = Setup::new(None);
+    let nic = DeviceRef::new("interface", 0);
+    let page = Page::Device(nic.clone());
+    let key = Key::Device(nic, &["link"]);
+    let editor = &setup.editor;
+    assert_eq!(editor.page_mark(&page), Mark::None);
+
+    change_outside(&setup, |vm| {
+        vm.interfaces_mut().next().unwrap().set_link_up(true);
+    });
+    assert_eq!(editor.page_mark(&page), Mark::Outside);
+    assert_eq!((setup.banner(), editor.has_changes()), (None, false));
+
+    // The page shows what the VM has, and which row that is.
+    setup.show(page.clone());
+    let row: adw::SwitchRow = setup.row("Cable connected");
+    assert!(row.is_active());
+    assert_eq!(editor.mark(&key), Mark::Outside);
+    assert_eq!(editor.page_mark(&page), Mark::None);
+    editor.forget_outside(&key);
+    assert_eq!(editor.mark(&key), Mark::None);
+
+    // Taking it back is a change like any other.
+    row.set_active(false);
+    settle();
+    assert_eq!(editor.mark(&key), Mark::Changed);
+    assert_eq!((setup.banner(), editor.has_changes()), (None, true));
+    row.set_active(true);
+    settle();
+    assert!(!editor.has_changes());
+
+    // It stays away, also for another window with the settings.
+    setup.show(Page::Overview);
+    let state = editor.imp().state.borrow().clone().unwrap();
+    show_state(&setup, state.clone());
+    assert_eq!(editor.page_mark(&page), Mark::None);
+
+    // Everything is back to normal after the VM was off.
+    let mut off = state;
+    off.live = None;
+    off.running = None;
+    off.outside.clear();
+    show_state(&setup, off);
+    setup.show(page);
+    assert!(!setup.row::<adw::SwitchRow>("Cable connected").is_active());
+}
+
+#[gtk::test]
+fn devices_that_come_and_go_outside_say_so() {
+    let setup = Setup::new(None);
+    let count = setup.pages().len();
+    change_outside(&setup, |vm| {
+        vm.remove_device(&DeviceRef::new("interface", 1));
+        vm.add_device(
+            HostDevice::new_usb(&UsbDevice::Id {
+                vendor: 1,
+                product: 2,
+            })
+            .0,
+        );
+    });
+    assert_eq!((setup.banner(), setup.editor.has_changes()), (None, false));
+    assert_eq!(setup.pages().len(), count + 1);
+    for (tag, text) in [
+        ("interface", "took this device out"),
+        ("hostdev", "added this device"),
+    ] {
+        let page = Page::Device(DeviceRef::new(tag, 1));
+        assert_eq!(setup.editor.page_mark(&page), Mark::Outside, "{tag}");
+        setup.show(page.clone());
+        assert_eq!(setup.editor.page_mark(&page), Mark::None, "{tag}");
+        let form = setup.editor.imp().form.child().unwrap();
+        assert!(texts(&form).iter().any(|it| it.contains(text)), "{tag}");
+    }
+    setup.show(Page::Device(DeviceRef::new("interface", 0)));
+    assert_eq!(setup.editor.outside_device(&setup.editor.page()), None);
 }

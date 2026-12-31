@@ -856,6 +856,105 @@ fn a_device_changes_right_away() {
     assert_eq!(now(change).unwrap_err().kind(), ErrorKind::NotFound);
 }
 
+/// What `virsh` changes only in the running VM does not wait for anything.
+#[test]
+#[ignore = "needs QEMU"]
+fn changes_from_outside_are_told_apart() {
+    let images = Images::new();
+    let vm = TestVm::define();
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    let settings = Settings {
+        vm: &vm,
+        connection: Arc::clone(&connection),
+    };
+    settings.edit_now(|vm| {
+        vm.add_disk(Disk::new(DiskDevice::CdRom, DiskBus::Sata, DiskFormat::Raw));
+        let nic = Interface::new(&NicSource::User(UserBackend::Slirp), NicModel::Virtio);
+        vm.add_device(nic.0);
+    });
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+
+    let update = |tag, change: &dyn Fn(&mut Element)| {
+        let mut live = settings.live();
+        let device = live.device_mut(&DeviceRef::new(tag, 0)).unwrap();
+        change(device);
+        let flags = sys::VIR_DOMAIN_AFFECT_LIVE;
+        vm.0.update_device_flags(&device.to_string(), flags)
+            .unwrap();
+        settings.libvirt().refresh(&id);
+    };
+    let outside = |model: &Model| {
+        let state = model.vms[&id].data.get::<DomainState>().unwrap();
+        assert_eq!(state.pending, []);
+        let tags = state.outside.iter().map(|change| change.device_tag());
+        let mut tags: Vec<_> = tags.flatten().map(str::to_owned).collect();
+        tags.sort();
+        tags
+    };
+    let disc = images.file("a.iso");
+    update("interface", &|nic| Interface(nic).set_link_up(false));
+    update("disk", &|disk| Disk(disk).set_source(Some(&disc)));
+    model.wait_for("both changes", |model, _| {
+        outside(model) == ["disk", "interface"]
+    });
+
+    let edit = |model: &Model| {
+        let state = model.vms[&id].data.get::<DomainState>().unwrap();
+        let mut edit = block_on(settings.libvirt().edit(&id)).unwrap();
+        edit.show_outside(state);
+        assert_eq!(edit.waiting(state), []);
+        edit
+    };
+    let apply = |edit| {
+        let report = block_on(settings.libvirt().apply_changes(&id, edit)).unwrap();
+        for (change, outcome) in &report.changes {
+            assert_eq!(*outcome, Outcome::Applied, "{change:?}");
+        }
+        report.changes.len()
+    };
+    let link = |vm: &DomainDef| vm.interfaces().next().unwrap().link_up();
+    let source = |vm: &DomainDef| vm.disks().next().unwrap().source();
+    let saved = || block_on(settings.libvirt().edit(&id)).unwrap().definition;
+
+    // Another change leaves both alone, in the VM and in what is stored.
+    let mut other = edit(&model);
+    assert!(!link(&other.definition));
+    assert_eq!(source(&other.definition), Some(disc.clone()));
+    other.definition.set_description(Some("text"));
+    assert_eq!(apply(other), 1);
+    assert_eq!((link(&settings.live()), link(&saved())), (false, true));
+    assert_eq!(source(&settings.live()), Some(disc.clone()));
+    assert_eq!(source(&saved()), None);
+
+    // Continuing from a saved state is not a new start.
+    block_on(connection.power(&id, PowerAction::Save)).unwrap();
+    model.wait_for_state(&id, VmState::Off);
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    assert_eq!(outside(&model), ["disk", "interface"]);
+
+    // Taking one back only changes the running VM.
+    let mut back = edit(&model);
+    back.definition
+        .interfaces_mut()
+        .next()
+        .unwrap()
+        .set_link_up(true);
+    assert_eq!(apply(back), 1);
+    assert!(link(&settings.live()) && link(&saved()));
+    model.wait_for("only the disc", |model, _| outside(model) == ["disk"]);
+
+    // It is gone after the VM was off.
+    block_on(connection.power(&id, PowerAction::ForceOff)).unwrap();
+    model.wait_for_state(&id, VmState::Off);
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    assert!(outside(&model).is_empty());
+    assert_eq!(source(&settings.live()), None);
+}
+
 /// Two of the models only know the first unit of each target.
 #[test]
 #[ignore = "needs QEMU"]

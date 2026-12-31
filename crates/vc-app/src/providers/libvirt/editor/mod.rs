@@ -18,6 +18,7 @@ mod machine;
 mod monitor;
 mod network;
 mod other;
+mod outside;
 mod sound;
 mod storage;
 #[cfg(test)]
@@ -48,6 +49,7 @@ use virtual_commando_xml::{
 use self::changes::{Group, Undo};
 use self::form::Form;
 pub use self::other::usb_label;
+use self::outside::Outside;
 use super::devices::{self, Description};
 use crate::detached::Place;
 use crate::guest_wait::{self, GuestWait, PATIENCE};
@@ -94,6 +96,8 @@ pub enum Mark {
     Changed,
     /// The running VM only gets it after it shuts down.
     Waits,
+    /// Another program changed it only in the running VM.
+    Outside,
 }
 
 mod imp {
@@ -159,6 +163,8 @@ mod imp {
         pub unsaved: RefCell<Vec<Change>>,
         /// What the VM gets after it shuts down.
         pub waits: RefCell<Vec<Change>>,
+        /// What another program changed only in the running VM.
+        pub outside: Outside,
         pub groups: RefCell<Vec<Group>>,
         /// For going back to them before they are applied.
         pub old_choices: RefCell<Vec<OldChoice>>,
@@ -227,6 +233,7 @@ pub fn open(parent: &gtk::Widget, vm: &VcVm, page: Option<&str>) -> VcHardwareEd
     editor.imp().opened_from.set(Some(parent));
     editor.update_titles();
     editor.read_state();
+    editor.refresh_when_used(parent);
     let page = page.map_or(Page::Overview, Page::from_key);
     editor.imp().page.replace(Some(editor.saved_page(page)));
     watch(vm, "changed", &editor, VcHardwareEditor::vm_changed);
@@ -469,7 +476,10 @@ impl VcHardwareEditor {
     async fn read_edit(&self) -> Result<(), VcError> {
         let imp = self.imp();
         let id = self.vm().id();
-        let edit = self.libvirt(|libvirt| libvirt.edit(&id))?.await?;
+        let mut edit = self.libvirt(|libvirt| libvirt.edit(&id))?.await?;
+        if let Some(state) = &*imp.state.borrow() {
+            edit.show_outside(state);
+        }
         let old = imp.edit.replace(Some(edit));
         imp.old_choices.take();
         let page = imp.page.borrow().clone().unwrap_or(Page::Overview);
@@ -488,6 +498,11 @@ impl VcHardwareEditor {
                 });
                 new.flatten().map(Page::Device)
             }
+            // `saved_page` found it in the saved settings.
+            (Page::Device(device), None) => self
+                .read(|edit| follow(&device, edit.saved(), &edit.definition))
+                .flatten()
+                .map(Page::Device),
             (page, _) => Some(page),
         };
         imp.xml_is_broken.set(false);
@@ -524,7 +539,12 @@ impl VcHardwareEditor {
             return;
         }
         let saved = |state: Option<&DomainState>| state.and_then(|state| state.inactive.clone());
-        let is_same = saved(old.as_ref()) == saved(imp.state.borrow().as_ref());
+        let outside = |state: Option<&DomainState>| state.map(|state| state.outside.clone());
+        let is_same = {
+            let new = imp.state.borrow();
+            let (old, new) = (old.as_ref(), new.as_ref());
+            saved(old) == saved(new) && outside(old) == outside(new)
+        };
         if is_same || self.has_changes() || imp.is_applying.get() {
             // Applying combines both, or says what does not fit together.
             if !self.follow_rename() {
@@ -757,6 +777,7 @@ impl VcHardwareEditor {
             }
         };
         imp.waits.replace(waits);
+        self.look_at_page();
         self.update_list();
         self.update_waiting();
         self.update_buttons();
@@ -867,6 +888,8 @@ impl VcHardwareEditor {
             Mark::Waits
         } else if has(&self.imp().unsaved.borrow()) || self.is_growing(page) {
             Mark::Changed
+        } else if has(&self.imp().outside.elsewhere.borrow()) {
+            Mark::Outside
         } else {
             Mark::None
         }
@@ -908,11 +931,15 @@ impl VcHardwareEditor {
         };
         let page = if exists { page } else { Page::Overview };
         let old_page = imp.page.replace(Some(page.clone()));
-        self.select_row();
+        self.look_at_page();
+        self.update_list();
         let title = self.page_title(&page);
         imp.page_title.set_title(&title);
         imp.content_page.set_title(&title);
         let form = Form::new(self);
+        if let Some(text) = self.outside_device(&page) {
+            form.group("", &text);
+        }
         match &page {
             Page::Overview => machine::overview(&form, self),
             Page::Boot => machine::boot(&form, self),
@@ -999,6 +1026,8 @@ impl VcHardwareEditor {
             Mark::Waits
         } else if key.is_in(&self.imp().unsaved.borrow(), &definition) {
             Mark::Changed
+        } else if key.is_in(&self.imp().outside.on_page.borrow(), &definition) {
+            Mark::Outside
         } else {
             Mark::None
         }
@@ -1016,6 +1045,8 @@ impl VcHardwareEditor {
             Mark::Waits
         } else if self.read(|edit| edit.original().vcpus()) != Some(count) {
             Mark::Changed
+        } else if vcpu.is_in(&self.imp().outside.on_page.borrow(), definition) {
+            Mark::Outside
         } else {
             Mark::None
         }

@@ -363,6 +363,8 @@ glib::spawn_future_local(async move {
 
 **Pending changes come for free.** libvirt already stores "changes after shutdown" as the inactive definition. If `GetXMLDesc(INACTIVE)` differs from the live XML on anything except runtime-only parts (`pending_changes` in `vc-xml` has the list) and what only describes the VM (title, description and `<metadata>`), the VM has pending changes, and the diff is exactly what the "Pending changes" sheet (mockup 06d) shows.
 
+**Changes made outside.** The same comparison also finds what another program changed only in the running VM, which doesn't wait for anything. libvirt doesn't tell the two apart, so the sync thread compares with the state from before (`outside.rs`): if the stored definition changed, the difference waits. If only the running VM did, it goes to `DomainState::outside`. That survives suspending to disk, but not a new start. When the app opens and finds a difference in a VM that runs already, it can't know, so only cables and the discs in drives count as outside. `DomainEdit` shows these changes and leaves them out when it stores the rest. Changes such as `virsh domif-setlink` have no event, so the settings read the VM again when they open and when their window gets the focus.
+
 ### 4.5 Connections, auth and reconnect
 
 - **Local:** `qemu:///system` and `qemu:///session` open at startup on a worker. If access is denied, the error is mapped to the "not in the libvirt group" message from doc 02 with its fix-it link. Polkit prompts appear through the desktop's own agent.
@@ -383,7 +385,7 @@ Two layers, with a strict one-way flow.
 
 ### 5.1 Core state (in the provider crates, plain Rust)
 
-Each provider connection keeps its own cache and sends generic `VmSummary` updates. For libvirt the cache holds `DomainState { uuid, name, title, run_state, reason, persistent, autostart, has_managed_save, live: DomainDef, inactive: DomainDef, pending, agent_connected, … }`, and the same for networks, pools, volumes, snapshots. It emits `ModelUpdate::{Added, Changed, Removed, Rebooted}` messages. `Rebooted` is for a VM that restarted without turning off, which its state doesn't show. Snapshot trees are read on demand (when the Snapshots tab opens) and refreshed on snapshot-related events.
+Each provider connection keeps its own cache and sends generic `VmSummary` updates. For libvirt the cache holds `DomainState { uuid, name, title, run_state, reason, persistent, autostart, has_managed_save, live: DomainDef, inactive: DomainDef, pending, outside, agent_connected, … }`, and the same for networks, pools, volumes, snapshots. It emits `ModelUpdate::{Added, Changed, Removed, Rebooted}` messages. `Rebooted` is for a VM that restarted without turning off, which its state doesn't show. Snapshot trees are read on demand (when the Snapshots tab opens) and refreshed on snapshot-related events.
 
 ### 5.2 View-models (in the app, GObjects)
 

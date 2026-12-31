@@ -36,6 +36,8 @@
 .status-dot.running { background: var(--success-bg-color); }
 .status-dot.paused { background: var(--warning-bg-color); }
 .status-dot.suspended { background: var(--accent-bg-color); }
+/* Not one of the colors that the states and waiting changes have. */
+.status-dot.outside { background: #a855c0; }
 .status-dot.crashed { background: var(--error-bg-color); }
 .status-dot.off {
   min-width: 6px;

@@ -17,11 +17,12 @@ use virt::sys;
 use virtual_commando_core::{ErrorKind, FixIt, VcError, VmId};
 use virtual_commando_xml::{
     AppData, Change, Conflict, DeviceRef, DiskSource, DomainDef, Element, Firmware, Item,
-    VolumeDef, diff, match_devices, merge, new_nvram_file, pending_changes, undo_all,
+    VolumeDef, diff, match_devices, merge, new_nvram_file, pending_changes, undo, undo_all,
 };
 
 use crate::domain::{DomainState, definition, has_managed_save, lookup, pending};
 use crate::error::{FIX_SETTINGS, detail, from_virt};
+use crate::outside::{missing_parts, other_parts, same_parts};
 use crate::rename::{renamed_since, renamed_so_far};
 
 const LIVE: u32 = sys::VIR_DOMAIN_AFFECT_LIVE;
@@ -31,7 +32,12 @@ const CONFIG: u32 = sys::VIR_DOMAIN_AFFECT_CONFIG;
 /// one.
 #[derive(Clone, Debug)]
 pub struct DomainEdit {
+    /// The stored definition.
     base: DomainDef,
+    /// The same with what another program changed only in the running VM.
+    shown: DomainDef,
+    /// Those changes, as in `DomainState`.
+    outside: Vec<Change>,
     /// Change this one.
     pub definition: DomainDef,
     /// Have libvirt refuse settings that it does not know. Without this, it
@@ -58,6 +64,8 @@ impl DomainEdit {
     pub(crate) fn new(base: DomainDef) -> Self {
         Self {
             definition: base.clone(),
+            shown: base.clone(),
+            outside: Vec::new(),
             base,
             validate: true,
             keep: Vec::new(),
@@ -83,6 +91,7 @@ impl DomainEdit {
         let so_far = renamed_so_far();
         for files in renamed_since(self.renamed, self.base.uuid()) {
             files.replace_in(&mut self.base);
+            files.replace_in(&mut self.shown);
             files.replace_in(&mut self.definition);
             for (_, source, _) in &mut self.disk_sizes {
                 source
@@ -94,10 +103,12 @@ impl DomainEdit {
         // Names that were edited as XML stay, and `apply` says if they clash.
         if self.definition.title() == self.base.title() {
             self.base.set_title(saved.title());
+            self.shown.set_title(saved.title());
             self.definition.set_title(saved.title());
         }
         if self.definition.name() == self.base.name() {
             self.base.set_name(saved.name());
+            self.shown.set_name(saved.name());
             self.definition.set_name(saved.name());
         }
         // The app itself changes what waits in the same way.
@@ -107,7 +118,7 @@ impl DomainEdit {
             (names, data.rename_files, data.keep_files)
         };
         if waiting(&self.definition) == waiting(&self.base) {
-            for definition in [&mut self.base, &mut self.definition] {
+            for definition in [&mut self.base, &mut self.shown, &mut self.definition] {
                 let mut data = definition.app_data();
                 (
                     (data.pending_rename, data.pending_file_name),
@@ -120,14 +131,115 @@ impl DomainEdit {
         old != (self.base.clone(), self.definition.clone())
     }
 
-    /// The definition that the edit started from.
+    /// The definition that the edit started from. It has what another program
+    /// changed only in the running VM.
     pub fn original(&self) -> &DomainDef {
+        &self.shown
+    }
+
+    /// The stored definition from then, which the VM starts with next time.
+    pub fn saved(&self) -> &DomainDef {
         &self.base
+    }
+
+    /// Shows what another program changed only in the running VM as if it was
+    /// stored. Applying does not store it. Call it before changing anything.
+    pub fn show_outside(&mut self, state: &DomainState) {
+        let Some(running) = &state.running else {
+            return;
+        };
+        self.outside.clone_from(&state.outside);
+        // A device that is only stored stays, or it could not be changed.
+        let shown = state.outside.iter().filter(|it| !it.is_added_device());
+        let shown: Vec<_> = shown.cloned().collect();
+        undo_all(running, &mut self.shown, |definition| {
+            same_parts(pending_changes(running, definition), &shown)
+        });
+        self.definition = self.shown.clone();
+    }
+
+    /// What another program changed only in the running VM. The new places of
+    /// the devices are those in `definition`. A removed device looks like a
+    /// new one here, because it is only stored.
+    pub fn outside_changes(&self) -> Vec<Change> {
+        let gone = self.outside.iter().filter(|it| it.is_added_device());
+        let place = |from: &DomainDef, change: &Change| match &change.item {
+            Item::Device {
+                old,
+                new: Some(new),
+            } => {
+                let pairs = match_devices(from, &self.definition);
+                partner(&pairs, new).map(|new| Item::Device {
+                    old: old.clone(),
+                    new: Some(new),
+                })
+            }
+            Item::Device { .. } => None,
+            item => Some(item.clone()),
+        };
+        let mut changes = Vec::new();
+        for (from, change) in diff(&self.base, &self.shown)
+            .iter()
+            .map(|change| (&self.shown, change))
+            .chain(gone.map(|change| (&self.base, change)))
+        {
+            if let Some(item) = place(from, change) {
+                let values = change.values.clone();
+                changes.push(Change { item, values });
+            }
+        }
+        changes
+    }
+
+    /// `definition` without what was only changed in the running VM, unless
+    /// the user changed that too.
+    pub(crate) fn to_store(&self) -> DomainDef {
+        let outside = diff(&self.base, &self.shown);
+        let mut definition = self.definition.clone();
+        undo_all(&self.base, &mut definition, |definition| {
+            same_parts(diff(&self.base, definition), &outside)
+        });
+        definition
+    }
+
+    /// The running VM without what the user took back of the changes by
+    /// another program. The stored definition has the old values already.
+    pub(crate) fn without_taken_back(&self, live: &DomainDef) -> DomainDef {
+        let mut wanted = live.clone();
+        let outside = diff(&self.base, &self.shown);
+        let in_live = match_devices(&self.shown, live);
+        let left = diff(&self.base, &self.definition);
+        for mut change in missing_parts(&outside, &left) {
+            if let Item::Device { new, .. } = &mut change.item {
+                let place = new.as_ref().and_then(|new| partner(&in_live, new));
+                if place.is_none() {
+                    continue;
+                }
+                *new = place;
+            }
+            undo(&self.base, &mut wanted, &change, None);
+        }
+        let in_definition = match_devices(&self.shown, &self.definition);
+        let mut removed: Vec<_> = outside
+            .iter()
+            .filter_map(|change| match &change.item {
+                Item::Device { old: None, new } => new.as_ref(),
+                _ => None,
+            })
+            .filter(|new| partner(&in_definition, new).is_none() && !self.keep.contains(new))
+            .filter_map(|new| partner(&in_live, new))
+            .collect();
+        // From the end, so that the other places stay right.
+        removed.sort_by_key(|device| std::cmp::Reverse(device.index));
+        for device in &removed {
+            wanted.remove_device(device);
+        }
+        wanted
     }
 
     /// What is different so far, apart from disk sizes.
     pub fn changes(&self) -> Vec<Change> {
-        diff(&self.base, &self.definition)
+        diff(&self.shown, &self.definition)
     }
 
     /// Leaves a removed device in the running VM until that shuts down.
@@ -241,8 +353,8 @@ impl DomainEdit {
         let (Some(running), true) = (&state.running, state.persistent) else {
             return Vec::new();
         };
-        let mut changes = pending_changes(running, definition);
-        let base = match_devices(&self.base, running);
+        let mut changes = other_parts(pending_changes(running, definition), &state.outside);
+        let base = match_devices(&self.shown, running);
         changes.retain(|change| {
             // It did not work before, and applying does not try it again.
             let waits_already = state.pending.iter().any(|pending| {
@@ -355,7 +467,7 @@ pub fn apply(connect: &Connect, id: &VmId, edit: &DomainEdit) -> Result<ApplyRep
     let mut edit = edit.clone();
     edit.follow_rename(&current);
     let edit = &edit;
-    let wanted = merge(&edit.base, &edit.definition, &current).map_err(conflict)?;
+    let wanted = merge(&edit.base, &edit.to_store(), &current).map_err(conflict)?;
     check_identity(&current, &wanted)?;
     let changes = diff(&current, &wanted);
     let active = domain.is_active().map_err(virt)?;
@@ -396,6 +508,10 @@ pub fn apply(connect: &Connect, id: &VmId, edit: &DomainEdit) -> Result<ApplyRep
             vec![Outcome::Applied; changes.len()]
         }
     };
+    let mut changes: Vec<_> = changes.into_iter().zip(outcomes).collect();
+    if active && persistent {
+        changes.extend(take_back(&domain, edit));
+    }
     let disks = edit
         .disk_sizes
         .iter()
@@ -405,10 +521,35 @@ pub fn apply(connect: &Connect, id: &VmId, edit: &DomainEdit) -> Result<ApplyRep
             (target.clone(), outcome)
         })
         .collect();
-    Ok(ApplyReport {
-        changes: changes.into_iter().zip(outcomes).collect(),
-        disks,
-    })
+    Ok(ApplyReport { changes, disks })
+}
+
+/// Takes back what another program changed only in the running VM, as far as
+/// the user wants that.
+fn take_back(domain: &Domain, edit: &DomainEdit) -> Vec<(Change, Outcome)> {
+    if edit.outside.is_empty() {
+        return Vec::new();
+    }
+    let before = match definition(domain, sys::VIR_DOMAIN_XML_SECURE) {
+        Ok(before) => before,
+        // The rest is stored already, and this still shows as different.
+        Err(error) => {
+            let error = VcError::from(error);
+            tracing::warn!("Could not read what other programs changed: {error}");
+            return Vec::new();
+        }
+    };
+    let after = edit.without_taken_back(&before);
+    let changes = diff(&before, &after);
+    let live = Live {
+        domain,
+        before: &before,
+        wanted: &after,
+        stored: &after,
+        keep: &[],
+    };
+    let outcomes = live.apply(&changes);
+    changes.into_iter().zip(outcomes).collect()
 }
 
 /// Changes the devices of a running VM right away, and its stored definition
@@ -745,7 +886,7 @@ fn after_storing(
             return vec![Outcome::NextStart(reason); changes.len()];
         }
     };
-    let keep: Vec<_> = match_devices(&edit.base, current)
+    let keep: Vec<_> = match_devices(&edit.shown, current)
         .into_iter()
         .filter(|(base, _)| base.as_ref().is_some_and(|base| edit.keep.contains(base)))
         .filter_map(|(_, current)| current)
