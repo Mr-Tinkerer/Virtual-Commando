@@ -28,6 +28,27 @@
   padding: 0;
 }
 
+.dragged-vm {
+  padding: 6px 12px 6px 6px;
+  border-radius: 9px;
+  background: var(--popover-bg-color);
+  color: var(--popover-fg-color);
+}
+/* VMs that are selected with Shift or Ctrl. */
+.library-tree.picked > row:selected,
+.library-tree.picked > row:selected:hover,
+.library-tree.picked > row:selected:active {
+  background: #15539e;
+  color: white;
+}
+.library-tree.picked > row:selected .dimmed { opacity: 0.8; }
+/* Where a dragged VM would go. */
+sidebar-row:drop(active) {
+  border-radius: 6px;
+  background: alpha(var(--accent-bg-color), 0.25);
+  box-shadow: 0 0 0 2px var(--accent-bg-color);
+}
+
 .status-dot {
   min-width: 10px;
   min-height: 10px;
@@ -36,6 +57,8 @@
 .status-dot.running { background: var(--success-bg-color); }
 .status-dot.paused { background: var(--warning-bg-color); }
 .status-dot.suspended { background: var(--accent-bg-color); }
+/* Not one of the colors that the states and waiting changes have. */
+.status-dot.outside { background: #a855c0; }
 .status-dot.crashed { background: var(--error-bg-color); }
 .status-dot.off {
   min-width: 6px;
@@ -239,6 +262,10 @@ row.read-only .suffixes {
 }
 .console-cover {
   color: white;
+}
+.console-cover progressbar > text {
+  color: white;
+  opacity: 1;
 }
 .console-cover.dim {
   background: rgb(0 0 0 / 60%);

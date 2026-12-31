@@ -125,6 +125,7 @@ struct HostState {
     files: BTreeMap<VmId, DeletePlan>,
     addresses: BTreeMap<VmId, GuestAddresses>,
     activity: DeviceActivity,
+    save_progress: Option<f64>,
     /// Opens the displays of the VMs, if a test has any.
     display: Option<OpenFd>,
     deleted: Vec<VmFile>,
@@ -235,6 +236,11 @@ impl FakeConnection {
     /// Of every VM.
     pub fn set_activity(&self, activity: DeviceActivity) {
         self.host.lock().activity = activity;
+    }
+
+    /// Of every VM.
+    pub fn set_save_progress(&self, fraction: Option<f64>) {
+        self.host.lock().save_progress = fraction;
     }
 
     /// What the consoles of all VMs talk to from now on.
@@ -519,6 +525,12 @@ impl Connection for FakeConnection {
         let result = self.check_vm(vm);
         let activity = self.host.lock().activity.clone();
         Box::pin(ready(result.map(|_| activity)))
+    }
+
+    fn save_progress(&self, vm: &VmId) -> BoxFuture<'static, Result<Option<f64>, VcError>> {
+        let result = self.check_vm(vm);
+        let progress = self.host.lock().save_progress;
+        Box::pin(ready(result.map(|_| progress)))
     }
 
     fn host_info(&self) -> BoxFuture<'static, Result<HostInfo, VcError>> {

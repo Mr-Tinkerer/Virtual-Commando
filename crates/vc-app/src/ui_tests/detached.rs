@@ -6,7 +6,9 @@
 
 use std::cell::Cell;
 
+use super::vm_actions::entries;
 use super::*;
+use crate::library::Status;
 use crate::tab::VcTab;
 
 fn app_with_vms() -> (App, VmId, VmId) {
@@ -51,6 +53,99 @@ fn detached(app: &App) -> Vec<VcMainView> {
 fn saved_tabs() -> Vec<String> {
     let tabs = settings::app().strv("open-tabs");
     tabs.iter().map(|tab| tab.to_string()).collect()
+}
+
+#[gtk::test]
+fn the_menu_of_a_tab_is_about_its_vm() {
+    let (app, web, _) = app_with_vms();
+    let tab_view = app.view.imp().tab_view.get();
+    let labels = |title: &str| {
+        let page = page(&app.view, title);
+        tab_view.emit_by_name::<()>("setup-menu", &[&Some(&page)]);
+        let labels = entries(&tab_view.menu_model().unwrap());
+        tab_view.emit_by_name::<()>("setup-menu", &[&None::<adw::TabPage>]);
+        labels
+    };
+    let of_vm = [
+        "Power",
+        "Settings",
+        "Snapshots",
+        "Detach Tab",
+        "Close Tab",
+        "Close Others",
+        "Close All",
+    ];
+    assert_eq!(labels("web"), of_vm);
+    let vm = app.connection.vm(&web).unwrap();
+    let menu = gio::Menu::new();
+    crate::vm_actions::fill_tab_menu(&menu, &vm);
+    let power = entries(&menu.item_link(0, "submenu").unwrap());
+    assert_eq!(power[..3], ["Pause", "Shut Down", "Reboot"]);
+    assert_eq!(labels("Home"), of_vm[3..]);
+    assert_eq!(labels("mail"), of_vm);
+
+    // It is not the one in front.
+    assert_eq!(app.tabs(), ["Home", "web", "mail*"]);
+    choose(&app.view, "web", "tab-vm.pause");
+    wait_until(|| vm.status() == Status::Paused);
+    assert_eq!(app.tabs(), ["Home", "web", "mail*"]);
+
+    choose(&app.view, "web", "tab-vm.snapshots");
+    assert_eq!(app.tabs(), ["Home", "web*", "mail"]);
+    let vm_page = app.view.current_tab().unwrap().vm_page().unwrap();
+    assert_eq!(vm_page.visible_view().as_deref(), Some("snapshots"));
+
+    // Apply & Reboot does this.
+    app.view.open(Node::Home, true);
+    app.view.open_vm_at(&vm, "console");
+    assert_eq!(app.tabs(), ["Home", "web*", "mail"]);
+    assert_eq!(vm_page.visible_view().as_deref(), Some("console"));
+}
+
+#[gtk::test]
+fn the_other_tabs_or_all_close_at_once() {
+    let (app, web, mail) = app_with_vms();
+    app.view.open(Node::Logs, true);
+    let is_enabled = |title: &str, action: &str| {
+        let page = page(&app.view, title);
+        let tab_view = app.view.imp().tab_view.get();
+        tab_view.emit_by_name::<()>("setup-menu", &[&Some(&page)]);
+        app.view.imp().tab_actions.is_action_enabled(action)
+    };
+    // Home always stays.
+    choose(&app.view, "web", "tab.close-others");
+    assert_eq!(app.tabs(), ["Home", "web*"]);
+    assert!(!is_enabled("web", "close-others") && is_enabled("web", "close-all"));
+    assert!(is_enabled("Home", "close-others") && !is_enabled("Home", "close"));
+    choose(&app.view, "Home", "tab.close-all");
+    assert_eq!(app.tabs(), ["Home*"]);
+    assert!(!is_enabled("Home", "close-others") && !is_enabled("Home", "close-all"));
+
+    // Notes that are not saved still ask, one after the other.
+    let mut notes = Vec::new();
+    for id in [&web, &mail] {
+        app.view.open(app.vm(id), true);
+        app.run("win.show-details");
+        let group = app.view.current_tab().unwrap().vm_page().unwrap().notes();
+        group.imp().edit.emit_clicked();
+        group.imp().text.buffer().set_text("My own");
+        notes.push(group);
+    }
+    app.view.open(Node::Logs, true);
+    choose(&app.view, "Home", "tab.close-all");
+    assert_eq!(app.tabs(), ["Home", "web*", "mail"]);
+    let answer = |answer: &str| {
+        let dialog = app.dialog().and_downcast::<adw::AlertDialog>();
+        let dialog = dialog.expect("a question");
+        dialog.emit_by_name::<()>("response", &[&answer]);
+        dialog.force_close();
+        settle();
+    };
+    answer("discard");
+    assert_eq!(app.tabs(), ["Home", "mail*"]);
+    answer("cancel");
+    assert_eq!(app.tabs(), ["Home", "mail*"]);
+    assert!(notes[1].has_changes() && app.dialog().is_none());
 }
 
 #[gtk::test]

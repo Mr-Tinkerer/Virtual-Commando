@@ -9,8 +9,10 @@ use virtual_commando_core::{
 };
 
 use super::*;
+use crate::group_actions::{self, VmGroup};
 use crate::library::{Status, VcVm, Work};
 use crate::rename_dialog::VcRenameDialog;
+use crate::sidebar_row::VcSidebarRow;
 use crate::{rename_dialog, restart, settings, vm_actions};
 
 /// An app with one VM, whose tab is open.
@@ -48,7 +50,7 @@ fn check_buttons(widget: &gtk::Widget) -> Vec<gtk::CheckButton> {
 }
 
 /// The labels in a menu, with those of its sections.
-fn entries(menu: &impl IsA<gio::MenuModel>) -> Vec<String> {
+pub fn entries(menu: &impl IsA<gio::MenuModel>) -> Vec<String> {
     let mut found = Vec::new();
     for index in 0..menu.n_items() {
         if let Some(label) = menu.item_attribute_value(index, "label", None) {
@@ -181,12 +183,18 @@ fn a_host_without_an_action_greys_it_out() {
 fn the_menu_shows_what_fits_the_state() {
     let (app, vm) = app_with_vm(VmState::Off, FakeProvider::full_capabilities());
     let menu = |is_open| entries(&vm_actions::menu(&vm, &app.view, is_open));
-    assert_eq!(menu(false)[..2], ["Open in New Tab", "Start"]);
+    let power = || {
+        let menu = vm_actions::menu(&vm, &app.view, false);
+        let section = menu.item_link(1, "section").unwrap();
+        entries(&section.item_link(0, "submenu").unwrap())
+    };
+    assert_eq!(menu(false)[..3], ["Open in New Tab", "Power", "Settings"]);
+    assert_eq!(power(), ["Start"]);
     // Its tab has the power buttons next to the menu.
     assert_eq!(menu(true)[0], "Settings");
     app.host.change_vm(&vm.id(), |vm| vm.has_saved_state = true);
     wait_until(|| vm.status() == Status::Suspended);
-    assert_eq!(menu(false)[1..3], ["Restore", "Discard Saved State"]);
+    assert_eq!(power(), ["Restore", "Discard Saved State"]);
 }
 
 fn details(app: &App) -> crate::vm_details::VcVmDetails {
@@ -634,13 +642,274 @@ fn vms_move_between_folders() {
     app.vm_action("move-to-new-folder").activate(None);
     settle();
     let dialog = app.dialog().and_downcast::<adw::AlertDialog>().unwrap();
-    assert!(!dialog.is_response_enabled("create"));
+    assert!(!dialog.is_response_enabled("go"));
     let name = dialog.extra_child().unwrap().first_child();
     let name = name.and_downcast::<adw::EntryRow>().unwrap();
     name.set_text(" Lab ");
-    assert!(dialog.is_response_enabled("create"));
-    answer(&app, "create");
+    assert!(dialog.is_response_enabled("go"));
+    answer(&app, "go");
     wait_until(|| folder().as_deref() == Some("Lab"));
+}
+
+/// A VM that was added while the app runs.
+fn arrived(app: &App, id: &VmId) -> VcVm {
+    wait_until(|| app.connection.vm(id).is_some());
+    app.connection.vm(id).unwrap()
+}
+
+/// The row of the sidebar with this title.
+fn sidebar_row(app: &App, title: &str) -> VcSidebarRow {
+    fn find(widget: &gtk::Widget, title: &str) -> Option<VcSidebarRow> {
+        if let Some(row) = widget.downcast_ref::<VcSidebarRow>() {
+            return Some(row.clone()).filter(|row| texts(row).iter().any(|text| text == title));
+        }
+        let mut child = widget.first_child();
+        while let Some(widget) = child {
+            if let Some(row) = find(&widget, title) {
+                return Some(row);
+            }
+            child = widget.next_sibling();
+        }
+        None
+    }
+    let sidebar = app.view.imp().sidebar.get();
+    wait_until(|| find(sidebar.upcast_ref(), title).is_some());
+    find(sidebar.upcast_ref(), title).unwrap()
+}
+
+/// Drags can't be made up here, so this calls what comes after one.
+#[gtk::test]
+fn a_vm_can_be_dropped_on_a_folder() {
+    let (app, vm) = app_with_vm(VmState::Off, FakeProvider::full_capabilities());
+    let mail = app.host.add_vm("mail", VmState::Off);
+    app.host
+        .change_vm(&mail, |vm| vm.folder = Some("Work".into()));
+    let folder = || vm.with(|vm| vm.folder.clone());
+    let mail = arrived(&app, &mail);
+
+    assert!(
+        !sidebar_row(&app, "Work").take(std::slice::from_ref(&mail)),
+        "it is there"
+    );
+    assert!(!sidebar_row(&app, "Networks").take(std::slice::from_ref(&vm)));
+    assert!(sidebar_row(&app, "Work").take(std::slice::from_ref(&vm)));
+    wait_until(|| folder().as_deref() == Some("Work"));
+    // The connection stands for no folder, and a VM for its own.
+    let connection = app.connection.label();
+    assert!(sidebar_row(&app, &connection).take(std::slice::from_ref(&vm)));
+    wait_until(|| folder().is_none() && vm.busy().is_none());
+    assert!(sidebar_row(&app, "mail").take(std::slice::from_ref(&vm)));
+    wait_until(|| folder().as_deref() == Some("Work"));
+
+    let busy = vm.mark_busy("Busy…".into());
+    assert!(!sidebar_row(&app, &connection).take(std::slice::from_ref(&vm)));
+    drop(busy);
+}
+
+#[gtk::test]
+fn a_folder_turns_off_all_of_its_vms() {
+    let (app, web) = app_with_vm(VmState::Running, FakeProvider::full_capabilities());
+    let ids = [
+        app.host.add_vm("mail", VmState::Running),
+        app.host.add_vm("old", VmState::Off),
+        app.host.add_vm("other", VmState::Running),
+    ];
+    for id in [&web.id(), &ids[0], &ids[1]] {
+        app.host.change_vm(id, |vm| vm.folder = Some("Work".into()));
+    }
+    let [mail, old, other] = ids.map(|id| arrived(&app, &id));
+    let actions = || {
+        settle();
+        let folder = sidebar_row(&app, "Work").group().unwrap();
+        assert_eq!(folder.vms.len(), 3);
+        group_actions::actions(&folder, &app.view)
+    };
+    wait_until(|| {
+        [&web, &old]
+            .iter()
+            .all(|vm| vm.with(|vm| vm.folder.is_some()))
+    });
+    let all_are = |status: Status| {
+        let vms = [&web, &mail];
+        wait_until(|| {
+            vms.iter()
+                .all(|vm| vm.status() == status && vm.busy().is_none())
+        });
+        assert_eq!(
+            (old.status(), other.status()),
+            (Status::Off, Status::Running)
+        );
+    };
+    let start = || {
+        for vm in [&web, &mail] {
+            vm_actions::run(&app.view, vm);
+        }
+        all_are(Status::Running);
+    };
+
+    actions().activate_action("shut-down", None);
+    all_are(Status::Off);
+    wait_until(|| has_text(&app.view, "Asked 2 VMs to shut down"));
+    // Nothing is left to do.
+    for name in ["shut-down", "reboot", "save", "force-off", "force-reset"] {
+        assert!(!actions().is_action_enabled(name), "{name}");
+    }
+    start();
+    actions().activate_action("save", None);
+    all_are(Status::Suspended);
+    start();
+
+    // One question for all, which names them.
+    actions().activate_action("force-off", None);
+    settle();
+    let question = app.dialog().expect("the question");
+    wait_until(|| has_text(&question, "Force Off 2 VMs?"));
+    assert!(
+        texts(&question)
+            .iter()
+            .any(|text| text.ends_with("\nmail, web"))
+    );
+    answer(&app, "cancel");
+    all_are(Status::Running);
+    actions().activate_action("force-off", None);
+    settle();
+    answer(&app, "go");
+    all_are(Status::Off);
+}
+
+/// Selects the rows from the first VM to the last, as Shift does.
+fn select(app: &App, first: &str, last: &str) {
+    let sidebar = app.view.imp().sidebar.get();
+    let selection = sidebar.imp().selection.get().unwrap();
+    let position = |name: &str| {
+        let rows = items::<glib::Object>(selection);
+        let position = rows.iter().position(|row| {
+            let row = row.downcast_ref::<gtk::TreeListRow>().unwrap();
+            let item = row.item().and_downcast::<crate::library::VcTreeItem>();
+            matches!(item.unwrap().node(), Node::Vm(vm) if vm.display_name() == name)
+        });
+        position.expect("the row") as u32
+    };
+    let (first, last) = (position(first), position(last));
+    selection.select_range(first, last - first + 1, true);
+    settle();
+}
+
+#[gtk::test]
+fn selected_vms_are_used_together() {
+    let (app, web) = app_with_vm(VmState::Off, FakeProvider::full_capabilities());
+    let [a, b] = ["a", "b"].map(|name| {
+        let id = app.host.add_vm(name, VmState::Off);
+        arrived(&app, &id)
+    });
+    sidebar_row(&app, "a");
+    settle();
+    let group = |title: &str| sidebar_row(&app, title).group();
+    let run = |group: &VmGroup, action: &str| {
+        let actions = group_actions::actions(group, &app.view);
+        assert!(actions.is_action_enabled(action), "{action}");
+        actions.activate_action(action, None);
+        settle();
+    };
+    let folders = || [&a, &b, &web].map(|vm| vm.with(|vm| vm.folder.clone().unwrap_or_default()));
+    let tabs = app.tabs();
+
+    assert!(group("a").is_none());
+    let sidebar = app.view.imp().sidebar.get();
+    let is_blue = || sidebar.imp().list.has_css_class("picked");
+    assert!(!is_blue());
+    select(&app, "a", "b");
+    assert_eq!(app.tabs(), tabs, "only a single one opens");
+    assert!(is_blue());
+    // A new row does not end it.
+    let late = app.host.add_vm("late", VmState::Off);
+    arrived(&app, &late);
+    sidebar_row(&app, "late");
+    settle();
+    let both = group("a").expect("the selected ones");
+    assert_eq!(both.vms, [a.clone(), b.clone()]);
+    assert!(both.folder.is_none() && group("web").is_none());
+    assert_eq!(
+        entries(&group_actions::menu(&both)),
+        ["2 VMs", "Power", "Group in New Folder…", "Move to Folder"]
+    );
+
+    run(&both, "start");
+    let both_are = |status: Status| {
+        wait_until(|| {
+            [&a, &b]
+                .iter()
+                .all(|vm| vm.status() == status && vm.busy().is_none())
+        });
+    };
+    both_are(Status::Running);
+    // Start also goes on with those that are not off.
+    run(&both, "save");
+    both_are(Status::Suspended);
+    run(&both, "start");
+    both_are(Status::Running);
+    assert!(!group_actions::actions(&both, &app.view).is_action_enabled("start"));
+    assert_eq!(web.status(), Status::Off);
+
+    let name = |name: &str| {
+        let dialog = app.dialog().and_downcast::<adw::AlertDialog>().unwrap();
+        let row = dialog.extra_child().unwrap().first_child();
+        let row = row.and_downcast::<adw::EntryRow>().unwrap();
+        assert!(!dialog.is_response_enabled("go"));
+        row.set_text(name);
+        assert!(dialog.is_response_enabled("go"));
+        answer(&app, "go");
+    };
+    run(&both, "move-to-new-folder");
+    name("Lab");
+    wait_until(|| folders() == ["Lab", "Lab", ""]);
+    let lab = group("Lab").expect("the folder");
+    assert_eq!(
+        entries(&group_actions::menu(&lab)),
+        ["Power", "Rename…", "Ungroup"]
+    );
+    run(&lab, "rename");
+    name("Work");
+    wait_until(|| folders() == ["Work", "Work", ""]);
+    // From Home over the connection and the folder, but only the VMs count.
+    let selection = sidebar.imp().selection.get().unwrap();
+    selection.select_range(0, selection.n_items(), true);
+    assert_eq!(sidebar.selected_vms().len(), 4);
+    assert_eq!(selection.selection().size(), 4);
+    // Without any VM, it goes back to the current tab.
+    selection.select_range(0, 3, true);
+    assert_eq!(sidebar.selected_key(), Some(Node::Vm(web.clone()).key()));
+    assert!(!is_blue());
+    assert_eq!(app.tabs(), tabs);
+    run(&group("Work").unwrap(), "ungroup");
+    wait_until(|| folders() == ["", "", ""]);
+
+    settle();
+    select(&app, "a", "web");
+    let all = group("web").unwrap();
+    assert_eq!(all.vms.len(), 4);
+    app.host
+        .change_vm(&late, |vm| vm.folder = Some("Old".into()));
+    assert!(sidebar_row(&app, "Old").take(&all.vms));
+    wait_until(|| folders() == ["Old", "Old", "Old"]);
+}
+
+#[gtk::test]
+fn the_vms_of_a_folder_fail_together() {
+    let (app, web) = app_with_vm(VmState::Running, FakeProvider::full_capabilities());
+    let mail = app.host.add_vm("mail", VmState::Running);
+    let mail = arrived(&app, &mail);
+    let folder = VmGroup {
+        folder: None,
+        vms: vec![mail.clone(), web.clone()],
+    };
+    let actions = group_actions::actions(&folder, &app.view);
+    // They go away right before the click.
+    app.host.remove_vm(&mail.id());
+    app.host.remove_vm(&web.id());
+    actions.activate_action("shut-down", None);
+    wait_until(|| has_text(&app.window, "Could Not Shut Down “mail”, “web”"));
+    assert!(!has_text(&app.view, "Asked 0 VMs to shut down"));
 }
 
 #[gtk::test]

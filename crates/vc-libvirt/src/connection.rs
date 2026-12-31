@@ -18,14 +18,15 @@ use virtual_commando_core::{
     ConsoleSource, DeletePlan, DeviceActivity, ErrorKind, GuestAddresses, HostInfo, ModelUpdate,
     NewName, PowerAction, ProviderId, RenameFile, Time, Uri, VcError, VmFile, VmId, VmSummary,
 };
-use virtual_commando_xml::{DiskFormat, DiskSource, DomainDef, VolumeDef};
+use virtual_commando_xml::{Change, DiskFormat, DiskSource, DomainDef, VolumeDef};
 
 use crate::apply::{self, ApplyReport, DomainEdit};
 use crate::call::Call;
 use crate::delete::source_path;
-use crate::domain::{lookup, power};
+use crate::domain::{lookup, power, stored};
 use crate::error::from_virt;
 use crate::options::{self, DiskSize, HostOptions, PoolOption};
+use crate::past::PastVms;
 use crate::provider::PROVIDER_ID;
 use crate::rename;
 use crate::sync::{Message, Shared, Sync};
@@ -45,6 +46,43 @@ pub struct LibvirtConnection {
     job: Arc<Mutex<()>>,
 }
 
+/// Tells the sync thread what the app changes in the stored definition of a VM,
+/// so that everything else is known to be from another program. It reads the VM
+/// again after that.
+struct OwnChange {
+    connect: Connect,
+    vm: VmId,
+    sync: Sender<Message>,
+    before: Option<DomainDef>,
+}
+
+impl OwnChange {
+    fn start(shared: &Weak<Shared>, connect: &Connect, vm: &VmId, sync: &Sender<Message>) -> Self {
+        if let Some(shared) = shared.upgrade() {
+            let mut changing = shared
+                .changing
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            *changing.entry(vm.clone()).or_default() += 1;
+        }
+        Self {
+            connect: connect.clone(),
+            vm: vm.clone(),
+            sync: sync.clone(),
+            before: stored(connect, vm),
+        }
+    }
+}
+
+impl Drop for OwnChange {
+    /// Also after an error or a panic.
+    fn drop(&mut self) {
+        let change = self.before.take().zip(stored(&self.connect, &self.vm));
+        let message = Message::Changed(self.vm.clone(), change.map(Box::new));
+        let _ = self.sync.send(message);
+    }
+}
+
 impl LibvirtConnection {
     /// Blocks until the host answers and the user has signed in.
     pub(crate) fn open_blocking(uri: Uri, auth: AuthBroker) -> Result<Self, VcError> {
@@ -56,10 +94,16 @@ impl LibvirtConnection {
             connect: Mutex::new(None),
             names: Mutex::default(),
             workers: WorkerPool::new().map_err(thread_error)?,
+            changing: Mutex::default(),
         });
         let (sync, inbox) = mpsc::channel();
         let (sender, updates) = async_channel::unbounded();
-        let worker = Sync::new(Arc::clone(&shared), sender, sync.clone());
+        let worker = Sync::new(
+            Arc::clone(&shared),
+            sender,
+            sync.clone(),
+            PastVms::load(uri.as_str()),
+        );
         // Before anyone else has the connection, so that calls work at once.
         *shared.connect.lock().unwrap() = Some(connect.clone());
         let _ = sync.send(Message::Attach(connect));
@@ -125,6 +169,12 @@ impl LibvirtConnection {
         let _ = self.sync.send(Message::Refresh(vm.clone()));
     }
 
+    /// The user has seen these changes to the stored definition by another
+    /// program, as in `DomainEdit::saved_outside`.
+    pub fn saw_outside(&self, vm: &VmId, changes: Vec<Change>) {
+        let _ = self.sync.send(Message::Seen(vm.clone(), changes));
+    }
+
     /// Adds the VM to what the log says about a call.
     fn about(&self, call: Call, vm: &VmId) -> Call {
         call.vm(self.shared.name_of(vm), vm.as_str())
@@ -144,9 +194,8 @@ impl LibvirtConnection {
         let shared = Arc::downgrade(&self.shared);
         let result = self.shared.workers.change(vm, call, move || {
             with_connect(&shared, |connect| {
-                let result = work(connect, &id);
-                let _ = sync.send(Message::Refresh(id));
-                result
+                let _own = OwnChange::start(&shared, connect, &id, &sync);
+                work(connect, &id)
             })
         });
         Box::pin(result.wait())
@@ -170,9 +219,8 @@ impl LibvirtConnection {
                 let pool = shared.upgrade().ok_or_else(VcError::connection_lost)?;
                 let _held = pool.workers.hold(&id);
                 drop(pool);
-                let result = work(connect, &id, job);
-                let _ = sync.send(Message::Refresh(id));
-                result
+                let _own = OwnChange::start(&shared, connect, &id, &sync);
+                work(connect, &id, job)
             })
         })
     }
@@ -537,6 +585,12 @@ impl Connection for LibvirtConnection {
         let id = vm.clone();
         let call = self.about(Call::poll("read activity"), vm);
         self.call(call, move |connect| manage::device_activity(connect, &id))
+    }
+
+    fn save_progress(&self, vm: &VmId) -> BoxFuture<'static, Result<Option<f64>, VcError>> {
+        let id = vm.clone();
+        let call = self.about(Call::poll("read save progress"), vm);
+        self.call(call, move |connect| manage::save_progress(connect, &id))
     }
 
     fn host_info(&self) -> BoxFuture<'static, Result<HostInfo, VcError>> {

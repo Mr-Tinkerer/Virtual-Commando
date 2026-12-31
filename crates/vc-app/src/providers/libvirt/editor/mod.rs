@@ -18,6 +18,7 @@ mod machine;
 mod monitor;
 mod network;
 mod other;
+mod outside;
 mod sound;
 mod storage;
 #[cfg(test)]
@@ -35,7 +36,7 @@ use adw::subclass::prelude::*;
 use gettextrs::{gettext, ngettext};
 use gtk::{CompositeTemplate, glib};
 use tracing::{Instrument, Span};
-use virtual_commando_core::{GuestAddresses, PowerAction, VcError};
+use virtual_commando_core::{ErrorKind, GuestAddresses, PowerAction, VcError};
 use virtual_commando_libvirt::{
     ApplyReport, DiskSize, DomainEdit, DomainState, HostOptions, LibvirtConnection, Outcome,
     PoolOption, can_hot_plug,
@@ -48,6 +49,8 @@ use virtual_commando_xml::{
 use self::changes::{Group, Undo};
 use self::form::Form;
 pub use self::other::usb_label;
+use self::outside::Outside;
+pub use self::outside::has_outside_changes;
 use super::devices::{self, Description};
 use crate::detached::Place;
 use crate::guest_wait::{self, GuestWait, PATIENCE};
@@ -94,6 +97,30 @@ pub enum Mark {
     Changed,
     /// The running VM only gets it after it shuts down.
     Waits,
+    /// Another program changed the saved settings, and that applies already.
+    Outside,
+    /// Another program changed it only in the running VM.
+    OutsideLive,
+    /// Another program changed the saved settings, and the running VM only gets
+    /// it after it shuts down.
+    OutsideWaits,
+}
+
+impl Mark {
+    pub fn is_outside(self) -> bool {
+        matches!(self, Self::Outside | Self::OutsideLive | Self::OutsideWaits)
+    }
+
+    /// `is_new` is the mark for a change by another program that the user has
+    /// not seen yet.
+    fn of(has_unsaved: bool, is_new: Option<Self>, waits: bool) -> Self {
+        match is_new {
+            Some(mark) if !has_unsaved => mark,
+            _ if waits => Self::Waits,
+            _ if has_unsaved => Self::Changed,
+            _ => Self::None,
+        }
+    }
 }
 
 mod imp {
@@ -159,6 +186,8 @@ mod imp {
         pub unsaved: RefCell<Vec<Change>>,
         /// What the VM gets after it shuts down.
         pub waits: RefCell<Vec<Change>>,
+        /// What another program changed only in the running VM.
+        pub outside: Outside,
         pub groups: RefCell<Vec<Group>>,
         /// For going back to them before they are applied.
         pub old_choices: RefCell<Vec<OldChoice>>,
@@ -227,6 +256,7 @@ pub fn open(parent: &gtk::Widget, vm: &VcVm, page: Option<&str>) -> VcHardwareEd
     editor.imp().opened_from.set(Some(parent));
     editor.update_titles();
     editor.read_state();
+    editor.refresh_when_used(parent);
     let page = page.map_or(Page::Overview, Page::from_key);
     editor.imp().page.replace(Some(editor.saved_page(page)));
     watch(vm, "changed", &editor, VcHardwareEditor::vm_changed);
@@ -469,7 +499,10 @@ impl VcHardwareEditor {
     async fn read_edit(&self) -> Result<(), VcError> {
         let imp = self.imp();
         let id = self.vm().id();
-        let edit = self.libvirt(|libvirt| libvirt.edit(&id))?.await?;
+        let mut edit = self.libvirt(|libvirt| libvirt.edit(&id))?.await?;
+        if let Some(state) = &*imp.state.borrow() {
+            edit.show_outside(state);
+        }
         let old = imp.edit.replace(Some(edit));
         imp.old_choices.take();
         let page = imp.page.borrow().clone().unwrap_or(Page::Overview);
@@ -488,6 +521,11 @@ impl VcHardwareEditor {
                 });
                 new.flatten().map(Page::Device)
             }
+            // `saved_page` found it in the saved settings.
+            (Page::Device(device), None) => self
+                .read(|edit| follow(&device, edit.saved(), &edit.definition))
+                .flatten()
+                .map(Page::Device),
             (page, _) => Some(page),
         };
         imp.xml_is_broken.set(false);
@@ -524,7 +562,12 @@ impl VcHardwareEditor {
             return;
         }
         let saved = |state: Option<&DomainState>| state.and_then(|state| state.inactive.clone());
-        let is_same = saved(old.as_ref()) == saved(imp.state.borrow().as_ref());
+        let outside = |state: Option<&DomainState>| state.map(|state| state.outside.clone());
+        let is_same = {
+            let new = imp.state.borrow();
+            let (old, new) = (old.as_ref(), new.as_ref());
+            saved(old) == saved(new) && outside(old) == outside(new)
+        };
         if is_same || self.has_changes() || imp.is_applying.get() {
             // Applying combines both, or says what does not fit together.
             if !self.follow_rename() {
@@ -748,6 +791,9 @@ impl VcHardwareEditor {
             return;
         };
         imp.unsaved.replace(unsaved);
+        if let (Some(edit), Some(state)) = (&mut *imp.edit.borrow_mut(), &*imp.state.borrow()) {
+            edit.follow_known(state);
+        }
         let waits = {
             let state = imp.state.borrow();
             let edit = imp.edit.borrow();
@@ -757,6 +803,7 @@ impl VcHardwareEditor {
             }
         };
         imp.waits.replace(waits);
+        self.look_at_page();
         self.update_list();
         self.update_waiting();
         self.update_buttons();
@@ -863,13 +910,15 @@ impl VcHardwareEditor {
                 .iter()
                 .any(|change| changes::is_on_page(change, page, &definition))
         };
-        if has(&self.imp().waits.borrow()) {
-            Mark::Waits
-        } else if has(&self.imp().unsaved.borrow()) || self.is_growing(page) {
-            Mark::Changed
-        } else {
-            Mark::None
-        }
+        let imp = self.imp();
+        let waits = has(&imp.waits.borrow());
+        let has_unsaved = has(&imp.unsaved.borrow()) || self.is_growing(page);
+        let elsewhere = imp.outside.elsewhere.borrow();
+        let has = |changes: &[Change]| {
+            let mut changes = changes.iter();
+            changes.any(|change| outside::is_here(change, page, &definition))
+        };
+        Mark::of(has_unsaved, elsewhere.mark(has, waits), waits)
     }
 
     fn is_growing(&self, page: &Page) -> bool {
@@ -908,11 +957,15 @@ impl VcHardwareEditor {
         };
         let page = if exists { page } else { Page::Overview };
         let old_page = imp.page.replace(Some(page.clone()));
-        self.select_row();
+        self.look_at_page();
+        self.update_list();
         let title = self.page_title(&page);
         imp.page_title.set_title(&title);
         imp.content_page.set_title(&title);
         let form = Form::new(self);
+        if let Some(text) = self.outside_device(&page) {
+            form.group("", &text);
+        }
         match &page {
             Page::Overview => machine::overview(&form, self),
             Page::Boot => machine::boot(&form, self),
@@ -995,13 +1048,11 @@ impl VcHardwareEditor {
         if matches!(key, form::Key::Vcpus) {
             return self.vcpu_mark(&definition);
         }
-        if key.is_in(&self.imp().waits.borrow(), &definition) {
-            Mark::Waits
-        } else if key.is_in(&self.imp().unsaved.borrow(), &definition) {
-            Mark::Changed
-        } else {
-            Mark::None
-        }
+        let imp = self.imp();
+        let has = |changes: &[Change]| key.is_in(changes, &definition);
+        let waits = has(&imp.waits.borrow());
+        let on_page = imp.outside.on_page.borrow();
+        Mark::of(has(&imp.unsaved.borrow()), on_page.mark(has, waits), waits)
     }
 
     /// The number is part of the same text as the maximum.
@@ -1011,14 +1062,12 @@ impl VcHardwareEditor {
         let running = state.as_ref().and_then(|state| state.running.as_ref());
         let waits = self.imp().waits.borrow();
         let vcpu = form::Key::Setting("vcpu", &[""]);
-        if running.is_some_and(|running| running.vcpus() != count) && vcpu.is_in(&waits, definition)
-        {
-            Mark::Waits
-        } else if self.read(|edit| edit.original().vcpus()) != Some(count) {
-            Mark::Changed
-        } else {
-            Mark::None
-        }
+        let waits = running.is_some_and(|running| running.vcpus() != count)
+            && vcpu.is_in(&waits, definition);
+        let has_unsaved = self.read(|edit| edit.original().vcpus()) != Some(count);
+        let on_page = self.imp().outside.on_page.borrow();
+        let is_new = on_page.mark(|changes| vcpu.is_in(changes, definition), waits);
+        Mark::of(has_unsaved, is_new, waits)
     }
 
     // Devices
@@ -1258,6 +1307,9 @@ impl VcHardwareEditor {
     /// so the window should stay.
     async fn apply(&self) -> bool {
         let imp = self.imp();
+        if self.shows_missing_image() {
+            return false;
+        }
         let Some(edit) = self.read(Clone::clone) else {
             return false;
         };
@@ -1286,6 +1338,30 @@ impl VcHardwareEditor {
             errors::show(self, error);
         }
         result.unwrap_or(false)
+    }
+
+    /// libvirt refuses a hard disk without an image. So this leads to the
+    /// first one, and says whether there is any.
+    fn shows_missing_image(&self) -> bool {
+        let without = |edit: &DomainEdit| {
+            let mut disks = edit.definition.disks();
+            disks.position(|disk| !disk.is_removable() && disk.source().is_none())
+        };
+        let Some(place) = self.read(without).flatten() else {
+            return false;
+        };
+        let page = Page::Device(DeviceRef::new("disk", place));
+        let summary = gettext(
+            "Choose an image for {disk} or create a new one. You can also remove the disk.",
+        )
+        .replace("{disk}", &self.page_title(&page));
+        let imp = self.imp();
+        imp.mode.set_active_name(Some("settings"));
+        self.show_page(page);
+        imp.split_view.set_show_content(true);
+        let error = VcError::new(ErrorKind::InvalidState, summary);
+        errors::show_with_heading(self, &gettext("A Disk Has No Image"), &error);
+        true
     }
 
     async fn read_disk_sizes(&self) {
@@ -1365,6 +1441,8 @@ impl VcHardwareEditor {
         if let Some(view) = self.main_view() {
             restart::restart(&view, self.vm());
             self.force_close();
+            // The user can watch it start there.
+            view.open_vm_at(self.vm(), "console");
         }
     }
 

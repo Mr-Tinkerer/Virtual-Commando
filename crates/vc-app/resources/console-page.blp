@@ -69,6 +69,16 @@ template $VcConsolePage: Adw.Bin {
               max-width-chars: 50;
             }
 
+            ProgressBar cover_bar {
+              width-request: 260;
+              show-text: true;
+              visible: false;
+
+              accessibility {
+                labelled-by: cover_title;
+              }
+            }
+
             Adw.Bin login_place {}
 
             Button cover_button {

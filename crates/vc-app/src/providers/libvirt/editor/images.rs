@@ -125,13 +125,21 @@ fn judge(named: Option<DiskFormat>, found: Option<DiskFormat>, media: bool) -> V
     }
 }
 
-type Picked = Box<dyn Fn(&VcHardwareEditor, Image)>;
+pub enum Choice {
+    /// An image that does not exist yet.
+    New,
+    Existing(Image),
+}
+
+type Picked = Box<dyn Fn(&VcHardwareEditor, Choice)>;
 
 /// The images in all storage pools, which stays up to date while it is open.
 pub struct List {
     editor: glib::WeakRef<VcHardwareEditor>,
     dialog: adw::Dialog,
     page: adw::PreferencesPage,
+    /// Offers a new image. Drives do not have it.
+    create: adw::ActionRow,
     no_pools: adw::PreferencesGroup,
     refresh: gtk::Button,
     pools: RefCell<Vec<Rc<Pool>>>,
@@ -161,12 +169,12 @@ struct Row {
 }
 
 /// Calls `picked` once the user chose something other than `current`. With
-/// `media`, it shows ISO files instead of disk images.
+/// `media`, it shows ISO files instead of disk images, and offers no new one.
 pub fn choose(
     editor: &VcHardwareEditor,
     media: bool,
     current: Option<DiskSource>,
-    picked: impl Fn(&VcHardwareEditor, Image) + 'static,
+    picked: impl Fn(&VcHardwareEditor, Choice) + 'static,
 ) -> Rc<List> {
     let title = if media {
         gettext("Insert Media")
@@ -189,6 +197,18 @@ pub fn choose(
         let name = gettext("In use: {image}").replace("{image}", &name);
         header.set_title_widget(Some(&adw::WindowTitle::new(&title, &name)));
     }
+    let create = adw::ActionRow::builder()
+        .title(gettext("Create New Disk"))
+        .use_markup(false)
+        .activatable(true)
+        .build();
+    create.add_prefix(&gtk::Image::from_icon_name("list-add-symbolic"));
+    create.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+    if !media {
+        let group = adw::PreferencesGroup::new();
+        group.add(&create);
+        page.add(&group);
+    }
     let no_pools = adw::PreferencesGroup::builder()
         .description(gettext("This host has no storage pool that is running."))
         .visible(false)
@@ -205,6 +225,7 @@ pub fn choose(
         editor: editor.downgrade(),
         dialog,
         page,
+        create,
         no_pools,
         refresh,
         pools: RefCell::default(),
@@ -222,6 +243,14 @@ pub fn choose(
     if is_local {
         header.pack_start(&list.browse_button());
     }
+    let weak = Rc::downgrade(&list);
+    list.create.connect_activated(move |_| {
+        let Some(list) = weak.upgrade() else { return };
+        list.dialog.close();
+        if let Some(editor) = list.editor.upgrade() {
+            (list.picked)(&editor, Choice::New);
+        }
+    });
     let weak = Rc::downgrade(&list);
     list.refresh.connect_clicked(move |button| {
         let Some(list) = weak.upgrade() else { return };
@@ -285,7 +314,7 @@ impl List {
         if let Some(editor) = self.editor.upgrade()
             && self.current.as_ref() != Some(&image.source)
         {
-            (self.picked)(&editor, image);
+            (self.picked)(&editor, Choice::Existing(image));
         }
     }
 
@@ -404,6 +433,13 @@ impl List {
             }));
         }
         self.no_pools.set_visible(pools.is_empty());
+        let can_create = options.iter().any(PoolOption::has_files);
+        self.create.set_sensitive(can_create);
+        self.create.set_subtitle(&if can_create {
+            gettext("An empty image in a storage pool")
+        } else {
+            gettext("Needs a running storage pool that is a folder")
+        });
     }
 
     fn show_volumes(
@@ -659,6 +695,10 @@ async fn browse_files(editor: &VcHardwareEditor, media: bool) -> Option<DiskSour
 
 #[cfg(test)]
 impl List {
+    pub fn create_row(&self) -> &adw::ActionRow {
+        &self.create
+    }
+
     pub fn is_loaded(&self) -> bool {
         let pools = self.pools.borrow();
         !pools.is_empty() && pools.iter().all(|pool| pool.was_loaded.get())

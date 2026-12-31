@@ -158,6 +158,28 @@ fn a_crash_and_a_saved_state_are_not_just_off() {
     start(&mut model);
 }
 
+#[test]
+#[ignore = "needs QEMU"]
+fn saving_tells_how_far_it_is() {
+    let vm = TestVm::define();
+    let id = vm.id();
+    vm.0.set_max_memory(1 << 20).unwrap();
+    let (connection, mut model) = connect();
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    let saving = connection.power(&id, PowerAction::Save);
+    let saving = std::thread::spawn(move || block_on(saving));
+    let mut found = Vec::new();
+    while !saving.is_finished() {
+        found.extend(block_on(connection.save_progress(&id)).unwrap());
+    }
+    saving.join().unwrap().unwrap();
+    assert!(!found.is_empty());
+    assert!(found.is_sorted(), "{found:?}");
+    assert!(found.iter().all(|fraction| (0.0..1.0).contains(fraction)));
+    assert_eq!(block_on(connection.save_progress(&id)).unwrap(), None);
+}
+
 /// Tells the panic device that the guest crashed: `mov dx, 0x505`,
 /// `mov al, 1`, `out dx, al`, and then it halts.
 const PANIC_GUEST: [u8; 9] = [0xba, 0x05, 0x05, 0xb0, 0x01, 0xee, 0xf4, 0xeb, 0xfd];
@@ -832,6 +854,141 @@ fn a_device_changes_right_away() {
     // A device that the running VM does not have.
     let change = |vm: &mut DomainDef| vm.interfaces_mut().nth(2).map(drop);
     assert_eq!(now(change).unwrap_err().kind(), ErrorKind::NotFound);
+}
+
+/// What `virsh` changes only in the running VM does not wait for anything.
+#[test]
+#[ignore = "needs QEMU"]
+fn changes_from_outside_are_told_apart() {
+    let images = Images::new();
+    let vm = TestVm::define();
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    let settings = Settings {
+        vm: &vm,
+        connection: Arc::clone(&connection),
+    };
+    settings.edit_now(|vm| {
+        vm.add_disk(Disk::new(DiskDevice::CdRom, DiskBus::Sata, DiskFormat::Raw));
+        let nic = Interface::new(&NicSource::User(UserBackend::Slirp), NicModel::Virtio);
+        vm.add_device(nic.0);
+    });
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+
+    let update = |tag, change: &dyn Fn(&mut Element)| {
+        let mut live = settings.live();
+        let device = live.device_mut(&DeviceRef::new(tag, 0)).unwrap();
+        change(device);
+        let flags = sys::VIR_DOMAIN_AFFECT_LIVE;
+        vm.0.update_device_flags(&device.to_string(), flags)
+            .unwrap();
+        settings.libvirt().refresh(&id);
+    };
+    let outside = |model: &Model| {
+        let state = model.vms[&id].data.get::<DomainState>().unwrap();
+        assert_eq!(state.pending, []);
+        let tags = state.outside.iter().map(|change| change.device_tag());
+        let mut tags: Vec<_> = tags.flatten().map(str::to_owned).collect();
+        tags.sort();
+        tags
+    };
+    let disc = images.file("a.iso");
+    update("interface", &|nic| Interface(nic).set_link_up(false));
+    update("disk", &|disk| Disk(disk).set_source(Some(&disc)));
+    model.wait_for("both changes", |model, _| {
+        outside(model) == ["disk", "interface"]
+    });
+
+    let edit = |model: &Model| {
+        let state = model.vms[&id].data.get::<DomainState>().unwrap();
+        let mut edit = block_on(settings.libvirt().edit(&id)).unwrap();
+        edit.show_outside(state);
+        assert_eq!(edit.waiting(state), []);
+        edit
+    };
+    let apply = |edit| {
+        let report = block_on(settings.libvirt().apply_changes(&id, edit)).unwrap();
+        for (change, outcome) in &report.changes {
+            assert_eq!(*outcome, Outcome::Applied, "{change:?}");
+        }
+        report.changes.len()
+    };
+    let link = |vm: &DomainDef| vm.interfaces().next().unwrap().link_up();
+    let source = |vm: &DomainDef| vm.disks().next().unwrap().source();
+    let saved = || block_on(settings.libvirt().edit(&id)).unwrap().definition;
+
+    // Another change leaves both alone, in the VM and in what is stored.
+    let mut other = edit(&model);
+    assert!(!link(&other.definition));
+    assert_eq!(source(&other.definition), Some(disc.clone()));
+    other.definition.set_description(Some("text"));
+    assert_eq!(apply(other), 1);
+    assert_eq!((link(&settings.live()), link(&saved())), (false, true));
+    assert_eq!(source(&settings.live()), Some(disc.clone()));
+    assert_eq!(source(&saved()), None);
+
+    // Continuing from a saved state is not a new start.
+    block_on(connection.power(&id, PowerAction::Save)).unwrap();
+    model.wait_for_state(&id, VmState::Off);
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    assert_eq!(outside(&model), ["disk", "interface"]);
+
+    // Taking one back only changes the running VM.
+    let mut back = edit(&model);
+    back.definition
+        .interfaces_mut()
+        .next()
+        .unwrap()
+        .set_link_up(true);
+    assert_eq!(apply(back), 1);
+    assert!(link(&settings.live()) && link(&saved()));
+    model.wait_for("only the disc", |model, _| outside(model) == ["disk"]);
+
+    // It is gone after the VM was off.
+    block_on(connection.power(&id, PowerAction::ForceOff)).unwrap();
+    model.wait_for_state(&id, VmState::Off);
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    assert!(outside(&model).is_empty());
+    assert_eq!(source(&settings.live()), None);
+}
+
+/// The app was closed while other programs changed the VM.
+#[test]
+#[ignore = "needs QEMU"]
+fn changes_from_outside_are_found_after_a_restart_of_the_app() {
+    let folder = std::env::temp_dir().join("virtual-commando-test-past");
+    let _ = std::fs::remove_dir_all(&folder);
+    virtual_commando_libvirt::keep_past_in(folder.clone());
+    let vm = TestVm::define();
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    drop((connection, model));
+
+    let nic = Interface::new(&NicSource::User(UserBackend::Slirp), NicModel::Virtio);
+    let nic = nic.0.to_string();
+    let live = sys::VIR_DOMAIN_AFFECT_LIVE;
+    vm.0.attach_device_flags(&nic, live).unwrap();
+    let rng = "<rng model='virtio'><backend model='random'>/dev/urandom</backend></rng>";
+    let config = sys::VIR_DOMAIN_AFFECT_CONFIG;
+    vm.0.attach_device_flags(rng, config).unwrap();
+
+    // Twice, because the first one also writes down what it found.
+    for _ in 0..2 {
+        let (_connection, model) = connect();
+        let state = model.vms[&id].data.get::<DomainState>().unwrap();
+        let tags = |changes: &[Change]| -> Vec<_> {
+            let tags = changes.iter().filter_map(Change::device_tag);
+            tags.map(str::to_owned).collect()
+        };
+        assert_eq!(tags(&state.outside), ["interface"]);
+        assert_eq!(tags(&state.pending), ["rng"]);
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 /// Two of the models only know the first unit of each target.

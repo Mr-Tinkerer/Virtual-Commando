@@ -25,7 +25,7 @@ impl Default for PowerButtons {
                 .icon_name("system-shutdown-symbolic")
                 .always_show_arrow(true)
                 .tooltip_text(gettext("Power Options"))
-                .menu_model(&vm_actions::power_menu())
+                .menu_model(&vm_actions::power_menu("vm"))
                 .build(),
         };
         buttons.widget.add_css_class("linked");
