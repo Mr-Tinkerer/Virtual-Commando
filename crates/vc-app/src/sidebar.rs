@@ -40,6 +40,8 @@ mod imp {
         pub current: RefCell<String>,
         pub select_queued: Cell<bool>,
         pub restore_queued: Cell<bool>,
+        /// The list had the focus when its last row went.
+        pub lost_focus: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -132,7 +134,10 @@ impl VcSidebar {
         selection.connect_items_changed(glib::clone!(
             #[weak(rename_to = this)]
             self,
-            move |_, _, _, _| {
+            move |selection, _, _, _| {
+                if selection.n_items() == 0 && this.has_focus_in_list() {
+                    this.imp().lost_focus.set(true);
+                }
                 this.queue_restore();
                 this.queue_select();
             }
@@ -219,21 +224,36 @@ impl VcSidebar {
 
     fn search(&self, text: &str) {
         let imp = self.imp();
-        let (Some(tree), Some(selection)) = (imp.tree.get(), imp.selection.get()) else {
+        let Some(tree) = imp.tree.get() else {
             return;
         };
-        let focus = self.root().and_then(|root| root.focus());
-        let is_in_list =
-            focus.is_some_and(|focus| focus == *imp.list || focus.is_ancestor(&*imp.list));
+        let had_focus = self.has_focus_in_list();
         // Rows that appear and go must not open tabs.
         imp.is_syncing.set(true);
         tree.search(Query::parse(text));
         self.restore_expanded();
         imp.is_syncing.set(false);
-        let page = if selection.n_items() == 0 {
+        self.show_results(had_focus);
+    }
+
+    fn has_focus_in_list(&self) -> bool {
+        let list = &*self.imp().list;
+        let focus = self.root().and_then(|root| root.focus());
+        focus.is_some_and(|focus| focus == *list || focus.is_ancestor(list))
+    }
+
+    /// Shows the list, or that nothing fits the search. `had_focus` is whether
+    /// the list had the focus before its rows changed.
+    fn show_results(&self, had_focus: bool) {
+        let imp = self.imp();
+        imp.lost_focus.set(false);
+        let (Some(tree), Some(selection)) = (imp.tree.get(), imp.selection.get()) else {
+            return;
+        };
+        let page = if tree.is_searching() && selection.n_items() == 0 {
             // The list goes away, and the focus would go to another part of the
             // window. In the field, the user can go on typing.
-            if is_in_list && let Some(field) = imp.search.delegate().and_downcast::<gtk::Text>() {
+            if had_focus && let Some(field) = imp.search.delegate().and_downcast::<gtk::Text>() {
                 // `grab_focus` would select the text, and the next key replace it.
                 field.grab_focus_without_selecting();
             }
@@ -303,6 +323,7 @@ impl VcSidebar {
             async move {
                 let imp = this.imp();
                 imp.restore_queued.set(false);
+                this.show_results(imp.lost_focus.get());
                 // What the user closes during a search stays closed.
                 if imp.tree.get().is_some_and(|tree| tree.is_searching()) {
                     return;

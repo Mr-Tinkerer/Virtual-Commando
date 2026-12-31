@@ -18,7 +18,7 @@ use crate::library::{ConnectionState, Library, Node, VcConnection, VcVm};
 use crate::library_page::VcLibraryPage;
 use crate::logs_page::VcLogsPage;
 use crate::vm_page::VcVmPage;
-use crate::widgets::status_icon;
+use crate::widgets::{VcNotesGroup, status_icon};
 
 mod imp {
     use super::*;
@@ -164,6 +164,12 @@ impl VcTab {
 
     pub fn vm_page(&self) -> Option<VcVmPage> {
         self.child().and_downcast()
+    }
+
+    /// The notes that the user is writing here, if they are not saved yet.
+    pub fn unsaved_notes(&self) -> Option<VcNotesGroup> {
+        let notes = self.vm_page()?.notes();
+        notes.has_changes().then_some(notes)
     }
 
     pub fn vm(&self) -> Option<VcVm> {

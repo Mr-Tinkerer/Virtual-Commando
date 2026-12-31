@@ -204,8 +204,13 @@ fn firmware_and_tpm_files_that_others_need_are_flagged() {
     assert_eq!(reasons(&host, &three), [None, None]);
     let folder = format!("/swtpm/{}/tpm2", three.id);
     let new_style = firmware("<nvram type='file'><source file='/firmware/three.fd'/></nvram>");
-    host.vm_with_firmware("nvram-four", &new_style, &source("dir", &folder));
+    let four = host.vm_with_firmware("nvram-four", &new_style, &source("dir", &folder));
     assert_eq!(reasons(&host, &three), vec![used_by("nvram-four"); 2]);
+    assert_eq!(reasons(&host, &four), vec![used_by("nvram-three"); 2]);
+    assert_eq!(host.plan(&four).files[0].path, "/firmware/three.fd");
+    let partition = firmware("<nvram type='block'><source dev='/dev/sdz1'/></nvram>");
+    let five = host.vm_with_firmware("nvram-five", &partition, "");
+    assert_eq!(reasons(&host, &five), [Some(KeepReason::HostDisk)]);
     assert_eq!(host.plan(&three).files[1].path, "");
 }
 

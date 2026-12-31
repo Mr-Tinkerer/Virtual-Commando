@@ -103,6 +103,28 @@ impl LibvirtConnection {
         })
     }
 
+    /// Changes the devices of a running VM right away, and its stored
+    /// definition with them. If the running VM can't do it, nothing changes.
+    ///
+    /// `change` gets each of the two, and for the stored one also what the VM
+    /// ran with. An error of the kind `NotFound` means that a device is not
+    /// there, which is fine if only the stored definition lacks it.
+    pub fn change_now(
+        &self,
+        vm: &VmId,
+        change: impl Fn(&mut DomainDef, Option<&DomainDef>) -> Result<(), VcError> + Send + 'static,
+    ) -> BoxFuture<'static, Result<(), VcError>> {
+        self.change("change devices", vm, move |connect, id| {
+            apply::change_now(connect, id, change)
+        })
+    }
+
+    /// Reads a VM again. libvirt has no event for some changes by other
+    /// programs, such as `virsh domif-setlink`.
+    pub fn refresh(&self, vm: &VmId) {
+        let _ = self.sync.send(Message::Refresh(vm.clone()));
+    }
+
     /// Adds the VM to what the log says about a call.
     fn about(&self, call: Call, vm: &VmId) -> Call {
         call.vm(self.shared.name_of(vm), vm.as_str())
