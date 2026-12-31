@@ -867,6 +867,16 @@ fn selected_vms_are_used_together() {
     run(&lab, "rename");
     name("Work");
     wait_until(|| folders() == ["Work", "Work", ""]);
+    // From Home over the connection and the folder, but only the VMs count.
+    let sidebar = app.view.imp().sidebar.get();
+    let selection = sidebar.imp().selection.get().unwrap();
+    selection.select_range(0, selection.n_items(), true);
+    assert_eq!(sidebar.selected_vms().len(), 4);
+    assert_eq!(selection.selection().size(), 4);
+    // Without any VM, it goes back to the current tab.
+    selection.select_range(0, 3, true);
+    assert_eq!(sidebar.selected_key(), Some(Node::Vm(web.clone()).key()));
+    assert_eq!(app.tabs(), tabs);
     run(&group("Work").unwrap(), "ungroup");
     wait_until(|| folders() == ["", "", ""]);
 

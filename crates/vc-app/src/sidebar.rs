@@ -119,12 +119,14 @@ impl VcSidebar {
             #[weak(rename_to = this)]
             self,
             move |selection, _, _| {
+                if this.imp().is_syncing.get() {
+                    return;
+                }
                 // With Ctrl, the user picks several one by one, or takes them
                 // out again. Shift selects all in between.
-                if !this.imp().is_syncing.get()
-                    && !this.is_ctrl_pressed()
-                    && let Some(item) = only_selected(selection)
-                {
+                if this.is_ctrl_pressed() || selection.selection().size() > 1 {
+                    this.select_only_vms();
+                } else if let Some(item) = only_selected(selection) {
                     this.open(&item, false);
                 }
             }
@@ -224,6 +226,34 @@ impl VcSidebar {
             let state = keyboard.modifier_state();
             state.contains(gdk::ModifierType::CONTROL_MASK)
         })
+    }
+
+    /// Several rows can only be VMs, because nothing else can be used together.
+    fn select_only_vms(&self) {
+        let imp = self.imp();
+        let Some(selection) = imp.selection.get() else {
+            return;
+        };
+        let selected = selection.selection();
+        let others: Vec<u32> = (0..selected.size() as u32)
+            .map(|index| selected.nth(index))
+            .filter(|&position| {
+                let item = item_at(selection, position);
+                !item.is_some_and(|item| matches!(item.node(), Node::Vm(_)))
+            })
+            .collect();
+        if others.is_empty() {
+            return;
+        }
+        imp.is_syncing.set(true);
+        for &position in &others {
+            selection.unselect_item(position);
+        }
+        imp.is_syncing.set(false);
+        // The bitset follows the selection.
+        if selected.is_empty() {
+            self.select_current(false);
+        }
     }
 
     /// From top to bottom.
