@@ -21,6 +21,7 @@ use crate::domain::{DomainState, lookup};
 use crate::error::from_virt;
 use crate::events::{CloseReason, DomainEvent, Event, Sink, Subscription};
 use crate::outside::{self, Before};
+use crate::past::{Past, PastVms};
 use crate::workers::{Class, WorkerPool};
 use crate::{options, private_names, qemu_log};
 
@@ -81,9 +82,8 @@ pub struct Sync {
     generation: u64,
     subscription: Option<Subscription>,
     vms: BTreeMap<VmId, Arc<DomainState>>,
-    /// How the VMs ran that are off now, for those that continue from a saved
-    /// state.
-    last_runs: HashMap<VmId, Arc<DomainState>>,
+    /// How they were, also before the app was closed.
+    past: PastVms,
     /// The networks and pools that are in the log.
     logged: HashSet<(&'static str, String, String)>,
     /// When a VM started, if we saw it.
@@ -105,6 +105,7 @@ impl Sync {
         shared: Arc<Shared>,
         updates: async_channel::Sender<ModelUpdate>,
         sender: Sender<Message>,
+        past: PastVms,
     ) -> Self {
         Self {
             shared,
@@ -113,7 +114,7 @@ impl Sync {
             generation: 0,
             subscription: None,
             vms: BTreeMap::new(),
-            last_runs: HashMap::new(),
+            past,
             logged: HashSet::new(),
             starts: HashMap::new(),
         }
@@ -286,6 +287,7 @@ impl Sync {
         for id in gone {
             self.remove(&id);
         }
+        self.past.keep_only(|id| listed.contains(id));
         self.refresh(connect, ids);
         self.log_objects(connect);
         Ok(())
@@ -369,27 +371,21 @@ impl Sync {
     /// Finds out what another program changed only in the running VM.
     fn sort_out(&mut self, new: &mut DomainState) {
         let old = self.vms.get(&new.id);
-        let was_active = old.is_some_and(|old| old.live.is_some());
         if new.live.is_none() {
-            if let Some(old) = old.filter(|_| was_active) {
-                self.last_runs.insert(new.id.clone(), Arc::clone(old));
+            // It continues with how it ran.
+            if !new.has_managed_save || self.past.get(&new.id).is_none() {
+                self.past.set(&new.id, Past::of(new));
             }
             return;
         }
-        let last_run = self.last_runs.remove(&new.id);
-        let run = |state: &DomainState| {
-            let live = state.live.as_ref();
-            live.and_then(|live| live.element().get("@id").map(str::to_owned))
-        };
-        let before = match old {
-            Some(old) if was_active && run(old) == run(new) => Before::SameRun(old),
-            Some(old) if !was_active => match &last_run {
-                Some(last_run) if old.has_managed_save => Before::SameRun(last_run),
-                _ => Before::Started,
-            },
-            _ => Before::Unknown,
+        let has_started = old.is_some_and(|old| old.live.is_none() && !old.has_managed_save);
+        let before = match self.past.get(&new.id) {
+            _ if has_started => Before::Started,
+            Some(past) => Before::Known(past),
+            None => Before::Unknown,
         };
         outside::sort_out(new, &before);
+        self.past.set(&new.id, Past::of(new));
         let is_new = |old: &Arc<DomainState>| old.outside != new.outside;
         if !new.outside.is_empty() && self.vms.get(&new.id).is_none_or(is_new) {
             let count = new.outside.len();
@@ -473,7 +469,7 @@ impl Sync {
             tracing::info!(vm = old.name, id = id.as_str(), "VM gone");
             self.shared.set_name(id, None);
             self.starts.remove(id);
-            self.last_runs.remove(id);
+            self.past.forget(id);
             self.send(ModelUpdate::Removed(id.clone()));
         }
     }

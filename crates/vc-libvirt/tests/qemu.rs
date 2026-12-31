@@ -955,6 +955,42 @@ fn changes_from_outside_are_told_apart() {
     assert_eq!(source(&settings.live()), None);
 }
 
+/// The app was closed while other programs changed the VM.
+#[test]
+#[ignore = "needs QEMU"]
+fn changes_from_outside_are_found_after_a_restart_of_the_app() {
+    let folder = std::env::temp_dir().join("virtual-commando-test-past");
+    let _ = std::fs::remove_dir_all(&folder);
+    virtual_commando_libvirt::keep_past_in(folder.clone());
+    let vm = TestVm::define();
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    drop((connection, model));
+
+    let nic = Interface::new(&NicSource::User(UserBackend::Slirp), NicModel::Virtio);
+    let nic = nic.0.to_string();
+    let live = sys::VIR_DOMAIN_AFFECT_LIVE;
+    vm.0.attach_device_flags(&nic, live).unwrap();
+    let rng = "<rng model='virtio'><backend model='random'>/dev/urandom</backend></rng>";
+    let config = sys::VIR_DOMAIN_AFFECT_CONFIG;
+    vm.0.attach_device_flags(rng, config).unwrap();
+
+    // Twice, because the first one also writes down what it found.
+    for _ in 0..2 {
+        let (_connection, model) = connect();
+        let state = model.vms[&id].data.get::<DomainState>().unwrap();
+        let tags = |changes: &[Change]| -> Vec<_> {
+            let tags = changes.iter().filter_map(Change::device_tag);
+            tags.map(str::to_owned).collect()
+        };
+        assert_eq!(tags(&state.outside), ["interface"]);
+        assert_eq!(tags(&state.pending), ["rng"]);
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 /// Two of the models only know the first unit of each target.
 #[test]
 #[ignore = "needs QEMU"]

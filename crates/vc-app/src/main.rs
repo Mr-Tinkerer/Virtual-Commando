@@ -61,6 +61,7 @@ fn main() -> glib::ExitCode {
         return glib::ExitCode::FAILURE;
     }
 
+    virtual_commando_libvirt::keep_past_in(glib::user_state_dir().join("virtual-commando/vms"));
     let app = application::VcApplication::new();
     let code = app.run();
     logging::end(app.ended_by());

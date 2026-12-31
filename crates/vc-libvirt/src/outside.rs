@@ -12,11 +12,13 @@ use virtual_commando_xml::{
 };
 
 use crate::domain::DomainState;
+use crate::past::Past;
 
 /// What is known about a VM from before.
 pub enum Before<'a> {
-    /// Its last state in the same run. That can be from before it was saved.
-    SameRun(&'a DomainState),
+    /// How it was. If it started again since then, without the app, this is
+    /// still right: a difference that waited is gone then.
+    Known(&'a Past),
     /// It has just started, so everything that is different waits.
     Started,
     /// The app sees it for the first time.
@@ -31,13 +33,13 @@ pub fn sort_out(state: &mut DomainState, before: &Before) {
     };
     let all = std::mem::take(&mut state.pending);
     let waited = match before {
-        Before::SameRun(old) => waited(old, running, inactive),
+        Before::Known(past) => waited(past, running, inactive),
         _ => Vec::new(),
     };
     let is_outside = |change: &Change, value: &ValueChange| match before {
         Before::Started => false,
         Before::Unknown => changes_while_running(running, change, value),
-        Before::SameRun(_) => !waited
+        Before::Known(_) => !waited
             .iter()
             .any(|other| is_same_item(&other.item, &change.item) && touches(other, value)),
     };
@@ -58,15 +60,13 @@ pub fn sort_out(state: &mut DomainState, before: &Before) {
     }
 }
 
-/// What waited in `old`, and what changed in the stored definition since then.
+/// What waited before, and what changed in the stored definition since then.
 /// The places of the devices are those of now, in `running` and `inactive`.
-fn waited(old: &DomainState, running: &DomainDef, inactive: &DomainDef) -> Vec<Change> {
-    let (Some(old_running), Some(old_inactive)) = (&old.running, &old.inactive) else {
-        return Vec::new();
-    };
+fn waited(past: &Past, running: &DomainDef, inactive: &DomainDef) -> Vec<Change> {
+    let (old_running, old_inactive) = (&past.running, &past.inactive);
     let in_running = match_devices(old_running, running);
     let in_inactive = match_devices(old_inactive, inactive);
-    let mut waited: Vec<_> = old.pending.clone();
+    let mut waited = past.pending.clone();
     for change in &mut waited {
         if let Item::Device { old, new } = &mut change.item {
             *old = old.as_ref().and_then(|old| partner(&in_running, old));
@@ -278,6 +278,10 @@ mod tests {
         state
     }
 
+    fn past(state: &DomainState) -> Past {
+        Past::of(state).unwrap()
+    }
+
     /// How much is outside, and how much waits.
     fn counts(state: &DomainState) -> (usize, usize) {
         let count = |changes: &[Change]| changes.iter().map(|change| change.values.len()).sum();
@@ -287,7 +291,8 @@ mod tests {
     #[test]
     fn the_side_that_changed_decides() {
         let start = state(definition(), definition(), &Before::Started);
-        let before = Before::SameRun(&start);
+        let start = past(&start);
+        let before = Before::Known(&start);
         let live = state(with(unplug), definition(), &before);
         assert_eq!(counts(&live), (1, 0));
         // `--config`, or the app itself while it applies changes.
@@ -299,7 +304,7 @@ mod tests {
             let same = state(
                 old.running.clone().unwrap(),
                 old.inactive.clone().unwrap(),
-                &Before::SameRun(&old),
+                &Before::Known(&past(&old)),
             );
             assert_eq!(same, old);
         }
@@ -309,7 +314,11 @@ mod tests {
     fn one_device_can_have_both() {
         let waiting = state(definition(), with(set_model), &Before::Started);
         assert_eq!(counts(&waiting), (0, 1));
-        let both = state(with(unplug), with(set_model), &Before::SameRun(&waiting));
+        let both = state(
+            with(unplug),
+            with(set_model),
+            &Before::Known(&past(&waiting)),
+        );
         assert_eq!(counts(&both), (1, 1));
         assert!(both.outside[0].only_touches(&["link"]));
         assert!(both.pending[0].only_touches(&["model"]));
@@ -322,7 +331,7 @@ mod tests {
         let new = state(
             with(|vm| insert(vm, "/c.iso")),
             stored,
-            &Before::SameRun(&old),
+            &Before::Known(&past(&old)),
         );
         assert_eq!(new.outside, []);
         assert!(!new.pending.is_empty());
@@ -337,12 +346,12 @@ mod tests {
             })
         };
         let same = state(definition(), definition(), &Before::Started);
-        let detached = state(without(), definition(), &Before::SameRun(&same));
+        let detached = state(without(), definition(), &Before::Known(&past(&same)));
         assert_eq!((detached.outside.len(), detached.pending.len()), (1, 0));
-        let removed = state(definition(), without(), &Before::SameRun(&same));
+        let removed = state(definition(), without(), &Before::Known(&past(&same)));
         assert_eq!((removed.outside.len(), removed.pending.len()), (0, 1));
         let neither = state(without(), without(), &Before::Started);
-        let attached = state(definition(), without(), &Before::SameRun(&neither));
+        let attached = state(definition(), without(), &Before::Known(&past(&neither)));
         assert_eq!((attached.outside.len(), attached.pending.len()), (1, 0));
     }
 
@@ -358,6 +367,20 @@ mod tests {
         assert!(new.pending[0].only_touches(&["model"]));
     }
 
+    /// The app was closed while the VM was started and changed.
+    #[test]
+    fn a_vm_that_was_off_before_is_compared_too() {
+        let mut off = state(definition(), definition(), &Before::Started);
+        (off.live, off.running) = (None, None);
+        let running = with(|vm| {
+            unplug(vm);
+            vm.remove_device(&DeviceRef::new("interface", 1));
+        });
+        let new = state(running, with(set_model), &Before::Known(&past(&off)));
+        assert_eq!((new.outside.len(), new.pending.len()), (2, 1));
+        assert!(new.pending[0].only_touches(&["model"]));
+    }
+
     /// The edit of a VM whose cable was unplugged, that got a disc, and whose
     /// last network card is only in the running VM.
     fn edit() -> (DomainEdit, DomainState) {
@@ -369,7 +392,7 @@ mod tests {
             unplug(vm);
             insert(vm, "/a.iso");
         });
-        let state = state(running, saved.clone(), &Before::SameRun(&start));
+        let state = state(running, saved.clone(), &Before::Known(&past(&start)));
         assert_eq!((state.outside.len(), state.pending.len()), (3, 0));
         let mut edit = DomainEdit::new(saved);
         edit.show_outside(&state);

@@ -26,6 +26,7 @@ use crate::delete::source_path;
 use crate::domain::{lookup, power};
 use crate::error::from_virt;
 use crate::options::{self, DiskSize, HostOptions, PoolOption};
+use crate::past::PastVms;
 use crate::provider::PROVIDER_ID;
 use crate::rename;
 use crate::sync::{Message, Shared, Sync};
@@ -59,7 +60,12 @@ impl LibvirtConnection {
         });
         let (sync, inbox) = mpsc::channel();
         let (sender, updates) = async_channel::unbounded();
-        let worker = Sync::new(Arc::clone(&shared), sender, sync.clone());
+        let worker = Sync::new(
+            Arc::clone(&shared),
+            sender,
+            sync.clone(),
+            PastVms::load(uri.as_str()),
+        );
         // Before anyone else has the connection, so that calls work at once.
         *shared.connect.lock().unwrap() = Some(connect.clone());
         let _ = sync.send(Message::Attach(connect));
