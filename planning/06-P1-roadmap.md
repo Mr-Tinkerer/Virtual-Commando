@@ -322,11 +322,11 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 - Preferences › New VMs page: default connection, pool, network, firmware, disk format.
 - The New VM button on the connection view targets that connection; Ctrl+N.
 - **OS logos** (doc 03 §2.1). Nothing is bundled, and nothing is fetched before the user clicks.
-  - All logos come from the Dashboard Icons collection through jsDelivr. Start with the tables in doc 03: check that each name still exists, and check each project's trademark policy again. An OS that isn't on the list keeps the letter tile.
-  - A list in the app maps libosinfo's OS IDs to a name in the collection. It has names only, no image data.
+  - Logos come from the Dashboard Icons collection through jsDelivr, and from the project's own site if the collection doesn't have one. Start with the tables in doc 03: check that each name still exists, and pick the files for FreeBSD, OpenBSD and Pop!_OS. An OS that isn't on the list keeps the letter tile.
+  - A list in the app maps libosinfo's OS IDs to a name in the collection or an address on the project's site. It has no image data. Windows is on it too, by version.
   - The "OS logos" row on the first-run page, with one **Download** button for all of them. It isn't a check, so it never makes the page come back. A setting of its own (`os-logos-asked`) shows the page once more to users who finished the first run before M9. It is set when the user leaves the page.
   - The download runs on a worker thread with a blocking HTTP client such as `ureq` (doc 04 §3.3), which must pass `cargo deny`. HTTPS only, also after a redirect, with a timeout and a size limit for each file. A file is kept only if it decodes as an SVG or PNG, and replaces the old one in one step.
-  - Files go to `$XDG_DATA_HOME/virtual-commando/os-logos/` (doc 04 §5.3). `VcOsTile` uses them when they are there, and the letter tile otherwise. The window tile for Windows stays.
+  - Files go to `$XDG_DATA_HOME/virtual-commando/os-logos/` (doc 04 §5.3). `VcOsTile` uses them when they are there, and the letter tile, or the window tile for Windows, otherwise.
   - Preferences › General gets the same row (Download, Check for Updates, Remove), and Change Icon lists the logos that are downloaded.
   - Log steps as in doc 07 §2.1.
 - **Credits** (doc 03 §3.14). A dialog that names every third-party library, crate, program and asset, with its license.
@@ -396,7 +396,7 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 - Adaptive layout check at the doc 03 §7 widths; keyboard shortcuts complete and listed in the shortcuts window; light and dark screenshots compared with the mockups.
 - Error-path review: every libvirt error P1 can hit has a plain-language summary.
 - Performance pass: startup with 50 VMs on `test:///`, event storms (coalescing), memory use with several consoles open.
-- Licensing and trademarks (doc 05): `cargo deny` and `reuse lint` clean; no OS logo in any package or in the release tarball's app data, each logo of M9 can still be downloaded and each distro's trademark guidelines are checked again; trademark search on "Virtual Commando".
+- Licensing and trademarks (doc 05): `cargo deny` and `reuse lint` clean; no OS logo in any package or in the release tarball's app data, each logo of M9 can still be downloaded; trademark search on "Virtual Commando".
 - Packages: RPM spec (COPR-ready), Debian packaging (PPA-ready), PKGBUILD (AUR-ready), each built offline from the vendored release tarball. **Whether to publish them is your decision** (doc 02 §18 leaves publishing open).
 - Doc 02's coverage checklist regenerated, and the XML-only list recorded as the starting point for P2.
 

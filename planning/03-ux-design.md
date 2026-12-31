@@ -67,40 +67,38 @@ The app is called **Virtual Commando** (decided). The crate is `virtual-commando
   | Shut off | hollow ring | grey "Shut off" |
   | Crashed / error | red | red "Crashed" |
 
-- **VM icons** use the guest OS's real logo (Fedora, Ubuntu, Debian, Arch, Kali, Alpine, …) once the user has downloaded the logos, picked from the OS that libosinfo or the guest agent detected. Windows VMs always get a neutral window tile. If the logos aren't downloaded or the OS can't be detected, the icon is a colored rounded tile with the first letter of the VM name (see `legacy-app` in the mockups). Users can replace any VM's icon (section 3.4).
+- **VM icons** use the guest OS's real logo (Windows, Fedora, Ubuntu, Debian, Arch, Kali, Alpine, …) once the user has downloaded the logos, picked from the OS that libosinfo or the guest agent detected. Until then, Windows VMs have a neutral window tile, as in the mockups. For other systems, or if the OS can't be detected, the icon is a colored rounded tile with the first letter of the VM name (see `legacy-app` in the mockups). Users can replace any VM's icon (section 3.4).
   - **No OS logo ships with the app** (decided 2026-12-31). That covers the packages and the app data in the repository and the release tarball, and also logos whose license would allow it, such as Debian's. The app has only the addresses of the logos. The letter tile, the window tile and the generic icons are our own artwork and do ship.
-  - **All logos come from [Dashboard Icons](https://github.com/homarr-labs/dashboard-icons)** (decided 2026-12-31), a community collection under Apache-2.0. The address is `https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/svg/<name>.svg`, the CDN that its README recommends. One place has every logo as a square SVG, including Fedora and Alpine, which have no public address of their own that we could confirm.
+  - **Logos come from [Dashboard Icons](https://github.com/homarr-labs/dashboard-icons) first, then from the project's own site** (decided 2026-12-31). Dashboard Icons is a community collection under Apache-2.0. Its address is `https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/svg/<name>.svg`, the CDN that its README recommends, or `png/<name>.png` where there is no SVG. An OS that isn't in the collection gets its logo from its project's site.
 
     | OS | Name in the collection |
     |---|---|
-    | Fedora | `fedora` |
-    | Ubuntu | `ubuntu-linux` |
-    | Debian | `debian-linux` |
-    | Arch Linux | `arch-linux` |
-    | Kali Linux | `kali-linux` |
-    | Alpine | `alpine-linux` |
-    | openSUSE, Linux Mint, Rocky Linux, AlmaLinux, NixOS, CentOS, Void Linux | `opensuse`, `linux-mint`, `rocky-linux`, `alma-linux`, `nixos`, `centos`, `void-linux` |
-    | Any other | Letter tile. Manjaro, Gentoo, FreeBSD, EndeavourOS, Zorin OS and Pop!_OS were not found under their plain names on 2026-12-31. |
-    | Windows | Never downloaded. Microsoft says its logos can never be used as an app icon without a license, so Windows VMs get a neutral blue "window" tile drawn by us. |
+    | Windows 11, Windows 10 | `windows-11`, `windows-10` |
+    | Windows 7, Vista, XP, 98 | `windows-7`, `windows-vista`, `windows-xp`, `windows-98` (PNG only) |
+    | Windows 95 | `windows-95` |
+    | Windows Server and any other Windows | `microsoft-windows` |
+    | Fedora, CentOS, Red Hat Enterprise Linux | `fedora`, `centos`, `redhat-linux` |
+    | Rocky Linux, AlmaLinux, Oracle Linux | `rocky-linux`, `alma-linux`, `oracle` |
+    | Ubuntu, Debian, Linux Mint, Zorin OS, Kali Linux | `ubuntu-linux`, `debian-linux`, `linux-mint`, `zorin-linux`, `kali-linux` |
+    | Arch Linux, Manjaro, EndeavourOS, CachyOS, Garuda | `arch-linux`, `manjaro-linux`, `endeavouros-linux`, `cachyos-linux`, `garuda-linux` |
+    | Alpine, openSUSE, Gentoo, NixOS, Void Linux, Solus, Haiku | `alpine-linux`, `opensuse`, `gentoo-linux`, `nixos`, `void-linux`, `solus`, `haiku` |
 
-    All names were checked on 2026-12-31. The logos are readable at 16 px, but Debian's and Alpine's are dark on the dark style, so check their contrast there.
-  - **The collection doesn't give permission to use the logos.** Its license covers the collection, and its README says that the trademarks belong to their owners. So each project's own policy still applies (checked 2026-12-31, not legal advice):
+    All names were checked on 2026-12-31. The logos are readable at 16 px, except `windows-98`, which has text in it. Debian's, Alpine's and Windows 98's are dark on the dark style, so check their contrast there.
 
-    | Logo | Rule |
+    | Not in the collection | Where to get it |
     |---|---|
-    | Debian (open use logo) | LGPL-3+ or CC-BY-SA 3.0 |
-    | Arch Linux | No permission needed for non-commercial open source use that refers to Arch and doesn't imply endorsement. Keep the ™ and the proportions. |
-    | Ubuntu | Canonical's policy asks for written permission to use its trademarks |
-    | Kali Linux | Uses outside the policy need written permission from OffSec. Don't modify the logo. |
-    | Fedora | The project's wiki gives out logo files and permission by email. The trademark guidelines couldn't be read, because their site blocks automated access. |
-    | Alpine | No policy found |
-    | The others | Not checked yet |
+    | FreeBSD | The [FreeBSD Foundation's logo page](https://freebsdfoundation.org/about/project/), which has PNGs and a ZIP archive |
+    | NetBSD | `https://www.netbsd.org/images/NetBSD-tb.png`, from its [logo page](https://www.netbsd.org/gallery/logos.html) |
+    | OpenBSD | Its [artwork page](https://www.openbsd.org/artwork.html). The file still has to be picked. |
+    | Pop!_OS | Its product page has no logo. Look in the project's own repositories, such as [pop-os/icon-theme](https://github.com/pop-os/icon-theme). |
+    | Any other | Its project's site. Letter tile until it is on the list. |
 
+  - **Trademark policies don't decide which logos are on the list** (decided 2026-12-31). The logos are trademarks of their owners, and Dashboard Icons' license doesn't cover that. Canonical, OffSec, Fedora and Microsoft ask for permission for many uses. The app shows each logo unmodified, only to say which system a VM runs, and Credits (section 3.14) says so. The list is a single file, so that a logo can be taken out easily.
   - **The first-run page asks for it** (section 3.11, mockup 11). The "OS logos" row has a **Download** button. One click fetches all logos in the table, with no dialog and no list to choose from. While it runs, the button is a spinner. Afterwards the row says "Downloaded" with the names, and every VM icon changes at once.
-  - **It is never automatic.** The app doesn't contact the CDN before the click. Continue without a download is fine, and those VMs keep the letter tile. The app doesn't ask again.
+  - **It is never automatic.** The app doesn't contact the CDN or any project's site before the click. Continue without a download is fine, and the VMs keep their tiles. The app doesn't ask again.
   - **Users who finished the first run in an older version** see the page once more, because they were never asked.
   - **If a logo fails,** the others are kept. The row names the missing ones in plain words, and the button becomes **Try Again**, which fetches only those.
-  - **Preferences › General** has the same row, for later: Download, or Check for Updates and Remove once there are logos. Remove deletes the files, and the letter tiles come back.
+  - **Preferences › General** has the same row, for later: Download, or Check for Updates and Remove once there are logos. Remove deletes the files, and the tiles come back.
 - **Tree guide lines:** dotted lines connect each item to its parent (connection → folder → VM), with an elbow into each child and the line ending at the last child, so it's easy to see what belongs where in deep or long trees.
 - **Folders** are user-made groups stored in the VM's `<metadata>` (doc 02, §2). Drag a VM onto a folder to move it. Right-click a folder for New Folder, Rename, Start All, Shut Down All.
 - **Single click** selects and shows the VM in the current tab if it isn't open elsewhere. **Double click** or **Enter** opens it in its own tab. (Decided: Workstation behaviour.) "The current tab" is one tab for looking around, which the next single click reuses. It never replaces Home or a tab that you opened with a double click.
