@@ -171,6 +171,8 @@ impl DomainEdit {
 
     /// Creates an image for a new disk, if a disk still uses it by then.
     pub fn create_volume(&mut self, volume: NewVolume) {
+        // One that no disk uses any more can still have its place.
+        self.new_volumes.retain(|other| other.path != volume.path);
         self.new_volumes.push(volume);
     }
 

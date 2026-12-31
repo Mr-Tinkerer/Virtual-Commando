@@ -420,6 +420,17 @@ fn new_disks_get_an_image() {
 }
 
 #[test]
+fn a_new_disk_can_take_the_place_of_a_removed_one() {
+    let vm = Vm::define("again");
+    let mut edit = vm.edit(|_| {});
+    new_disk(&mut edit, "again-1");
+    edit.definition.remove_device(&DeviceRef::new("disk", 1));
+    new_disk(&mut edit, "again-1");
+    assert_eq!(edit.new_volumes().count(), 1);
+    vm.apply(edit).unwrap();
+}
+
+#[test]
 fn the_host_tells_what_there_is() {
     let vm = Vm::define("options");
     let options = block_on(vm.libvirt().host_options(&vm.id)).unwrap();
