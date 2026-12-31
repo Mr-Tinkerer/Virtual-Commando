@@ -517,6 +517,12 @@ impl Connection for LibvirtConnection {
         self.call(call, move |connect| manage::device_activity(connect, &id))
     }
 
+    fn save_progress(&self, vm: &VmId) -> BoxFuture<'static, Result<Option<f64>, VcError>> {
+        let id = vm.clone();
+        let call = self.about(Call::poll("read save progress"), vm);
+        self.call(call, move |connect| manage::save_progress(connect, &id))
+    }
+
     fn host_info(&self) -> BoxFuture<'static, Result<HostInfo, VcError>> {
         self.call(Call::poll("read host"), |connect| {
             host::info(connect).map_err(|error| from_virt(&error))

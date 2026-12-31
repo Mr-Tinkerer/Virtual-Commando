@@ -158,6 +158,28 @@ fn a_crash_and_a_saved_state_are_not_just_off() {
     start(&mut model);
 }
 
+#[test]
+#[ignore = "needs QEMU"]
+fn saving_tells_how_far_it_is() {
+    let vm = TestVm::define();
+    let id = vm.id();
+    vm.0.set_max_memory(1 << 20).unwrap();
+    let (connection, mut model) = connect();
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    let saving = connection.power(&id, PowerAction::Save);
+    let saving = std::thread::spawn(move || block_on(saving));
+    let mut found = Vec::new();
+    while !saving.is_finished() {
+        found.extend(block_on(connection.save_progress(&id)).unwrap());
+    }
+    saving.join().unwrap().unwrap();
+    assert!(!found.is_empty());
+    assert!(found.is_sorted(), "{found:?}");
+    assert!(found.iter().all(|fraction| (0.0..1.0).contains(fraction)));
+    assert_eq!(block_on(connection.save_progress(&id)).unwrap(), None);
+}
+
 /// Tells the panic device that the guest crashed: `mov dx, 0x505`,
 /// `mov al, 1`, `out dx, al`, and then it halts.
 const PANIC_GUEST: [u8; 9] = [0xba, 0x05, 0x05, 0xb0, 0x01, 0xee, 0xf4, 0xeb, 0xfd];

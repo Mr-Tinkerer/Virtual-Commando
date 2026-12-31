@@ -131,6 +131,11 @@ pub trait Connection: Send + Sync {
     /// this, so the UI asks again while it shows it.
     fn device_activity(&self, vm: &VmId) -> BoxFuture<'static, Result<DeviceActivity, VcError>>;
 
+    /// Reads which part of a VM that is being suspended is on the disk, as a
+    /// number between 0 and 1, or `None` if nobody knows. There are no events
+    /// for this, so the UI asks again while it shows it.
+    fn save_progress(&self, vm: &VmId) -> BoxFuture<'static, Result<Option<f64>, VcError>>;
+
     /// Reads how busy the host is. There are no events for this, so the UI asks
     /// again while it shows it.
     fn host_info(&self) -> BoxFuture<'static, Result<HostInfo, VcError>>;

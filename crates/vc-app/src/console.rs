@@ -20,13 +20,15 @@ use virtual_commando_console::{CaptureSettings, ConsoleState, KeyCombo, Scaling,
 use virtual_commando_core::{ConsoleKind, VcError};
 
 pub use self::recorder::{Recorded, Texts, record};
-use crate::library::{ConnectionState, Status, VcVm, watch};
+use crate::library::{ConnectionState, Status, VcVm, Work, watch};
 use crate::logging::steps::{self, N_, Step};
 use crate::widgets::{PowerButtons, while_mapped};
 use crate::{settings, vm_actions};
 
 /// How often to ask what the devices do.
 const ACTIVITY_INTERVAL: Duration = Duration::from_secs(1);
+/// How often to ask how much of a VM is on the disk while it is suspended.
+const SAVE_INTERVAL: Duration = Duration::from_millis(250);
 /// Most connections are there sooner, and then this would only flicker.
 const CONNECTING_IS_SLOW: Duration = Duration::from_millis(600);
 /// When a VM turns off, its screen goes before the host tells about it.
@@ -56,6 +58,8 @@ mod imp {
         pub cover_title: TemplateChild<gtk::Label>,
         #[template_child]
         pub cover_text: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub cover_bar: TemplateChild<gtk::ProgressBar>,
         #[template_child]
         pub login_place: TemplateChild<adw::Bin>,
         #[template_child]
@@ -124,6 +128,9 @@ mod imp {
         pub host_was_gone: Cell<bool>,
         pub last_state: RefCell<ConsoleState>,
         pub is_reading: Cell<bool>,
+        /// How much of the VM is on the disk, from 0 to 1, if the host tells.
+        pub saved: Cell<Option<f64>>,
+        pub is_reading_save: Cell<bool>,
         pub toolbar_timer: RefCell<Option<glib::SourceId>>,
         pub is_on_toolbar: Cell<bool>,
     }
@@ -168,6 +175,8 @@ struct Cover {
     /// The screen has no colors, because the VM stands still.
     is_gray: bool,
     is_busy: bool,
+    /// A bar instead of the spinner, from 0 to 1.
+    fraction: Option<f64>,
     title: String,
     text: String,
     /// Start, Restore or Resume.
@@ -621,6 +630,7 @@ impl VcConsolePage {
     fn update(&self) {
         let imp = self.imp();
         self.sync();
+        self.follow_save();
         self.update_picture();
         self.update_cover();
         self.update_banner();
@@ -638,10 +648,14 @@ impl VcConsolePage {
         let vm = self.vm();
         let is_active = self.is_active();
         let status = vm.status();
-        if let Some(busy) = vm.busy().filter(|_| !is_active) {
+        // libvirt pauses it for that, but Resume would not work.
+        let is_saving = vm.is_doing(Work::Saving);
+        let is_covered = !is_active || is_saving || vm.is_doing(Work::Restoring);
+        if let Some(busy) = vm.busy().filter(|_| is_covered) {
             return Some(Cover {
                 is_dim: true,
                 is_busy: true,
+                fraction: imp.saved.get().filter(|_| is_saving),
                 title: busy,
                 ..Cover::default()
             });
@@ -741,7 +755,14 @@ impl VcConsolePage {
         } else {
             imp.cover.remove_css_class("dim");
         }
-        imp.cover_spinner.set_visible(cover.is_busy);
+        imp.cover_spinner
+            .set_visible(cover.is_busy && cover.fraction.is_none());
+        imp.cover_bar.set_visible(cover.fraction.is_some());
+        if let Some(fraction) = cover.fraction {
+            imp.cover_bar.set_fraction(fraction);
+            let percent = format!("{:.0} %", (fraction * 100.0).floor());
+            imp.cover_bar.set_text(Some(&percent));
+        }
         for (label, text) in [
             (&*imp.cover_title, &cover.title),
             (&*imp.cover_text, &cover.text),
@@ -921,6 +942,46 @@ impl VcConsolePage {
         imp.agent.add_css_class(class);
         imp.agent.remove_css_class(other);
         imp.agent.set_tooltip_text(Some(&text));
+    }
+
+    /// Asks how far it is, for as long as the app suspends the VM to the disk.
+    /// libvirt has no numbers for restoring one, and answers nothing about the
+    /// VM until that is done.
+    fn follow_save(&self) {
+        let imp = self.imp();
+        if !self.vm().is_doing(Work::Saving) || imp.is_reading_save.replace(true) {
+            return;
+        }
+        imp.saved.set(None);
+        let page = self.downgrade();
+        glib::spawn_future_local(async move {
+            loop {
+                let Some(progress) = page.upgrade().and_then(|page| page.save_progress()) else {
+                    break;
+                };
+                let progress = progress.await;
+                let Some(page) = page.upgrade() else { return };
+                // At the end there are no numbers any more, and the bar stays.
+                if let Ok(Some(fraction)) = progress {
+                    let saved = page.imp().saved.get().unwrap_or(0.0);
+                    page.imp().saved.set(Some(fraction.max(saved)));
+                    page.update_cover();
+                }
+                drop(page);
+                glib::timeout_future(SAVE_INTERVAL).await;
+            }
+            if let Some(page) = page.upgrade() {
+                page.imp().is_reading_save.set(false);
+            }
+        });
+    }
+
+    /// `None` once the app is done with suspending it.
+    fn save_progress(&self) -> Option<impl Future<Output = Result<Option<f64>, VcError>> + use<>> {
+        let vm = self.vm();
+        let provider = vm.connection()?.provider()?;
+        vm.is_doing(Work::Saving)
+            .then(|| provider.save_progress(&vm.id()))
     }
 
     fn read_activity(&self) {

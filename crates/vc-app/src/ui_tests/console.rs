@@ -9,7 +9,7 @@ use virtual_commando_core::{ConsoleKind, PowerAction, VmSummary};
 
 use super::*;
 use crate::console::VcConsolePage;
-use crate::library::{Status, VcVm};
+use crate::library::{Status, VcVm, Work};
 
 fn open_vm(state: VmState) -> (App, VcVm, VmId) {
     set_up();
@@ -65,6 +65,55 @@ fn a_vm_opens_on_its_console() {
     wait_until(|| vm.status() == Status::Running && vm.busy().is_none());
     settle();
     assert!(!shows("Resume"));
+}
+
+#[gtk::test]
+fn the_console_shows_how_far_a_suspend_is() {
+    let (app, vm, id) = open_vm(VmState::Running);
+    let console = console(&app);
+    let imp = console.imp();
+    let bar = || imp.cover_bar.is_visible().then(|| imp.cover_bar.fraction());
+    let has_spinner = || imp.cover.is_visible() && imp.cover_spinner.is_visible();
+
+    let saving = vm.mark_busy_with(Work::Saving, "Suspending…".into());
+    settle();
+    assert!(has_text(&console, "Suspending…"));
+    assert!(has_spinner() && bar().is_none(), "no numbers yet");
+    app.host.set_save_progress(Some(0.5));
+    wait_until(|| bar() == Some(0.5));
+    assert!(!has_spinner());
+    assert_eq!(imp.cover_bar.text().as_deref(), Some("50 %"));
+    // libvirt pauses it, and has no numbers at the end.
+    app.host.change_vm(&id, |vm| vm.state = VmState::Paused);
+    app.host.set_save_progress(None);
+    wait_until(|| vm.status() == Status::Paused);
+    settle();
+    assert_eq!(bar(), Some(0.5));
+    assert!(!has_text(&console, "Resume"));
+    app.host.change_vm(&id, |vm| {
+        vm.state = VmState::Off;
+        vm.has_saved_state = true;
+    });
+    drop(saving);
+    wait_until(|| has_text(&console, "Restore"));
+    assert_eq!(bar(), None);
+
+    // There are never any for that.
+    app.host.set_save_progress(Some(0.5));
+    let restoring = vm.mark_busy_with(Work::Restoring, "Restoring…".into());
+    app.host.change_vm(&id, |vm| vm.state = VmState::Paused);
+    wait_until(|| vm.status() == Status::Paused);
+    settle();
+    assert!(has_spinner() && bar().is_none());
+    assert!(has_text(&console, "Restoring…") && !has_text(&console, "Resume"));
+    drop(restoring);
+
+    // The next time starts from the beginning.
+    app.host.set_save_progress(None);
+    wait_until(|| !imp.is_reading_save.get());
+    let _saving = vm.mark_busy_with(Work::Saving, "Suspending…".into());
+    settle();
+    assert!(has_spinner() && bar().is_none());
 }
 
 #[gtk::test]

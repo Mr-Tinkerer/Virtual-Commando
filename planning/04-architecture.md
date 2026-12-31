@@ -163,6 +163,7 @@ pub trait Connection: Send + Sync {
     fn guest_addresses(&self, vm: &VmId) -> BoxFuture<'static, Result<Option<GuestAddresses>, VcError>>;
     fn console_source(&self, vm: &VmId, kind: ConsoleKind) -> BoxFuture<'static, Result<ConsoleSource, VcError>>;
     fn device_activity(&self, vm: &VmId) -> BoxFuture<'static, Result<DeviceActivity, VcError>>;
+    fn save_progress(&self, vm: &VmId) -> BoxFuture<'static, Result<Option<f64>, VcError>>;
     fn as_any(&self) -> &dyn Any;
 
     // Added by the milestone that first needs them:
@@ -543,6 +544,7 @@ The app reads `features` to show or hide menu items. That is how "USB redirectio
 - **The password is remembered in memory, by the `VcVm`,** until the app closes or the display refuses it. So a restart of the VM, a Reconnect and a new tab don't ask again. It never goes to the disk or into the log.
 - **Fullscreen uses the same widget.** The window hides everything around it, so there is no second connection.
 - **What the status bar and the USB menu show comes from the `ProviderUi`** (`status_devices`, `quick_action`, `usb_devices`, `set_usb`), because only the provider can read its own configuration. For libvirt they go through the same `apply_changes` as the hardware editor.
+- **The progress of Suspend to Disk** comes from `Connection::save_progress`, which the console asks every 250 ms while the app saves the VM (`Work::Saving`). It reads `virDomainGetJobInfo`: 1 minus the remaining memory divided by all of it, like `virsh managedsave --verbose`. At the start and while QEMU finishes the file, libvirt has no numbers (checked with libvirt 12.0 and software emulation). While it restores a VM, it blocks such calls until that is done, so the app does not ask, and shows a spinner.
 - **Activity icons** ask `Connection::device_activity` for byte counts every second while the console shows, and light up when a count changes.
 - **Popovers get their keys.** While a menu or dialog is open, the window doesn't hand keys to the console.
 

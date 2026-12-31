@@ -370,7 +370,7 @@ pub fn power_with(
     let provider = vm.connection().and_then(|connection| connection.provider());
     let work = provider.map(|provider| {
         (
-            vm.mark_busy_with(work(action), busy),
+            vm.mark_busy_with(work(action, is_saved), busy),
             provider.power(&vm.id(), action),
         )
     });
@@ -453,8 +453,10 @@ pub fn watch_guest(
 }
 
 /// What the user can still do while `action` runs.
-fn work(action: PowerAction) -> Work {
+fn work(action: PowerAction, is_saved: bool) -> Work {
     match action {
+        PowerAction::Save => Work::Saving,
+        PowerAction::Start | PowerAction::StartPaused if is_saved => Work::Restoring,
         PowerAction::ShutDown | PowerAction::Reboot => Work::Asking,
         PowerAction::ForceOff | PowerAction::DiscardSavedState => Work::Exclusive,
         _ => Work::Changing,

@@ -157,9 +157,42 @@ pub fn device_activity(connect: &Connect, id: &VmId) -> Result<DeviceActivity, V
     Ok(disks.chain(cards).collect())
 }
 
+/// `None` before and after libvirt writes the memory, and if it does not say
+/// how far it is.
+pub fn save_progress(connect: &Connect, id: &VmId) -> Result<Option<f64>, VcError> {
+    let domain = lookup(connect, id).map_err(|error| from_virt(&error))?;
+    match domain.job_info() {
+        Ok(job) => Ok(fraction(job.mem_total, job.mem_remaining)),
+        // It is off already, or the driver has no jobs.
+        Err(error)
+            if [ErrorNumber::OperationInvalid, ErrorNumber::NoSupport]
+                .iter()
+                .any(|number| error.code().is(*number)) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(from_virt(&error)),
+    }
+}
+
+/// Never quite 1, because QEMU still has to finish the file then.
+fn fraction(total: Option<u64>, remaining: Option<u64>) -> Option<f64> {
+    let (total, remaining) = (total.filter(|total| *total > 0)?, remaining?);
+    Some((1.0 - remaining as f64 / total as f64).clamp(0.0, 0.99))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn progress_needs_numbers() {
+        assert_eq!(fraction(Some(0), Some(0)), None);
+        assert_eq!(fraction(None, None), None);
+        assert_eq!(fraction(Some(200), Some(150)), Some(0.25));
+        assert_eq!(fraction(Some(200), Some(0)), Some(0.99));
+        assert_eq!(fraction(Some(200), Some(300)), Some(0.0));
+    }
 
     #[test]
     fn only_addresses_that_reach_the_vm_are_kept() {

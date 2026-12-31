@@ -240,6 +240,10 @@ row.read-only .suffixes {
 .console-cover {
   color: white;
 }
+.console-cover progressbar > text {
+  color: white;
+  opacity: 1;
+}
 .console-cover.dim {
   background: rgb(0 0 0 / 60%);
 }
