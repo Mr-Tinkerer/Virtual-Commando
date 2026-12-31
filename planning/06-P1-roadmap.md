@@ -24,7 +24,7 @@ This document turns the **P1 (Phase 1)** rows of doc 02 into an ordered list of 
 | **M6** ✓ | SPICE console | `vc-console`, `vc-app` | XL | VMs run in a tab, fullscreen, input capture |
 | **M7** ✓ | Hardware editor and XML editor | `vc-xml`, `vc-libvirt`, `vc-app` | XL | Every P1 device editable, live vs. pending shown |
 | **M8** | Storage pools and virtual networks | `vc-xml`, `vc-libvirt`, `vc-app` | L | Networks and Storage tabs |
-| **M9** | Create VM wizard and OS logos | `libosinfo`, `vc-xml`, `vc-libvirt`, `vc-app` | L | ISO to running VM in under a minute (flow 4.1), real OS logos after one click |
+| **M9** | Create VM wizard, OS logos and credits | `libosinfo`, `vc-xml`, `vc-libvirt`, `vc-app` | L | ISO to running VM in under a minute (flow 4.1), real OS logos after one click |
 | **M10** | Snapshots | `vc-libvirt`, `vc-app` | L | Tree view, revert, branching (flow 4.2) |
 | **M11** | Clone, import and export | `vc-libvirt`, `vc-app` | L | Full clone, native bundle, disk and XML import/export |
 | **M12** | Performance graphs and libmks (Beta) | `vc-libvirt`, `vc-console`, `libmks`, `vc-app` | M | Live graphs, opt-in libmks (Beta) console |
@@ -310,9 +310,9 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 
 **Exit:** every P1 row in doc 02 §11 and §13 works, and the wizard (M9) can pick any pool and network these pages create.
 
-### M9 · Create VM wizard and OS logos
+### M9 · Create VM wizard, OS logos and credits
 
-**Builds:** the New VM wizard (doc 03 §3.6) and the VM builders in `vc-xml` (doc 02 §4), and the download of the OS logos (doc 03 §2.1). Mockups: 04, 04b, 05, 05b, 11 (the "OS logos" row), 13 (the same row), 13c.
+**Builds:** the New VM wizard (doc 03 §3.6) and the VM builders in `vc-xml` (doc 02 §4), the download of the OS logos (doc 03 §2.1), and the credits screen (doc 03 §3.14). Mockups: 04, 04b, 05, 05b, 11 (the "OS logos" row), 13 (the same row), 13c, 15.
 
 - `libosinfo` / `libosinfo-sys` generated with `gir` from `Libosinfo-1.0.gir` (doc 04 §2).
 - Builders: a domain tree from libosinfo recommendations, domain capabilities and wizard choices. Defaults: q35, firmware auto-selection (`<os firmware='efi'>` with Secure Boot features when chosen), TPM 2.0 on by default for Windows 11, virtio devices where the OS supports them, qemu-ga and spice vdagent channels, `<graphics type='spice'/>` (or D-Bus per the M12 default), virtio-rng.
@@ -329,10 +329,14 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
   - Files go to `$XDG_DATA_HOME/virtual-commando/os-logos/` (doc 04 §5.3). `VcOsTile` uses them when they are there, and the letter tile otherwise. The window tile for Windows stays.
   - Preferences › General gets the same row (Download, Check for Updates, Remove), and Change Icon lists the logos that are downloaded.
   - Log steps as in doc 07 §2.1.
+- **Credits** (doc 03 §3.14). A dialog that names every third-party library, crate, program and asset, with its license.
+  - The crates come from `Cargo.lock`, only those that end up in the app, with the license and notice files from their sources. A script in `build-aux/` writes them into a data file that is committed, because distro builders have no network access.
+  - C libraries, programs, artwork and build tools are in a second data file that is written by hand. Start from doc 05's table, the package recipes and `REUSE.toml`.
+  - Both files are GResources. The dialog reads them when it opens, not at startup.
 
-**Tests:** builder golden files per OS family; wizard view-model tests; the logo download against a local test server (success, one logo missing, wrong file type, too large, redirect to plain HTTP, offline), and a test that no request is made before the click; the full flow on the KVM suite with Fedora, Ubuntu, Debian, Alpine and Windows 11 ISOs.
+**Tests:** builder golden files per OS family; wizard view-model tests; the logo download against a local test server (success, one logo missing, wrong file type, too large, redirect to plain HTTP, offline), and a test that no request is made before the click; a CI check that the credits match `Cargo.lock` and that every entry has a license text; the full flow on the KVM suite with Fedora, Ubuntu, Debian, Alpine and Windows 11 ISOs.
 
-**Exit:** flow 4.1 in under a minute from Home to a booting installer, for each test ISO, with UEFI and TPM where recommended. One click on the first-run page gives the VMs their logos, and the packages contain none.
+**Exit:** flow 4.1 in under a minute from Home to a booting installer, for each test ISO, with UEFI and TPM where recommended. One click on the first-run page gives the VMs their logos, and the packages contain none. Credits names everything the app links, runs or shows from others.
 
 ### M10 · Snapshots
 
@@ -511,6 +515,7 @@ Every P1 row in doc 02 and the milestone that delivers it.
 | §18 | Error dialogs with Copy Details | M4 |
 | §18 | First-run checks | M4 |
 | §18 | OS logos, downloaded with one click | M9 |
+| §18 | Credits screen | M9 |
 
 ## 5. After Phase 1
 

@@ -102,6 +102,8 @@ When the repository is created:
 4. Contributors: no CLA and no DCO sign-off (decided 2026-12-23). `CONTRIBUTING.md` says that contributions are released under the project's license, and that the contributor has the right to submit them.
 5. Metainfo file: `<project_license>GPL-3.0-or-later</project_license>`, and `<metadata_license>CC0-1.0</metadata_license>` as AppStream requires.
 
+6. Credits screen (M9, doc 03 §3.14): names every third-party library, crate, program and asset with its license. MIT, BSD and Apache-2.0 ask for their notices to come with binaries too, so it has the full texts. CI fails when a dependency is missing from it.
+
 ## Decision
 
 **Decided 2026-12-21:** GPL-3.0-or-later (SPDX `GPL-3.0-or-later`).

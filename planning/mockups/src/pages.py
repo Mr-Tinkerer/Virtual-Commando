@@ -977,9 +977,29 @@ def logs_menu(dark=False):
       <div class="sep"></div>
       <div class="mi">Preferences<span class="acc">Ctrl+,</span></div>
       <div class="mi">Keyboard Shortcuts<span class="acc">Ctrl+?</span></div>
+      <div class="mi">Credits</div>
       <div class="mi">About Virtual Commando</div>
     </div>'''
     return html.replace("</body>", pop + "</body>")
+
+# ------------------------------------------------------------------ credits
+def credits(dark=False):
+    def c(name, use, lic):
+        return row(name, use, "", f'<span class="dim" style="font-size:13px">{lic}</span>{ic("go-next",16,"dim")}')
+    d = f'''<div class="headerbar"><span class="spacer"></span><span style="font-weight:700">Credits</span><span class="spacer"></span>{btn(icon="window-close", cls="flat circular icon-only")}</div>
+      <div style="padding:14px 28px;height:640px;overflow:hidden">
+      <div class="dim" style="margin-bottom:14px;text-align:center">Virtual Commando is built on the work of these projects. Thank you!</div>
+      {entry(placeholder="Search names and licenses", icon="system-search", style="width:100%;margin-bottom:18px")}
+      {group("Libraries", [c("GTK", "The user interface", "LGPL-2.1-or-later"),
+                           c("libadwaita", "The look and the adaptive layout", "LGPL-2.1-or-later"),
+                           c("libvirt", "Managing the virtual machines", "LGPL-2.1-or-later"),
+                           c("spice-gtk", "The console", "LGPL-2.1-or-later")])}
+      {group("Artwork", [c("Dashboard Icons", "The OS logos, if you download them", "Apache-2.0")],
+             desc="OS logos are trademarks of their owners. They only show which system a VM runs, and don’t mean that anyone endorses this app.")}
+      {group("Rust Crates", [c("async-channel", "Messages between threads", "Apache-2.0 OR MIT"),
+                             c("quick-xml", "Reading and writing XML", "MIT")])}
+      </div>'''
+    return with_dialog(d, 400, 90, 640, 720, dark)
 
 PAGES = {
     "01-home": (home, False),
@@ -1022,4 +1042,5 @@ PAGES = {
     "14c-save-report": (log_report, False),
     "14d-open-logs": (logs_menu, False),
     "14e-qemu-log-unlocked": (lambda d: logs(d, True), False),
+    "15-credits": (credits, False),
 }

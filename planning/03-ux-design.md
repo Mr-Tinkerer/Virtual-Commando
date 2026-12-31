@@ -45,7 +45,7 @@ The app is called **Virtual Commando** (decided). The crate is `virtual-commando
 | Area | Widget | Notes |
 |---|---|---|
 | Window | `AdwApplicationWindow` + `AdwOverlaySplitView` | Sidebar collapses into an overlay below ~900 px wide (toggle button appears in the header). |
-| Sidebar header | `AdwHeaderBar` | "+" menu button (New VM, Import, Add Connection, New Network, New Pool), app title, main menu (Preferences, Keyboard Shortcuts, About). |
+| Sidebar header | `AdwHeaderBar` | "+" menu button (New VM, Import, Add Connection, New Network, New Pool), app title, main menu (Preferences, Keyboard Shortcuts, Credits, About). |
 | Search | `GtkSearchEntry` | Always visible. Filters the tree live by name, folder, OS and state (`state:running`), and by tag (`tag:dev`) once tags exist (P2). Ctrl+F focuses it. |
 | Library tree | `GtkListView` + `GtkTreeListModel` | One section per connection, then folders, then VMs, then "Networks" and "Storage" rows for that connection. |
 | Jobs card | Custom, bottom of sidebar | Only shown while a background job runs (export, import, clone, block copy, backup, migration). Click opens the Jobs popover with all jobs and cancel buttons. |
@@ -352,6 +352,18 @@ Opened from the main menu or Ctrl+,. It's a dialog (`AdwPreferencesDialog`) with
 A tab with what the user did, what followed from it and what went wrong, opened from the main menu. Error dialogs show the steps before the error, and Save Report writes a file for a bug report. See [07 · Logging](07-logging.md), sections 5 and 6.
 
 ![Logs](mockups/14-logs.png)
+
+### 3.14 Credits
+
+Credits everything by others that the project uses. A dialog, opened with **Credits** in the main menu, just above About. It's a dialog of our own, because `AdwAboutDialog` has no search and shows all license texts on one long page.
+
+![Credits](mockups/15-credits.png)
+
+- **Groups:** Libraries (GTK, libadwaita, libvirt, …), Rust crates, Programs (what the app runs or talks to, such as QEMU and `xmllint`), Artwork (Dashboard Icons, Adwaita icons, …) and Build tools (Meson, Blueprint, …).
+- **Each row** has the name, what the app uses it for, and its license. It opens a page with the version if it is known, the copyright notice, the full license text and a link to the project's site.
+- **Search** covers names and licenses.
+- **OS logos:** a note under Artwork says that the logos are trademarks of their owners, only identify each OS, and don't mean that anyone endorses the app.
+- **It works offline.** All texts are part of the app.
 
 ---
 
