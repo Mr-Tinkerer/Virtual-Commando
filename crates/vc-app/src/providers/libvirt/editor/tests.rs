@@ -400,8 +400,15 @@ fn every_kind_of_device_can_be_added() {
         Kind::HardDisk,
     ] {
         let before = setup.definition().devices().count();
-        context.block_on(add::add(&setup.editor, kind));
+        add::add(&setup.editor, kind);
         settle();
+        if kind == Kind::HardDisk {
+            let Page::Device(place) = setup.editor.page() else {
+                panic!("not its page");
+            };
+            context.block_on(storage::create_image(&setup.editor, &place));
+            settle();
+        }
         // A disk can bring its controller.
         assert!(setup.definition().devices().count() > before, "{kind:?}");
         assert!(matches!(setup.editor.page(), Page::Device(_)), "{kind:?}");
@@ -431,6 +438,71 @@ fn every_kind_of_device_can_be_added() {
     settle();
     let left = setup.editor.read(|edit| edit.new_volumes().count());
     assert_eq!(left, Some(1));
+}
+
+#[gtk::test]
+fn a_new_disk_starts_without_an_image() {
+    let setup = Setup::new(None);
+    let context = glib::MainContext::default();
+    let is_shown = |title: &str| setup.find_row::<adw::PreferencesRow>(title).is_some();
+    add::add(&setup.editor, Kind::HardDisk);
+    settle();
+    let page = setup.editor.page();
+    let Page::Device(place) = page.clone() else {
+        panic!("{page:?}");
+    };
+    let source = || Disk(setup.definition().device(&place).unwrap()).source();
+    let row: adw::ActionRow = setup.row("Image");
+    assert_eq!(row.subtitle().as_deref(), Some("No image yet"));
+    for title in ["New image", "Size (GiB)", "Bus", "Advanced"] {
+        assert!(!is_shown(title), "{title}");
+    }
+
+    // Apply leads back to it, and changes nothing.
+    let stored = setup.pages().len();
+    setup.show(Page::Overview);
+    assert!(!context.block_on(setup.editor.apply()));
+    settle();
+    answer(&open_dialog().expect("an error"), "close");
+    assert_eq!(setup.editor.page(), page);
+    assert_eq!(setup.pages().len(), stored);
+    assert!(setup.editor.has_changes());
+
+    // Creating an image shows its settings.
+    let chosen = Rc::new(Cell::new(false));
+    let list = images::choose(&setup.editor, false, None, {
+        let chosen = Rc::clone(&chosen);
+        move |_, choice| chosen.set(matches!(choice, images::Choice::New))
+    });
+    wait_until(|| list.is_loaded());
+    assert!(list.create_row().is_sensitive());
+    ActionRowExt::activate(list.create_row());
+    assert!(chosen.get());
+    context.block_on(storage::create_image(&setup.editor, &place));
+    settle();
+    let new = Some(DiskSource::File("/images/web.qcow2".into()));
+    assert_eq!(source(), new);
+    for title in ["New image", "Size (GiB)", "Format", "Bus", "Advanced"] {
+        assert!(is_shown(title), "{title}");
+    }
+    // Another click keeps what the user entered.
+    setup.row::<adw::SpinRow>("Size (GiB)").set_value(7.0);
+    context.block_on(storage::create_image(&setup.editor, &place));
+    settle();
+    assert_eq!(setup.row::<adw::SpinRow>("Size (GiB)").value(), 7.0);
+    assert_eq!(source(), new);
+
+    // Once it exists, it is like any other image.
+    assert!(context.block_on(setup.editor.apply()));
+    settle();
+    // libvirt sorts the disks, and the page follows.
+    let Page::Device(place) = setup.editor.page() else {
+        panic!("the page is gone");
+    };
+    let definition = setup.definition();
+    assert_eq!(Disk(definition.device(&place).unwrap()).source(), new);
+    assert!(!is_shown("New image") && !is_shown("Size (GiB)"));
+    assert!(is_shown("Bus") && is_shown("Image"));
 }
 
 #[gtk::test]
@@ -832,7 +904,10 @@ fn a_chosen_image_gets_its_real_format() {
         let picked = Rc::new(RefCell::new(None));
         let list = images::choose(&setup.editor, false, None, {
             let picked = Rc::clone(&picked);
-            move |_, image| {
+            move |_, choice| {
+                let images::Choice::Existing(image) = choice else {
+                    panic!("a new image");
+                };
                 picked.replace(Some(image.format.to_string()));
             }
         });
@@ -1117,7 +1192,7 @@ fn a_graphics_card_only_has_the_settings_of_its_model() {
 #[gtk::test]
 fn a_second_graphics_card_can_be_the_main_one() {
     let setup = Setup::new(Some("video 0"));
-    glib::MainContext::default().block_on(add::add(&setup.editor, Kind::GraphicsCard));
+    add::add(&setup.editor, Kind::GraphicsCard);
     settle();
     let second = DeviceRef::new("video", 1);
     assert_eq!(setup.editor.page(), Page::Device(second.clone()));
@@ -1144,7 +1219,7 @@ fn sound_has_a_card_and_an_output() {
     assert_eq!(sound.to_string(), "<sound model='usb' multichannel='yes'/>");
 
     for _ in 0..2 {
-        glib::MainContext::default().block_on(add::add(&setup.editor, Kind::SoundOutput));
+        add::add(&setup.editor, Kind::SoundOutput);
         settle();
     }
     let first = Page::Device(DeviceRef::new("audio", 0));
@@ -1181,7 +1256,7 @@ fn the_watchdog_of_the_chipset_stays() {
         !remove.is_sensitive()
     };
     assert!(is_grey());
-    glib::MainContext::default().block_on(add::add(&setup.editor, Kind::Watchdog));
+    add::add(&setup.editor, Kind::Watchdog);
     settle();
     let second = DeviceRef::new("watchdog", 1);
     assert_eq!(setup.editor.page(), Page::Device(second.clone()));
@@ -1249,7 +1324,7 @@ fn an_input_device_only_shows_what_it_has() {
 #[gtk::test]
 fn a_serial_port_can_go_to_many_places() {
     let setup = Setup::new(None);
-    glib::MainContext::default().block_on(add::add(&setup.editor, Kind::SerialPort));
+    add::add(&setup.editor, Kind::SerialPort);
     settle();
     let has = |title: &str| texts(&setup.editor).iter().any(|text| text == title);
     assert!(!has("Path on the host") && !has("Port"));
@@ -1278,7 +1353,7 @@ fn a_hidden_field_with_a_wrong_value_blocks_nothing() {
     let imp = setup.editor.imp();
     let is_blocked = || !imp.list.is_sensitive() && !imp.apply_button.is_sensitive();
     let is_free = || imp.list.is_sensitive() && imp.apply_button.is_sensitive();
-    glib::MainContext::default().block_on(add::add(&setup.editor, Kind::SerialPort));
+    add::add(&setup.editor, Kind::SerialPort);
     settle();
     choose(&setup.row("Connected to"), "A file");
     let path: adw::EntryRow = setup.row("Path on the host");
@@ -1328,7 +1403,7 @@ fn a_wrong_value_is_used_when_another_setting_makes_it_right() {
 #[gtk::test]
 fn firmware_messages_use_the_address_of_the_firmware() {
     let setup = Setup::new(None);
-    glib::MainContext::default().block_on(add::add(&setup.editor, Kind::SerialPort));
+    add::add(&setup.editor, Kind::SerialPort);
     settle();
     let has = |title: &str| texts(&setup.editor).iter().any(|text| text == title);
     assert!(!has("Address in the guest"));

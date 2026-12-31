@@ -190,9 +190,11 @@ fn disk(disk: &Disk<&Element>) -> Description {
     };
     let source = match disk.source() {
         Some(source) => source_name(&source),
-        None => gettext("Empty"),
+        None if disk.is_removable() => gettext("Empty"),
+        None => gettext("No image yet"),
     };
-    let format = disk.format().filter(|_| !disk.is_removable());
+    let has_image = !disk.is_removable() && disk.source().is_some();
+    let format = disk.format().filter(|_| has_image);
     description(
         icon,
         title,

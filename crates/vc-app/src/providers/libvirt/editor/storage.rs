@@ -10,7 +10,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
-use virtual_commando_core::VcError;
+use virtual_commando_core::{ErrorKind, VcError};
 use virtual_commando_libvirt::{DiskSize, DomainEdit, NewVolume};
 use virtual_commando_xml::{
     CacheMode, DeviceRef, DiscardMode, Disk, DiskBus, DiskDevice, DiskFormat, DiskSource, Element,
@@ -20,9 +20,10 @@ use virtual_commando_xml::{
 use super::super::devices;
 use super::form::{self, Form, Key, get, or_default, set, set_to};
 use super::help;
+use super::images::Choice;
 use super::{VcHardwareEditor, images};
-use crate::format;
-use crate::logging::steps;
+use crate::logging::steps::{self, N_, Step};
+use crate::{errors, format};
 
 const GIB: u64 = 1 << 30;
 const DEFAULT_SIZE: u64 = 20 * GIB;
@@ -34,10 +35,18 @@ pub fn disk(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
             disk.is_some_and(|disk| disk.is_removable())
         })
         .unwrap_or(false);
+    let has_image = editor
+        .read(|edit| Disk(edit.definition.device(place)?).source())
+        .flatten()
+        .is_some();
     let new = editor.read(|edit| new_volume(edit, place)).flatten();
 
     form.group("", "");
     image(form, place, removable);
+    if !removable && !has_image {
+        // The rest depends on the image. Choosing one makes the form again.
+        return;
+    }
     match new {
         Some(volume) => new_image(form, editor, volume),
         None if !removable => size(form, place),
@@ -63,7 +72,8 @@ fn image(form: &Rc<Form>, place: &DeviceRef, removable: bool) {
                     Some(match source {
                         Some(DiskSource::File(path) | DiskSource::Block(path)) => path,
                         Some(source) => devices::source_name(&source),
-                        None => gettext("Empty"),
+                        None if removable => gettext("Empty"),
+                        None => gettext("No image yet"),
                     })
                 })
                 .flatten()
@@ -94,22 +104,38 @@ fn image(form: &Rc<Form>, place: &DeviceRef, removable: bool) {
     form.button(&row, &label, move |editor| {
         let place = place.clone();
         let source = editor.read(|edit| Disk(edit.definition.device(&place)?).source());
-        images::choose(editor, removable, source.flatten(), move |editor, image| {
-            editor.change(|edit| {
-                if let Some(disk) = edit.definition.device_mut(&place) {
-                    let mut disk = Disk(disk);
-                    disk.set_source(Some(&image.source));
-                    disk.set_format(Some(image.format.clone()));
-                }
-            });
-            editor.rebuild();
-            if !removable {
-                let (editor, place) = (editor.clone(), place.clone());
-                steps::spawn(async move {
-                    use_discard(&editor, &place, &image.source).await;
+        images::choose(
+            editor,
+            removable,
+            source.flatten(),
+            move |editor, choice| {
+                let image = match choice {
+                    Choice::Existing(image) => image,
+                    Choice::New => {
+                        let step = Step::new("vm.create-disk", N_("Create a new disk"));
+                        let (editor, place) = (editor.clone(), place.clone());
+                        step.vm(editor.vm()).run(|| {
+                            steps::spawn(async move { create_image(&editor, &place).await });
+                        });
+                        return;
+                    }
+                };
+                editor.change(|edit| {
+                    if let Some(disk) = edit.definition.device_mut(&place) {
+                        let mut disk = Disk(disk);
+                        disk.set_source(Some(&image.source));
+                        disk.set_format(Some(image.format.clone()));
+                    }
                 });
-            }
-        });
+                editor.rebuild();
+                if !removable {
+                    let (editor, place) = (editor.clone(), place.clone());
+                    steps::spawn(async move {
+                        use_discard(&editor, &place, &image.source).await;
+                    });
+                }
+            },
+        );
     });
 }
 
@@ -153,8 +179,51 @@ fn free_name(vm: &str, format: &DiskFormat, is_taken: impl Fn(&str) -> bool) -> 
         .expect("there are enough numbers")
 }
 
-/// A disk with a new image. `None` when there is no place for the image.
-pub async fn new_disk(editor: &VcHardwareEditor) -> Result<Option<NewVolume>, VcError> {
+/// Gives a disk a new image, which Apply creates.
+pub async fn create_image(editor: &VcHardwareEditor, place: &DeviceRef) {
+    let source = |edit: &DomainEdit| Some(Disk(edit.definition.device(place)?).source());
+    let Some(old) = editor.read(source).flatten() else {
+        return;
+    };
+    // It has one already, maybe with settings from the user.
+    if editor.read(|edit| new_volume(edit, place).is_some()) == Some(true) {
+        return;
+    }
+    let volume = match new_disk(editor).await {
+        Ok(Some(volume)) => volume,
+        Ok(None) => {
+            let error = VcError::new(
+                ErrorKind::NotFound,
+                gettext("There is no running storage pool for the new disk."),
+            );
+            errors::show(editor, &error);
+            return;
+        }
+        Err(error) => {
+            errors::show(editor, &error);
+            return;
+        }
+    };
+    // The user can do something else while this reads the storage pool.
+    if editor.read(source).flatten().as_ref() != Some(&old) {
+        return;
+    }
+    tracing::info!(pool = volume.pool, "the disk gets a new image");
+    let source = DiskSource::File(volume.path.clone());
+    editor.change(|edit| {
+        if let Some(disk) = edit.definition.device_mut(place) {
+            let mut disk = Disk(disk);
+            disk.set_source(Some(&source));
+            disk.set_format(volume.definition.format());
+        }
+        edit.create_volume(volume);
+    });
+    editor.rebuild();
+    use_discard(editor, place, &source).await;
+}
+
+/// A new image for a disk. `None` when there is no place for it.
+async fn new_disk(editor: &VcHardwareEditor) -> Result<Option<NewVolume>, VcError> {
     let pool = editor
         .options()
         .pools

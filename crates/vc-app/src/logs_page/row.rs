@@ -199,7 +199,7 @@ fn icon_of(action: &str) -> &'static str {
         "vm.apply" => "object-select-symbolic",
         "vm.undo-change" | "vm.revert-changes" => "edit-undo-symbolic",
         "vm.delete" | "vm.remove-device" | "logs.delete" => "user-trash-symbolic",
-        "vm.add-device" => "list-add-symbolic",
+        "vm.add-device" | "vm.create-disk" => "list-add-symbolic",
         "vm.rename" | "vm.notes" | "vm.change-icon" => "document-edit-symbolic",
         "vm.settings" | "app.preferences" | "app.setting" | "vm.change-setting" => {
             "preferences-system-symbolic"

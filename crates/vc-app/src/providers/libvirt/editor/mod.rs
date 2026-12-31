@@ -34,7 +34,7 @@ use adw::subclass::prelude::*;
 use gettextrs::{gettext, ngettext};
 use gtk::{CompositeTemplate, glib};
 use tracing::{Instrument, Span};
-use virtual_commando_core::{GuestAddresses, PowerAction, VcError};
+use virtual_commando_core::{ErrorKind, GuestAddresses, PowerAction, VcError};
 use virtual_commando_libvirt::{
     ApplyReport, DiskSize, DomainEdit, DomainState, HostOptions, LibvirtConnection, Outcome,
     PoolOption, can_hot_plug,
@@ -1144,6 +1144,9 @@ impl VcHardwareEditor {
     /// so the window should stay.
     async fn apply(&self) -> bool {
         let imp = self.imp();
+        if self.shows_missing_image() {
+            return false;
+        }
         let Some(edit) = self.read(Clone::clone) else {
             return false;
         };
@@ -1172,6 +1175,30 @@ impl VcHardwareEditor {
             errors::show(self, error);
         }
         result.unwrap_or(false)
+    }
+
+    /// libvirt refuses a hard disk without an image. So this leads to the
+    /// first one, and says whether there is any.
+    fn shows_missing_image(&self) -> bool {
+        let without = |edit: &DomainEdit| {
+            let mut disks = edit.definition.disks();
+            disks.position(|disk| !disk.is_removable() && disk.source().is_none())
+        };
+        let Some(place) = self.read(without).flatten() else {
+            return false;
+        };
+        let page = Page::Device(DeviceRef::new("disk", place));
+        let summary = gettext(
+            "Choose an image for {disk} or create a new one. You can also remove the disk.",
+        )
+        .replace("{disk}", &self.page_title(&page));
+        let imp = self.imp();
+        imp.mode.set_active_name(Some("settings"));
+        self.show_page(page);
+        imp.split_view.set_show_content(true);
+        let error = VcError::new(ErrorKind::InvalidState, summary);
+        errors::show_with_heading(self, &gettext("A Disk Has No Image"), &error);
+        true
     }
 
     async fn read_disk_sizes(&self) {
