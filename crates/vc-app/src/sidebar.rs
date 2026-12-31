@@ -129,6 +129,7 @@ impl VcSidebar {
                 } else if let Some(item) = only_selected(selection) {
                     this.open(&item, false);
                 }
+                this.mark_picked();
             }
         ));
 
@@ -253,6 +254,25 @@ impl VcSidebar {
         // The bitset follows the selection.
         if selected.is_empty() {
             self.select_current(false);
+        }
+    }
+
+    /// Gives VMs that were picked with Shift or Ctrl another color than the row
+    /// of the current tab.
+    fn mark_picked(&self) {
+        let imp = self.imp();
+        let Some(selection) = imp.selection.get() else {
+            return;
+        };
+        let is_picked = match only_selected(selection).as_ref().map(VcTreeItem::node) {
+            Some(node @ Node::Vm(_)) => node.key() != *imp.current.borrow(),
+            Some(_) => false,
+            None => selection.selection().size() > 1,
+        };
+        if is_picked {
+            imp.list.add_css_class("picked");
+        } else {
+            imp.list.remove_css_class("picked");
         }
     }
 
@@ -399,7 +419,7 @@ impl VcSidebar {
             return;
         };
         if keeps_several && selection.selection().size() > 1 {
-            return;
+            return self.mark_picked();
         }
         let position = (0..selection.n_items()).find(|&position| {
             item_at(selection, position).is_some_and(|item| item.node().key() == *key)
@@ -410,6 +430,7 @@ impl VcSidebar {
             None => selection.unselect_all(),
         };
         imp.is_syncing.set(false);
+        self.mark_picked();
     }
 }
 

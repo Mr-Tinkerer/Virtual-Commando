@@ -34,6 +34,14 @@
   background: var(--popover-bg-color);
   color: var(--popover-fg-color);
 }
+/* VMs that are selected with Shift or Ctrl. */
+.library-tree.picked > row:selected,
+.library-tree.picked > row:selected:hover,
+.library-tree.picked > row:selected:active {
+  background: #15539e;
+  color: white;
+}
+.library-tree.picked > row:selected .dimmed { opacity: 0.8; }
 /* Where a dragged VM would go. */
 sidebar-row:drop(active) {
   border-radius: 6px;

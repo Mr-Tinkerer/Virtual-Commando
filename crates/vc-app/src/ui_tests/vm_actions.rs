@@ -815,8 +815,12 @@ fn selected_vms_are_used_together() {
     let tabs = app.tabs();
 
     assert!(group("a").is_none());
+    let sidebar = app.view.imp().sidebar.get();
+    let is_blue = || sidebar.imp().list.has_css_class("picked");
+    assert!(!is_blue());
     select(&app, "a", "b");
     assert_eq!(app.tabs(), tabs, "only a single one opens");
+    assert!(is_blue());
     // A new row does not end it.
     let late = app.host.add_vm("late", VmState::Off);
     arrived(&app, &late);
@@ -868,7 +872,6 @@ fn selected_vms_are_used_together() {
     name("Work");
     wait_until(|| folders() == ["Work", "Work", ""]);
     // From Home over the connection and the folder, but only the VMs count.
-    let sidebar = app.view.imp().sidebar.get();
     let selection = sidebar.imp().selection.get().unwrap();
     selection.select_range(0, selection.n_items(), true);
     assert_eq!(sidebar.selected_vms().len(), 4);
@@ -876,6 +879,7 @@ fn selected_vms_are_used_together() {
     // Without any VM, it goes back to the current tab.
     selection.select_range(0, 3, true);
     assert_eq!(sidebar.selected_key(), Some(Node::Vm(web.clone()).key()));
+    assert!(!is_blue());
     assert_eq!(app.tabs(), tabs);
     run(&group("Work").unwrap(), "ungroup");
     wait_until(|| folders() == ["", "", ""]);
