@@ -153,7 +153,7 @@ impl Usage {
                 self.add(vm, &path, VolumeRole::BaseImage);
             }
         }
-        if let Some(path) = definition.nvram() {
+        if let Some(path) = definition.nvram().or(definition.nvram_device()) {
             self.add(vm, path, VolumeRole::Nvram);
         }
         for tpm in definition.tpms() {
