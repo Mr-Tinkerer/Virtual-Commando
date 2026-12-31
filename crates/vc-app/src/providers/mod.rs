@@ -81,9 +81,9 @@ pub struct UsbChoice {
 pub struct ObjectPage {
     pub content: gtk::Widget,
     /// For the start of the header bar.
-    pub start: gtk::Widget,
+    pub start: Option<gtk::Widget>,
     /// For the end of the header bar.
-    pub end: gtk::Widget,
+    pub end: Option<gtk::Widget>,
 }
 
 /// Work for the thread of the UI. It starts when it is first polled.

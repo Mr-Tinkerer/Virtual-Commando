@@ -294,7 +294,8 @@ fn a_network_can_be_added_stopped_and_deleted() {
     click(&page, "Start “mine”");
     wait_until(|| network(&page, "mine").active);
 
-    page.activate_action("network.delete", None).unwrap();
+    let uuid = network(&page, "mine").uuid.to_variant();
+    page.activate_action("network.delete", Some(&uuid)).unwrap();
     host.accept("_Delete");
     wait_until(|| page.networks().iter().all(|network| network.name != "mine"));
 }
@@ -426,6 +427,89 @@ fn the_networks_page_goes_away() {
     host.window.set_content(gtk::Widget::NONE);
     settle();
     wait_until(|| weak.upgrade().is_none());
+}
+
+fn all<T: IsA<gtk::Widget>>(widget: &impl IsA<gtk::Widget>, found: &mut Vec<T>) {
+    let mut child = widget.first_child();
+    while let Some(widget) = child {
+        found.extend(widget.clone().downcast::<T>());
+        all(&widget, found);
+        child = widget.next_sibling();
+    }
+}
+
+/// What is in a menu, with what each item does.
+fn items_of(menu: &gtk::PopoverMenu) -> Vec<String> {
+    fn add(menu: &gtk::gio::MenuModel, items: &mut Vec<String>) {
+        for index in 0..menu.n_items() {
+            let value = |name| {
+                let value = menu.item_attribute_value(index, name, None);
+                value.map(|value| value.to_string()).unwrap_or_default()
+            };
+            items.push(["label", "action", "target"].map(value).join(" "));
+            if let Some(section) = menu.item_link(index, "section") {
+                add(&section, items);
+            }
+        }
+    }
+    let mut items = Vec::new();
+    add(&menu.menu_model().expect("a menu"), &mut items);
+    items
+}
+
+/// A right-click on each row shows what its button shows.
+fn check_menus(view: &gtk::ColumnView) {
+    let mut buttons: Vec<gtk::MenuButton> = Vec::new();
+    all(view, &mut buttons);
+    assert!(!buttons.is_empty());
+    let controllers = view.observe_controllers();
+    let clicks = controllers.iter::<glib::Object>().map(Result::unwrap);
+    let mut clicks = clicks.filter_map(|it| it.downcast::<gtk::GestureClick>().ok());
+    let click = clicks.find(|it| it.button() == 3).unwrap();
+    for button in buttons {
+        let popover = button.popover().and_downcast::<gtk::PopoverMenu>();
+        let expected = items_of(&popover.unwrap());
+        // Beside the texts in the row.
+        let bounds = button.compute_bounds(view).unwrap();
+        let (x, y) = (20.0, bounds.y() + bounds.height() / 2.0);
+        click.emit_by_name::<()>("pressed", &[&1, &x, &f64::from(y)]);
+        let menu = find(view, &|menu: &gtk::PopoverMenu| {
+            menu.parent().as_ref() == Some(view.upcast_ref())
+        });
+        let menu = menu.expect("a menu at the pointer");
+        assert_eq!(items_of(&menu), expected);
+        assert!(!menu.has_arrow());
+        menu.popdown();
+        settle();
+        wait_until(|| menu.parent().is_none());
+    }
+}
+
+/// The titles of the columns, each with whether a click on it sorts.
+fn check_sorting(view: &gtk::ColumnView) {
+    for column in view.columns().iter::<gtk::ColumnViewColumn>() {
+        let column = column.unwrap();
+        let title = column.title().unwrap_or_default();
+        assert_eq!(column.sorter().is_some(), !title.is_empty(), "{title}");
+        if !title.is_empty() {
+            for order in [gtk::SortType::Ascending, gtk::SortType::Descending] {
+                view.sort_by_column(Some(&column), order);
+                settle();
+            }
+        }
+    }
+    view.sort_by_column(None, gtk::SortType::Ascending);
+}
+
+#[gtk::test]
+fn rows_have_one_menu_and_every_column_sorts() {
+    let host = Host::new();
+    let page = host.networks();
+    check_menus(&page.table().view);
+    check_sorting(&page.table().view);
+    let page = host.storage();
+    check_menus(&page.table().view);
+    check_sorting(&page.table().view);
 }
 
 /// Picks an item of the menu of a volume.

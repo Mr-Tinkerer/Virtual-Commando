@@ -513,16 +513,16 @@ impl VcStoragePage {
                 name.set_tooltip_text(row.volume.definition.path());
                 cell.append(&name);
             },
-            Some(|a, b| {
+            |a, b| {
                 let name = |row: &Row| row.volume.name().to_lowercase();
                 name(a).cmp(&name(b))
-            }),
+            },
         );
         name.set_expand(true);
         table.column(
             &gettext("Type"),
             |cell, row| cell.append(&short_text(&role_name(row.volume.role))),
-            Some(|a, b| role_name(a.volume.role).cmp(&role_name(b.volume.role))),
+            |a, b| role_name(a.volume.role).cmp(&role_name(b.volume.role)),
         );
         table.column(
             &gettext("Format"),
@@ -530,7 +530,11 @@ impl VcStoragePage {
                 let format = row.volume.definition.format();
                 cell.append(&code(format.as_ref().map_or("—", DiskFormat::as_str)));
             },
-            None,
+            |a, b| {
+                let format = |row: &Row| row.volume.definition.format();
+                let name = |row: &Row| format(row).map(|it| it.as_str().to_owned());
+                name(a).cmp(&name(b))
+            },
         );
         let size = |bytes: Option<u64>| {
             let label = short_text(&bytes.map_or_else(|| "—".into(), format::bytes));
@@ -540,37 +544,23 @@ impl VcStoragePage {
         table.column(
             &gettext("Capacity"),
             move |cell, row| cell.append(&size(row.volume.definition.capacity())),
-            Some(|a, b| {
+            |a, b| {
                 let capacity = |row: &Row| row.volume.definition.capacity();
                 capacity(a).cmp(&capacity(b))
-            }),
+            },
         );
         table.column(
             &gettext("On Disk"),
             move |cell, row| cell.append(&size(row.volume.definition.allocation())),
-            Some(|a, b| {
+            |a, b| {
                 let allocation = |row: &Row| row.volume.definition.allocation();
                 allocation(a).cmp(&allocation(b))
-            }),
-        );
-        table.column(&gettext("Used By"), fill_users, None);
-        let menus = table.menus();
-        table.column(
-            "",
-            move |cell, row| {
-                let more = gtk::MenuButton::builder()
-                    .icon_name("view-more-symbolic")
-                    .tooltip_text(gettext("More"))
-                    .valign(gtk::Align::Center)
-                    .css_classes(["flat"])
-                    .menu_model(&volume_menu(&row.volume))
-                    .build();
-                Table::<Row>::guard_menu(&menus, &more);
-                cell.set_halign(gtk::Align::End);
-                cell.append(&more);
             },
-            None,
         );
+        table.column(&gettext("Used By"), fill_users, |a, b| {
+            users_order(a).cmp(&users_order(b))
+        });
+        table.menu_column(|_, _| {}, |row| volume_menu(&row.volume));
         table
     }
 
@@ -906,6 +896,19 @@ fn volume_menu(volume: &VolumeState) -> gio::Menu {
         menu.append_section(None, &section);
     }
     menu
+}
+
+/// Volumes with a VM come first, by the names of the VMs.
+fn users_order(row: &Row) -> (bool, Vec<String>, bool, &[String]) {
+    let names = row.vms.iter().map(|vm| vm.display_name().to_lowercase());
+    let volume = &row.volume;
+    let is_free = volume.vms.is_empty();
+    (
+        is_free,
+        names.collect(),
+        !is_unused(volume),
+        &volume.overlays,
+    )
 }
 
 fn fill_users(cell: &gtk::Box, row: &Row) {

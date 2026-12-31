@@ -832,6 +832,8 @@ struct LeaseRow {
     address: IpAddr,
     mac: String,
     expires: String,
+    /// For the order.
+    until: i64,
 }
 
 /// The table of the addresses that guests have now.
@@ -857,7 +859,7 @@ impl Leases {
                 name.set_width_chars(10);
                 cell.append(&name);
             },
-            Some(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+            |a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()),
         );
         guest.set_expand(true);
         table.column(
@@ -867,19 +869,19 @@ impl Leases {
                 address.set_selectable(true);
                 cell.append(&address);
             },
-            Some(|a, b| a.address.cmp(&b.address)),
+            |a, b| a.address.cmp(&b.address),
         );
         table.column(
             "MAC",
             |cell, row| {
                 cell.append(&code(&row.mac));
             },
-            None,
+            |a, b| a.mac.to_lowercase().cmp(&b.mac.to_lowercase()),
         );
         table.column(
             &gettext("Expires"),
             |cell, row| cell.append(&short_text(&row.expires)),
-            None,
+            |a, b| a.until.cmp(&b.until),
         );
         table.view.add_css_class("dense");
         let root = column();
@@ -962,6 +964,7 @@ impl Leases {
                 let vm = vms.get(&mac.to_lowercase()).cloned();
                 let name = vm.as_ref().map(VcVm::display_name);
                 let name = name.or(lease.hostname.clone());
+                let is_static = is_static(&network.definition, &lease);
                 LeaseRow {
                     key: format!("{mac} {}", lease.address),
                     vm,
@@ -969,11 +972,15 @@ impl Leases {
                     address: lease.address,
                     mac,
                     expires: match lease.expires {
-                        _ if is_static(&network.definition, &lease) => gettext("static"),
+                        _ if is_static => gettext("static"),
                         None => gettext("never"),
                         Some(time) => {
                             duration(u64::try_from(time.saturating_sub(now)).unwrap_or(0))
                         }
+                    },
+                    until: match lease.expires {
+                        Some(time) if !is_static => time,
+                        _ => i64::MAX,
                     },
                 }
             })

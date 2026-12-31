@@ -283,7 +283,7 @@ An `AdwDialog` with an `AdwNavigationView` inside, four pages: **Install source 
 
 ![Virtual networks](mockups/08-virtual-networks.png)
 
-- Opens as a tab from the sidebar's "Networks" row. This is our version of Workstation's Virtual Network Editor: one table of all networks with mode, bridge device, subnet, DHCP, autostart switch, and start/stop.
+- Opens as a tab from the sidebar's "Networks" row. This is our version of Workstation's Virtual Network Editor: one table of all networks with mode, bridge device, subnet, DHCP, autostart switch, and start/stop. A click on a column header sorts by it, and a right-click on a row shows the same menu as its "⋮" button. "Add Network" is above the table.
 - Below the table, the selected network's details in sub-views: Overview, IPv4, IPv6, DHCP, DNS, Port Forwarding (P3), XML. The DHCP view shows the address range, static leases, and the live lease table matched to VM names (doc 02, §11).
 - "Add Network" opens a short dialog that starts from the Workstation-style presets (NAT, Host-only, Bridged, Routed, Open) and fills sensible defaults (next free `192.168.x.0/24`, DHCP on). So far it has NAT and isolated networks.
 - Changes are stored at once, without an Apply button, and only the XML view has one. If the network runs and libvirt can't take over a change, a bar offers to restart it.
@@ -294,7 +294,7 @@ An `AdwDialog` with an `AdwNavigationView` inside, four pages: **Install source 
 
 - Pools on the left with capacity bars (amber above 60%, red above 85%). Volumes of the selected pool on the right: name, **Type**, format, capacity, on-disk size and **Used by**. Type says what the file is, each with its own icon: Disk, Base image (a read-only backing file for linked clones), Snapshot disk (an external snapshot overlay), Snapshot memory, Saved state (a suspended VM's memory), NVRAM, TPM state, ISO image, Cloud-init seed, or Unknown. The app works this out from the VM and snapshot XML that reference each file, and from the backing chain.
 - Volumes used by nothing get a "Not used by any VM" pill, except for ISO images, cloud-init seeds and unknown files, because being unused says nothing about them. **Clean Up Unused…** lists them with checkboxes and their sizes before deleting anything (doc 02, §13 "orphan volumes").
-- Each volume has a "⋮" menu with Resize, Clone, Show XML, Wipe and Delete. New Volume is above the table.
+- Each volume has a "⋮" menu with Resize, Clone, Show XML, Wipe and Delete, which a right-click on its row shows too. New Volume is above the table, and a click on a column header sorts by it.
 - Upload… (P2), and the pool's own actions (start, stop, refresh, autostart, delete) in the header "⋮" menu.
 
 ### 3.10 Import wizard

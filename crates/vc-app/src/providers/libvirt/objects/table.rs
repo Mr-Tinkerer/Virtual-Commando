@@ -9,7 +9,8 @@ use std::cmp::Ordering;
 use std::marker::PhantomData;
 use std::rc::Rc;
 
-use gtk::{gio, glib, prelude::*};
+use gettextrs::gettext;
+use gtk::{gdk, gio, glib, prelude::*};
 
 use crate::library::{items, replace_items};
 
@@ -65,19 +66,39 @@ impl<T: Clone + PartialEq + 'static> Table<T> {
             .build()
     }
 
-    /// `fill` puts widgets into an empty cell.
+    /// `fill` puts widgets into an empty cell. A click on the title sorts the
+    /// rows with `compare`.
     pub fn column(
         &self,
         title: &str,
         fill: impl Fn(&gtk::Box, &T) + 'static,
-        compare: Option<fn(&T, &T) -> Ordering>,
+        compare: fn(&T, &T) -> Ordering,
     ) -> gtk::ColumnViewColumn {
+        let column = self.plain_column(title, fill);
+        column.set_sorter(Some(&gtk::CustomSorter::new(move |a, b| {
+            let a = a.downcast_ref::<glib::BoxedAnyObject>().expect("a row");
+            let b = b.downcast_ref::<glib::BoxedAnyObject>().expect("a row");
+            compare(&a.borrow::<T>(), &b.borrow::<T>()).into()
+        })));
+        column
+    }
+
+    fn plain_column(
+        &self,
+        title: &str,
+        fill: impl Fn(&gtk::Box, &T) + 'static,
+    ) -> gtk::ColumnViewColumn {
+        let key = self.key;
         let factory = gtk::SignalListItemFactory::new();
         factory.connect_bind(move |_, item| {
             let item = item.downcast_ref::<gtk::ListItem>().expect("a list item");
             let cell = gtk::Box::builder().spacing(8).build();
             let value = item.item().and_downcast::<glib::BoxedAnyObject>();
-            fill(&cell, &value.expect("a row").borrow::<T>());
+            let value = value.expect("a row");
+            let value = value.borrow::<T>();
+            // For `row_at`.
+            cell.set_widget_name(key(&value));
+            fill(&cell, &value);
             item.set_child(Some(&cell));
         });
         factory.connect_unbind(|_, item| {
@@ -85,32 +106,58 @@ impl<T: Clone + PartialEq + 'static> Table<T> {
             item.set_child(gtk::Widget::NONE);
         });
         let column = gtk::ColumnViewColumn::new(Some(title), Some(factory));
-        if let Some(compare) = compare {
-            column.set_sorter(Some(&gtk::CustomSorter::new(move |a, b| {
-                let a = a.downcast_ref::<glib::BoxedAnyObject>().expect("a row");
-                let b = b.downcast_ref::<glib::BoxedAnyObject>().expect("a row");
-                compare(&a.borrow::<T>(), &b.borrow::<T>()).into()
-            })));
-        }
         self.view.append_column(&column);
         column
     }
 
-    /// Keeps the rows as they are while `button` shows its menu.
-    pub fn guard_menu(menus: &Rc<Cell<u32>>, button: &gtk::MenuButton) {
-        let menus = Rc::clone(menus);
-        let is_open = Cell::new(false);
-        button.connect_active_notify(move |button| {
-            let is_active = button.is_active();
-            if is_open.replace(is_active) != is_active {
-                let count = menus.get();
-                menus.set(if is_active { count + 1 } else { count - 1 });
-            }
+    /// Adds the last column, with a button for the menu of its row. A
+    /// right-click, a long press and the keyboard open the same menu. `fill`
+    /// adds what comes before the button.
+    pub fn menu_column(
+        &self,
+        fill: impl Fn(&gtk::Box, &T) + 'static,
+        menu: impl Fn(&T) -> gio::Menu + 'static,
+    ) {
+        let menu = Rc::new(menu);
+        let (menus, menu_of) = (Rc::clone(&self.menus), Rc::clone(&menu));
+        self.plain_column("", move |cell, row| {
+            cell.set_halign(gtk::Align::End);
+            cell.set_spacing(0);
+            fill(cell, row);
+            let popover = gtk::PopoverMenu::from_model(Some(&menu_of(row)));
+            // Like the one of a right-click.
+            popover.set_has_arrow(false);
+            guard_menu(&menus, &popover);
+            let more = gtk::MenuButton::builder()
+                .icon_name("view-more-symbolic")
+                .tooltip_text(gettext("More"))
+                .valign(gtk::Align::Center)
+                .css_classes(["flat"])
+                .popover(&popover)
+                .build();
+            cell.append(&more);
         });
-    }
 
-    pub fn menus(&self) -> Rc<Cell<u32>> {
-        Rc::clone(&self.menus)
+        let (store, key, menus) = (self.store.clone(), self.key, Rc::clone(&self.menus));
+        let show = Rc::new(move |view: &gtk::ColumnView, name: &str, x: f64, y: f64| {
+            let rows: Vec<glib::BoxedAnyObject> = items(&store);
+            let row = rows.iter().find(|row| key(&row.borrow::<T>()) == name);
+            let Some(row) = row else { return false };
+            let popover = gtk::PopoverMenu::from_model(Some(&menu(&row.borrow::<T>())));
+            popover.set_has_arrow(false);
+            popover.set_halign(gtk::Align::Start);
+            popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+            popover.set_parent(view);
+            guard_menu(&menus, &popover);
+            popover.connect_closed(|popover| {
+                // The chosen action only runs after this.
+                let popover = popover.clone();
+                glib::idle_add_local_once(move || popover.unparent());
+            });
+            popover.popup();
+            true
+        });
+        connect_menu(&self.view, show);
     }
 
     pub fn update(&self, rows: &[T]) {
@@ -177,6 +224,93 @@ impl<T: Clone + PartialEq + 'static> Table<T> {
             });
         }
     }
+}
+
+/// Keeps the rows as they are while `popover` is open.
+fn guard_menu(menus: &Rc<Cell<u32>>, popover: &gtk::PopoverMenu) {
+    let is_open = Rc::new(Cell::new(false));
+    let count = |menus: &Rc<Cell<u32>>, is_open: &Rc<Cell<bool>>, is_open_now: bool| {
+        let (menus, is_open) = (Rc::clone(menus), Rc::clone(is_open));
+        move |_: &gtk::PopoverMenu| {
+            if is_open.replace(is_open_now) != is_open_now {
+                let count = menus.get();
+                menus.set(if is_open_now { count + 1 } else { count - 1 });
+            }
+        }
+    };
+    popover.connect_map(count(menus, &is_open, true));
+    popover.connect_unmap(count(menus, &is_open, false));
+}
+
+/// Calls `show` with the key of a row and the place where the user asked for
+/// its menu. It returns whether there is one.
+fn connect_menu(
+    view: &gtk::ColumnView,
+    show: Rc<impl Fn(&gtk::ColumnView, &str, f64, f64) -> bool + 'static>,
+) {
+    let at = {
+        let show = Rc::clone(&show);
+        move |gesture: &gtk::EventController, x: f64, y: f64| {
+            let view = gesture.widget().and_downcast::<gtk::ColumnView>();
+            view.is_some_and(|view| {
+                let place = view.pick(x, y, gtk::PickFlags::DEFAULT);
+                let row = place.and_then(|place| row_at(&place));
+                row.is_some_and(|(key, _)| show(&view, &key, x, y))
+            })
+        }
+    };
+    let click = gtk::GestureClick::builder()
+        .button(gdk::BUTTON_SECONDARY)
+        .build();
+    let react = at.clone();
+    click.connect_pressed(move |click, _, x, y| {
+        if react(click.upcast_ref(), x, y) {
+            click.set_state(gtk::EventSequenceState::Claimed);
+        }
+    });
+    view.add_controller(click);
+    let press = gtk::GestureLongPress::builder().touch_only(true).build();
+    press.connect_pressed(move |press, x, y| {
+        if at(press.upcast_ref(), x, y) {
+            press.set_state(gtk::EventSequenceState::Claimed);
+        }
+    });
+    view.add_controller(press);
+    let keys = gtk::ShortcutController::new();
+    keys.add_shortcut(gtk::Shortcut::new(
+        gtk::ShortcutTrigger::parse_string("<Shift>F10|Menu"),
+        Some(gtk::CallbackAction::new(move |view, _| {
+            let view: &gtk::ColumnView = view.downcast_ref().expect("added to it");
+            let focus = view.root().and_then(|root| root.focus());
+            let row = focus.and_then(|focus| row_at(&focus));
+            let is_shown = row.is_some_and(|(key, row)| {
+                row.compute_bounds(view).is_some_and(|bounds| {
+                    let (x, y) = (bounds.x() + 24.0, bounds.y() + bounds.height() / 2.0);
+                    show(view, &key, x.into(), y.into())
+                })
+            });
+            if is_shown {
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        })),
+    ));
+    view.add_controller(keys);
+}
+
+/// The key of the row around `widget`, and that row.
+fn row_at(widget: &gtk::Widget) -> Option<(String, gtk::Widget)> {
+    let mut place = Some(widget.clone());
+    while let Some(widget) = place {
+        if widget.css_name() == "row" {
+            // The first cell, and what `plain_column` puts into it.
+            let cell = widget.first_child()?.first_child()?;
+            return Some((cell.widget_name().into(), widget));
+        }
+        place = widget.parent();
+    }
+    None
 }
 
 /// Text that gets cut off where it has no room.

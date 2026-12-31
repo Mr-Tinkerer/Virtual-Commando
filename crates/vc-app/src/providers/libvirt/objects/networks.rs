@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
-use gettextrs::gettext;
+use gettextrs::{gettext, ngettext};
 use gtk::{gio, glib};
 use virtual_commando_core::VcError;
 use virtual_commando_libvirt::{NetworkState, Subnet};
@@ -18,7 +18,7 @@ use virtual_commando_xml::{ForwardMode, NetworkDef};
 
 use super::table::{Table, code, dot, icon_button, pill, short_text, text};
 use super::{
-    Frame, add_button, call, confirm, names, network_dialogs, stack_when_narrow, toast, vms_on,
+    Frame, call, confirm, heading, names, network_dialogs, stack_when_narrow, toast, vms_on,
 };
 use crate::errors;
 use crate::library::{VcConnection, VcVm, watch};
@@ -43,9 +43,7 @@ mod imp {
         pub connection: OnceCell<VcConnection>,
         pub(in super::super) frame: OnceCell<Frame>,
         pub table: OnceCell<Table<Row>>,
-        pub start: OnceCell<gtk::Button>,
-        pub end: gtk::Box,
-        pub actions: gio::SimpleActionGroup,
+        pub summary: gtk::Label,
         pub networks: RefCell<Vec<NetworkState>>,
         /// The UUIDs of the networks that something is being done with.
         pub busy: RefCell<HashSet<String>>,
@@ -114,6 +112,11 @@ pub fn subnets(network: &NetworkDef) -> Vec<Subnet> {
         .collect()
 }
 
+fn has_dhcp(network: &NetworkDef) -> bool {
+    let mut addresses = network.addresses();
+    addresses.any(|address| !address.dhcp_ranges().is_empty())
+}
+
 fn device(network: &NetworkDef) -> String {
     let bridge = network.bridge();
     let device = bridge.or_else(|| network.element().get("forward/interface@dev"));
@@ -125,7 +128,6 @@ impl VcNetworksPage {
         let page: Self = glib::Object::new();
         let _ = page.imp().connection.set(connection.clone());
         page.set_up_actions();
-        page.set_up_header();
         page.set_up_content();
         watch(connection, "networks-changed", &page, Self::read);
         watch(connection, "changed", &page, Self::read);
@@ -143,15 +145,6 @@ impl VcNetworksPage {
         self.imp().connection.get().expect("set by new()")
     }
 
-    pub fn start_widget(&self) -> gtk::Widget {
-        let start = self.imp().start.get().expect("set by new()");
-        start.clone().upcast()
-    }
-
-    pub fn end_widget(&self) -> gtk::Widget {
-        self.imp().end.clone().upcast()
-    }
-
     pub(super) fn table(&self) -> &Table<Row> {
         self.imp().table.get().expect("set by new()")
     }
@@ -166,68 +159,61 @@ impl VcNetworksPage {
         networks.iter().find(|it| it.uuid == selected).cloned()
     }
 
-    fn set_up_header(&self) {
-        let imp = self.imp();
-        let add = add_button(
-            &gettext("_Add Network"),
-            glib::clone!(
-                #[weak(rename_to = page)]
-                self,
-                move || {
-                    let step = Step::new("network.add", N_("Open Add Network"));
-                    step.run(|| network_dialogs::add(&page));
-                }
-            ),
-        );
-        let _ = imp.start.set(add);
-        let more = gtk::MenuButton::builder()
-            .icon_name("view-more-symbolic")
-            .tooltip_text(gettext("The selected network"))
-            .menu_model(&menu())
+    /// What the page is about, and the button for more of it.
+    fn new_header(&self) -> gtk::Box {
+        let summary = &self.imp().summary;
+        summary.set_xalign(0.0);
+        summary.set_css_classes(&["dimmed", "caption"]);
+        let texts = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .hexpand(true)
+            .valign(gtk::Align::Center)
             .build();
-        imp.end.append(&more);
-        // The button is in the header bar, which is not inside this page.
-        imp.end.insert_action_group("network", Some(&imp.actions));
-        self.insert_action_group("network", Some(&imp.actions));
+        texts.append(&heading(&gettext("Virtual Networks")));
+        texts.append(summary);
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        header.append(&texts);
+        header.append(&self.new_add_button());
+        header
+    }
+
+    fn new_add_button(&self) -> gtk::Button {
+        let add = gtk::Button::with_mnemonic(&gettext("_Add Network"));
+        add.set_valign(gtk::Align::Center);
+        add.connect_clicked(glib::clone!(
+            #[weak(rename_to = page)]
+            self,
+            move |_| {
+                let step = Step::new("network.add", N_("Open Add Network"));
+                step.run(|| network_dialogs::add(&page));
+            }
+        ));
+        add
     }
 
     fn set_up_actions(&self) {
+        let actions = gio::SimpleActionGroup::new();
         let add = |name: &str, react: fn(&Self, &NetworkState)| {
-            let action = gio::SimpleAction::new(name, None);
+            let action = gio::SimpleAction::new(name, Some(glib::VariantTy::STRING));
             action.connect_activate(glib::clone!(
                 #[weak(rename_to = page)]
                 self,
-                move |_, _| {
-                    if let Some(network) = page.network() {
+                move |_, uuid| {
+                    let uuid = uuid.and_then(glib::Variant::str).unwrap_or_default();
+                    let mut networks = page.networks().into_iter();
+                    if let Some(network) = networks.find(|network| network.uuid == uuid) {
                         react(&page, &network);
                     }
                 }
             ));
-            self.imp().actions.add_action(&action);
+            actions.add_action(&action);
         };
         add("start", Self::start);
         add("stop", Self::stop);
         add("restart", Self::restart);
         add("delete", Self::delete);
-    }
-
-    fn update_actions(&self) {
-        let network = self.network();
-        let is_free = network
-            .as_ref()
-            .is_some_and(|network| !self.imp().busy.borrow().contains(&network.uuid));
-        let active = network.is_some_and(|network| network.active);
-        for (name, fits) in [
-            ("start", !active),
-            ("stop", active),
-            ("restart", active),
-            ("delete", true),
-        ] {
-            let action = self.imp().actions.lookup_action(name);
-            if let Some(action) = action.and_downcast::<gio::SimpleAction>() {
-                action.set_enabled(is_free && fits);
-            }
-        }
+        self.insert_action_group("network", Some(&actions));
     }
 
     fn set_up_content(&self) {
@@ -238,12 +224,13 @@ impl VcNetworksPage {
         let details = super::network_details::Details::new(self);
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(24)
+            .spacing(12)
             .margin_top(24)
             .margin_bottom(24)
             .margin_start(24)
             .margin_end(24)
             .build();
+        content.append(&self.new_header());
         content.append(&scrolled);
         content.append(&details.root);
         let content = gtk::ScrolledWindow::builder()
@@ -252,17 +239,20 @@ impl VcNetworksPage {
             .build();
         let content = stack_when_narrow(&content, &details.columns, 760);
         let _ = imp.details.set(details);
+        let add = self.new_add_button();
+        add.set_halign(gtk::Align::Center);
+        add.set_css_classes(&["pill", "suggested-action"]);
         let empty = adw::StatusPage::builder()
             .icon_name("network-wired-symbolic")
             .title(gettext("No Virtual Networks"))
             .description(gettext(
                 "A virtual network connects virtual machines with each other and the host.",
             ))
+            .child(&add)
             .build();
         let frame = Frame::new(self.connection(), content.upcast_ref(), &empty);
         self.set_child(Some(&frame.root));
         let _ = imp.frame.set(frame);
-        self.update_actions();
     }
 
     fn new_table(&self) -> Table<Row> {
@@ -277,10 +267,10 @@ impl VcNetworksPage {
                 name.add_css_class("heading");
                 cell.append(&name);
             },
-            Some(|a, b| {
+            |a, b| {
                 let name = |row: &Row| row.network.name.to_lowercase();
                 name(a).cmp(&name(b))
-            }),
+            },
         );
         name.set_expand(true);
         table.column(
@@ -289,12 +279,15 @@ impl VcNetworksPage {
                 let mode = row.network.definition.forward_mode();
                 cell.append(&pill(&mode_name(mode.as_ref())));
             },
-            None,
+            |a, b| {
+                let mode = |row: &Row| mode_name(row.network.definition.forward_mode().as_ref());
+                mode(a).cmp(&mode(b))
+            },
         );
         table.column(
             &gettext("Device"),
             |cell, row| cell.append(&code(&device(&row.network.definition))),
-            None,
+            |a, b| device(&a.network.definition).cmp(&device(&b.network.definition)),
         );
         table.column(
             &gettext("Subnet"),
@@ -308,21 +301,25 @@ impl VcNetworksPage {
                 }
                 cell.append(&label);
             },
-            None,
+            |a, b| {
+                let all = |row: &Row| subnets(&row.network.definition);
+                all(a).cmp(&all(b))
+            },
         );
         table.column(
             &gettext("DHCP"),
             |cell, row| {
-                let mut addresses = row.network.definition.addresses();
-                let has_dhcp = addresses.any(|address| !address.dhcp_ranges().is_empty());
-                let label = if has_dhcp {
+                let label = if has_dhcp(&row.network.definition) {
                     gettext("On")
                 } else {
                     gettext("Off")
                 };
                 cell.append(&short_text(&label));
             },
-            None,
+            |a, b| {
+                let is_off = |row: &Row| !has_dhcp(&row.network.definition);
+                is_off(a).cmp(&is_off(b))
+            },
         );
         table.column(
             &gettext("Autostart"),
@@ -331,23 +328,20 @@ impl VcNetworksPage {
                 self,
                 move |cell, row| page.fill_autostart(cell, row)
             ),
-            None,
+            |a, b| b.network.autostart.cmp(&a.network.autostart),
         );
-        let menus = table.menus();
-        table.column(
-            "",
+        table.menu_column(
             glib::clone!(
                 #[weak(rename_to = page)]
                 self,
-                move |cell, row| page.fill_buttons(cell, row, &menus)
+                move |cell, row| page.fill_buttons(cell, row)
             ),
-            None,
+            menu,
         );
         table.connect_selected(glib::clone!(
             #[weak(rename_to = page)]
             self,
             move || {
-                page.update_actions();
                 page.show_details();
             }
         ));
@@ -400,10 +394,8 @@ impl VcNetworksPage {
         cell.append(&switch);
     }
 
-    fn fill_buttons(&self, cell: &gtk::Box, row: &Row, menus: &std::rc::Rc<Cell<u32>>) {
+    fn fill_buttons(&self, cell: &gtk::Box, row: &Row) {
         let network = row.network.clone();
-        cell.set_halign(gtk::Align::End);
-        cell.set_spacing(0);
         if row.is_busy {
             cell.append(&adw::Spinner::new());
         } else {
@@ -432,25 +424,6 @@ impl VcNetworksPage {
             ));
             cell.append(&button);
         }
-        let more = gtk::MenuButton::builder()
-            .icon_name("view-more-symbolic")
-            .tooltip_text(gettext("More"))
-            .valign(gtk::Align::Center)
-            .css_classes(["flat"])
-            .menu_model(&menu())
-            .build();
-        // The actions are about the selected network.
-        more.connect_active_notify(glib::clone!(
-            #[weak(rename_to = page)]
-            self,
-            move |more| {
-                if more.is_active() {
-                    page.table().select(&network.uuid);
-                }
-            }
-        ));
-        Table::<Row>::guard_menu(menus, &more);
-        cell.append(&more);
     }
 
     /// Reads all networks again.
@@ -501,6 +474,12 @@ impl VcNetworksPage {
                 network,
             })
             .collect();
+        let count = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
+        let text = ngettext("{n} network", "{n} networks", count(rows.len()));
+        let all = text.replace("{n}", &rows.len().to_string());
+        let running = rows.iter().filter(|row| row.network.active).count();
+        let running = gettext("{n} running").replace("{n}", &running.to_string());
+        imp.summary.set_label(&format!("{all} · {running}"));
         self.table().update(&rows);
         let wanted = imp
             .wanted
@@ -509,7 +488,6 @@ impl VcNetworksPage {
         if let Some(uuid) = wanted {
             self.table().select(&uuid);
         }
-        self.update_actions();
         self.show_details();
     }
 
@@ -716,19 +694,28 @@ impl VcNetworksPage {
     }
 }
 
-fn menu() -> gio::Menu {
+fn menu(row: &Row) -> gio::Menu {
     let menu = gio::Menu::new();
-    let state = gio::Menu::new();
-    for (label, action) in [
-        (gettext("_Start"), "network.start"),
-        (gettext("S_top"), "network.stop"),
-        (gettext("_Restart"), "network.restart"),
-    ] {
-        state.append(Some(&label), Some(action));
+    let (is_free, active) = (!row.is_busy, row.network.active);
+    let sections = [
+        vec![
+            (gettext("_Start"), "network.start", is_free && !active),
+            (gettext("S_top"), "network.stop", is_free && active),
+            (gettext("_Restart"), "network.restart", is_free && active),
+        ],
+        vec![(gettext("_Delete…"), "network.delete", is_free)],
+    ];
+    for items in sections {
+        let section = gio::Menu::new();
+        for (label, action, fits) in items {
+            let item = gio::MenuItem::new(Some(&label), None);
+            // An action that does not exist is gray.
+            let action = if fits { action } else { "network.none" };
+            let target = row.network.uuid.to_variant();
+            item.set_action_and_target_value(Some(action), Some(&target));
+            section.append_item(&item);
+        }
+        menu.append_section(None, &section);
     }
-    menu.append_section(None, &state);
-    let other = gio::Menu::new();
-    other.append(Some(&gettext("_Delete…")), Some("network.delete"));
-    menu.append_section(None, &other);
     menu
 }

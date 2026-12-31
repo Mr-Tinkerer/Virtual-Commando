@@ -680,6 +680,10 @@ fn vm_at(widget: &gtk::Widget) -> Option<(VcVm, gtk::Widget)> {
     let mut place = Some(widget.clone());
     while let Some(widget) = place {
         if widget.css_name() == "row" || widget.is::<VcVmCard>() {
+            // The rows of a table are about something else, such as a volume.
+            if widget.ancestor(gtk::ColumnView::static_type()).is_some() {
+                return None;
+            }
             return Some((vm_in(&widget)?, widget));
         }
         place = widget.parent();

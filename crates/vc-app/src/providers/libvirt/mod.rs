@@ -59,8 +59,8 @@ impl ProviderUi for LibvirtUi {
     fn storage_page(&self, connection: &VcConnection, library: &Rc<Library>) -> ObjectPage {
         let page = objects::VcStoragePage::new(connection, library);
         ObjectPage {
-            start: page.start_widget(),
-            end: page.end_widget(),
+            start: Some(page.start_widget()),
+            end: Some(page.end_widget()),
             content: page.upcast(),
         }
     }
@@ -68,8 +68,8 @@ impl ProviderUi for LibvirtUi {
     fn networks_page(&self, connection: &VcConnection) -> ObjectPage {
         let page = objects::VcNetworksPage::new(connection);
         ObjectPage {
-            start: page.start_widget(),
-            end: page.end_widget(),
+            start: None,
+            end: None,
             content: page.upcast(),
         }
     }

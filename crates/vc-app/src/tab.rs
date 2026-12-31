@@ -237,7 +237,7 @@ impl VcTab {
     /// For the start of the header bar.
     pub fn start_widget(&self) -> Option<gtk::Widget> {
         let object_page = self.imp().object_page.borrow();
-        let objects = object_page.as_ref().map(|page| page.start.clone());
+        let objects = object_page.as_ref().and_then(|page| page.start.clone());
         let logs = self.logs_page().map(|page| page.start_widget());
         objects
             .or(logs)
@@ -247,7 +247,7 @@ impl VcTab {
     /// For the end of the header bar.
     pub fn end_widget(&self) -> Option<gtk::Widget> {
         let object_page = self.imp().object_page.borrow();
-        let objects = object_page.as_ref().map(|page| page.end.clone());
+        let objects = object_page.as_ref().and_then(|page| page.end.clone());
         let logs = self.logs_page().map(|page| page.end_widget());
         let vm = self.vm_page().and_then(|page| page.end_widget());
         objects
