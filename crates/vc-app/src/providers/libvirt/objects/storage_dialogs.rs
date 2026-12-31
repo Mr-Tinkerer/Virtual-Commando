@@ -329,6 +329,22 @@ pub fn new_volume(page: &VcStoragePage, pool: &PoolState) {
     advanced.add_row(&backing.row.row);
     advanced.add_row(&full);
     form.add_group("", &[advanced.upcast_ref()]);
+    // A dialog keeps the height that it opens with.
+    let rows = [backing.row.row.clone().upcast(), full.clone().upcast()];
+    let handler = advanced.connect_expanded_notify(glib::clone!(
+        #[weak(rename_to = dialog)]
+        form.dialog,
+        move |advanced| {
+            let height = |widget: &gtk::Widget| {
+                let width = dialog.content_width();
+                widget.measure(gtk::Orientation::Vertical, width).1
+            };
+            let closed = dialog.child().map_or(-1, |content| height(&content));
+            let open = closed + rows.iter().map(height).sum::<i32>();
+            dialog.set_content_height(if advanced.is_expanded() { open } else { -1 });
+        }
+    ));
+    form.keep(&advanced, handler);
 
     let start = free_name("disk", |name| {
         let names = formats.each_ref().map(|format| file_name(name, format));
