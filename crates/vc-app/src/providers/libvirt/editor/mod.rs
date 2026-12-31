@@ -50,6 +50,7 @@ use self::changes::{Group, Undo};
 use self::form::Form;
 pub use self::other::usb_label;
 use self::outside::Outside;
+pub use self::outside::has_outside_changes;
 use super::devices::{self, Description};
 use crate::detached::Place;
 use crate::guest_wait::{self, GuestWait, PATIENCE};

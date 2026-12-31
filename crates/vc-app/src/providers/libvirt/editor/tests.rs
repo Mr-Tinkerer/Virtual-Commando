@@ -1929,6 +1929,14 @@ fn show_state(setup: &Setup, state: DomainState) {
     settle();
 }
 
+/// Whether the page of the VM has a dot next to "Edit…".
+fn has_news(setup: &Setup) -> bool {
+    let mut vm = setup.editor.vm().with(Clone::clone);
+    let state = setup.editor.imp().state.borrow().clone().unwrap();
+    vm.data = virtual_commando_core::ProviderData::new(Arc::new(state));
+    has_outside_changes(&vm)
+}
+
 #[gtk::test]
 fn a_change_from_outside_has_its_own_dot_until_someone_looks() {
     let setup = Setup::new(None);
@@ -1943,9 +1951,18 @@ fn a_change_from_outside_has_its_own_dot_until_someone_looks() {
     });
     assert_eq!(editor.page_mark(&page), Mark::OutsideLive);
     assert_eq!((setup.banner(), editor.has_changes()), (None, false));
+    assert!(has_news(&setup));
+    let looked = Rc::new(Cell::new(false));
+    let has_looked = Rc::clone(&looked);
+    editor.vm().connect_closure(
+        "outside-seen",
+        false,
+        glib::closure_local!(move |_: VcVm| has_looked.set(true)),
+    );
 
     // The page shows what the VM has, and which row that is.
     setup.show(page.clone());
+    assert!(looked.get() && !has_news(&setup));
     let row: adw::SwitchRow = setup.row("Cable connected");
     assert!(row.is_active());
     assert_eq!(editor.mark(&key), Mark::OutsideLive);
@@ -2051,6 +2068,7 @@ fn a_change_to_the_saved_settings_from_outside_has_a_dot_too() {
     setup.show(Page::Overview);
     assert!(!shows("Another program removed"));
     assert_eq!(editor.page_mark(&Page::Memory), Mark::Outside);
+    assert!(has_news(&setup));
 
     // While it runs, the new memory still has to wait.
     let mut running = off;

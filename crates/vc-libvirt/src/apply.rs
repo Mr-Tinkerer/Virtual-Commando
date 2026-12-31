@@ -79,6 +79,14 @@ impl DomainEdit {
         }
     }
 
+    /// As the settings show the VM, only for looking. `None` if it is not stored.
+    pub fn of(state: &DomainState) -> Option<Self> {
+        let mut edit = Self::new(state.inactive.clone()?);
+        edit.show_outside(state);
+        edit.follow_known(state);
+        Some(edit)
+    }
+
     pub(crate) fn read(connect: &Connect, id: &VmId) -> Result<Self, VcError> {
         // Files that get new names in between count as renamed later.
         let renamed = renamed_so_far();

@@ -79,6 +79,8 @@ mod imp {
                 vec![
                     glib::subclass::Signal::builder("changed").build(),
                     glib::subclass::Signal::builder("removed").build(),
+                    // The user has looked at what another program changed.
+                    glib::subclass::Signal::builder("outside-seen").build(),
                 ]
             })
         }

@@ -12,8 +12,8 @@ use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
-use virtual_commando_core::VmId;
-use virtual_commando_libvirt::{DomainEdit, LibvirtConnection};
+use virtual_commando_core::{VmId, VmSummary};
+use virtual_commando_libvirt::{DomainEdit, DomainState, LibvirtConnection};
 use virtual_commando_xml::{Change, DomainDef, Item};
 
 use super::form::Key;
@@ -92,6 +92,36 @@ fn without_place(change: &Change) -> Change {
     Change { item, values }
 }
 
+/// Whether the editor of `vm` would have a dot for something that another
+/// program changed.
+pub fn has_outside_changes(vm: &VmSummary) -> bool {
+    let Some(state) = vm.data.get::<DomainState>() else {
+        return false;
+    };
+    // Mostly there is nothing, and this is asked often.
+    if state.outside.is_empty() && (state.known.is_none() || state.known == state.inactive) {
+        return false;
+    }
+    let Some(edit) = DomainEdit::of(state) else {
+        return false;
+    };
+    let pages = list_items(&edit.definition);
+    let has_page = |change: &Change| {
+        let mut pages = pages.iter();
+        pages.any(|(page, _)| is_here(change, page, &edit.definition))
+    };
+    let is_seen = |change: &Change| {
+        SEEN.with_borrow(|seen| {
+            let seen = seen.get(&vm.id).filter(|seen| seen.run == vm.run);
+            seen.is_some_and(|seen| seen.changes.contains(&without_place(change)))
+        })
+    };
+    let mut live = edit.outside_changes().into_iter();
+    let mut saved = edit.saved_outside().into_iter();
+    live.any(|change| !is_seen(&change) && has_page(&change))
+        || saved.any(|(_, here)| has_page(&here))
+}
+
 impl VcHardwareEditor {
     /// The user has looked at the changes on the current page.
     pub fn look_at_page(&self) {
@@ -112,6 +142,7 @@ impl VcHardwareEditor {
         let id = self.vm().id();
         let run = self.vm().with(|vm| vm.run.clone());
         let is_here = |change: &Change| is_here(change, &page, &definition);
+        let mut has_looked = false;
         let new: Vec<_> = SEEN.with_borrow_mut(|seen| {
             let seen = seen.entry(id.clone()).or_default();
             if seen.run != run {
@@ -127,7 +158,9 @@ impl VcHardwareEditor {
                 .filter(|(change, ..)| !seen.changes.contains(change))
                 .collect();
             let here = new.iter().filter(|(.., here)| is_here(here));
+            let count = seen.changes.len();
             seen.changes.extend(here.map(|(change, ..)| change.clone()));
+            has_looked = seen.changes.len() != count;
             new
         });
 
@@ -161,6 +194,9 @@ impl VcHardwareEditor {
             }
         }
         drop(on_page);
+        if has_looked {
+            self.vm().emit_by_name::<()>("outside-seen", &[]);
+        }
         outside.elsewhere.replace(elsewhere);
         if !seen.is_empty() {
             // It stays known after the app was closed.
