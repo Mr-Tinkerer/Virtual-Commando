@@ -280,7 +280,7 @@ impl VcNetworksPage {
         let inner = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .margin_top(2)
-            .margin_bottom(18)
+            .margin_bottom(4)
             .margin_start(24)
             .margin_end(24)
             .build();
@@ -289,6 +289,8 @@ impl VcNetworksPage {
             .hscrollbar_policy(gtk::PolicyType::Never)
             .propagate_natural_height(true)
             .max_content_height(USERS_HEIGHT)
+            // Also there while the list scrolls.
+            .margin_bottom(24)
             .child(&inner)
             .build();
         title.set_margin_top(12);

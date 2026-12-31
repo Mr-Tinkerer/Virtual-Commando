@@ -480,14 +480,14 @@ impl CheckedRow {
     }
 }
 
-/// A row with a value that cannot be changed here, but copied.
+/// A row with a value that cannot be changed here, but copied. It is grey.
 fn read_only_row(title: &str, value: &str) -> adw::ActionRow {
     adw::ActionRow::builder()
         .use_markup(false)
         .title(title)
         .subtitle(value)
         .subtitle_selectable(true)
-        .css_classes(["property"])
+        .css_classes(["property", "read-only"])
         .build()
 }
 

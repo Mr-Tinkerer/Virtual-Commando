@@ -107,6 +107,13 @@ impl Form {
                 }
                 row.show_problem(problem.as_deref())
             }));
+        } else {
+            let name = definition.name().unwrap_or_default();
+            let row = read_only_row(&gettext("Name"), name);
+            row.set_tooltip_text(Some(&gettext(
+                "libvirt can't rename a network. Clone it to get one with another name.",
+            )));
+            group.add(&row);
         }
         let mode = definition.forward_mode();
         if matches!(mode, None | Some(ForwardMode::Nat)) {

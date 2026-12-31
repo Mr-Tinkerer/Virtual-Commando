@@ -474,7 +474,16 @@ impl<T: Clone + PartialEq + 'static> Table<T> {
         });
         for it in columns.iter() {
             let react = Rc::clone(&save);
-            it.column.connect_visible_notify(move |_| react());
+            let all = Rc::clone(&columns);
+            it.column.connect_visible_notify(move |_| {
+                // The space is for another column now, also if the user has
+                // made that one smaller.
+                for it in all.iter().filter(|it| it.expands) {
+                    it.column.set_fixed_width(-1);
+                    it.column.set_expand(true);
+                }
+                react();
+            });
             let react = Rc::clone(&save);
             it.column.connect_fixed_width_notify(move |column| {
                 if column.fixed_width() > 0 {
@@ -509,12 +518,16 @@ struct Column {
 type SavedColumns = HashMap<String, (bool, i32)>;
 
 fn show_columns(columns: &[Column], saved: &SavedColumns) {
+    let state = |it: &Column| saved.get(&it.id).copied().unwrap_or((true, -1));
+    // First, because this can change the widths.
     for (index, it) in columns.iter().enumerate() {
-        let (is_visible, width) = saved.get(&it.id).copied().unwrap_or((true, -1));
-        let is_visible = is_visible || index == 0;
+        let is_visible = state(it).0 || index == 0;
         if it.column.is_visible() != is_visible {
             it.column.set_visible(is_visible);
         }
+    }
+    for it in columns {
+        let width = state(it).1;
         let width = if width > 0 { width } else { -1 };
         if it.column.fixed_width() != width {
             it.column.set_fixed_width(width);

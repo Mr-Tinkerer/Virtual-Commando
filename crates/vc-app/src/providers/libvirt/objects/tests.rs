@@ -261,6 +261,12 @@ fn the_table_shows_every_network() {
         wait_until(|| shows(&editor, text));
     }
 
+    // Shown, but grey, because libvirt can't change it.
+    for title in ["Name", "Bridge", "UUID"] {
+        let row: adw::ActionRow = row(&editor, title);
+        assert!(row.has_css_class("read-only"), "{title}");
+    }
+
     // Looking at every page changes nothing.
     for section in Section::ALL.map(Some).into_iter().chain([None]) {
         show_view(&editor, section);
@@ -733,6 +739,14 @@ fn columns_can_be_hidden_and_resized() {
     let settings = crate::settings::app();
     let saved = || settings.value("network-columns").print(false);
     wait_until(|| saved().contains("300") && saved().contains("dhcp"));
+
+    // The first column takes over the space of a hidden one.
+    run(&page, "mode");
+    assert!(columns(&page)[0].expands());
+    assert_eq!(columns(&page)[0].fixed_width(), -1);
+    run(&page, "mode");
+    columns(&page)[0].set_fixed_width(300);
+    wait_until(|| saved().contains("300") && !saved().contains("mode"));
 
     // The next page starts with that.
     let next = host.networks();
