@@ -20,7 +20,7 @@ If your change departs from a doc, update the doc in the same commit. If a doc m
 
 ## Submitting changes
 
-- Open a pull request, also if you have push access. Nobody pushes to `main` directly.
+- Open a pull request for code changes, also if you have push access. With push access, changes that only touch the plan or other docs go straight to `main`.
 - Keep commits small, with one logical change each. This makes it easy to revert a single change.
 - Write commit subjects as short instructions, such as `Add sidebar search`. Use `Fixes #12` in the body to close an issue.
 - If your change affects what works, a milestone, a known limitation or the build steps, update the README in the same commit.
