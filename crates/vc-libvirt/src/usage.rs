@@ -87,7 +87,7 @@ impl Usage {
     }
 
     /// The same file can have several paths.
-    fn normal(&self, path: &str) -> String {
+    pub fn normal(&self, path: &str) -> String {
         let real = self.has_host_files.then(|| std::fs::canonicalize(path));
         let real = real.and_then(Result::ok);
         let real = real.as_deref().and_then(Path::to_str);
@@ -274,7 +274,7 @@ fn virt(error: Error) -> VcError {
 }
 
 /// Every value that is a path.
-fn all_paths<'a>(element: &'a Element, paths: &mut Vec<&'a str>) {
+pub fn all_paths<'a>(element: &'a Element, paths: &mut Vec<&'a str>) {
     let values = element.attributes().map(|(_, value)| value);
     let values = values.chain([element.text()]);
     paths.extend(values.filter(|it| it.starts_with('/')));

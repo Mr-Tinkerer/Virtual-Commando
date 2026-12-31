@@ -19,7 +19,7 @@ use virtual_commando_xml::{DiskFormat, PoolType};
 
 use super::table::{Table, code, dot, pill, short_text, text};
 use super::{
-    Frame, add_button, call, confirm, find_vms, heading, show_xml, stack_when_narrow,
+    Frame, add_button, call, confirm, find_vms, heading, is_local, show_xml, stack_when_narrow,
     storage_dialogs, toast,
 };
 use crate::library::{Library, VcConnection, VcVm, watch};
@@ -276,6 +276,11 @@ impl VcStoragePage {
             let step = Step::new("volume.open-clone", N_("Open Clone Volume"));
             step.target(target(volume))
                 .run(|| storage_dialogs::clone(page, pool, volume));
+        });
+        add("move", |page, pool, volume| {
+            let step = Step::new("volume.open-move", N_("Open Move Volume"));
+            step.target(target(volume))
+                .run(|| storage_dialogs::move_to(page, pool, volume));
         });
         add("wipe", |page, pool, volume| {
             let step = Step::new("volume.open-wipe", N_("Open Wipe Volume"));
@@ -560,8 +565,49 @@ impl VcStoragePage {
         table.column(&gettext("Used By"), fill_users, |a, b| {
             users_order(a).cmp(&users_order(b))
         });
-        table.menu_column(|_, _| {}, |row| volume_menu(&row.volume));
+        table.menu_column(
+            |_, _| {},
+            glib::clone!(
+                #[weak(rename_to = page)]
+                self,
+                #[upgrade_or_default]
+                move |row| page.volume_menu(&row.volume)
+            ),
+        );
         table
+    }
+
+    fn volume_menu(&self, volume: &VolumeState) -> gio::Menu {
+        let menu = gio::Menu::new();
+        let is_file = volume.is_file();
+        let can_move = is_file
+            && is_local(self.connection())
+            && self.pool().as_ref().is_some_and(can_make_volumes)
+            && !matches!(volume.role, VolumeRole::SavedState | VolumeRole::TpmState);
+        let sections = [
+            vec![
+                (gettext("_Resize…"), "volume.resize", is_file),
+                (gettext("_Clone…"), "volume.clone", is_file),
+                (gettext("_Move to Another Pool…"), "volume.move", can_move),
+            ],
+            vec![(gettext("Show _XML"), "volume.xml", true)],
+            vec![
+                (gettext("_Wipe…"), "volume.wipe", is_file),
+                (gettext("_Delete…"), "volume.delete", is_file),
+            ],
+        ];
+        for items in sections {
+            let section = gio::Menu::new();
+            for (label, action, fits) in items {
+                let item = gio::MenuItem::new(Some(&label), None);
+                // An action that does not exist is gray.
+                let action = if fits { action } else { "volume.none" };
+                item.set_action_and_target_value(Some(action), Some(&volume.name().to_variant()));
+                section.append_item(&item);
+            }
+            menu.append_section(None, &section);
+        }
+        menu
     }
 
     /// Reads the list of pools again.
@@ -863,39 +909,11 @@ impl VcStoragePage {
 }
 
 /// Others need more than a name and a size.
-fn can_make_volumes(pool: &PoolState) -> bool {
+pub fn can_make_volumes(pool: &PoolState) -> bool {
     matches!(
         pool.definition.kind(),
         Some(PoolType::Directory | PoolType::FileSystem | PoolType::NetworkFileSystem)
     )
-}
-
-fn volume_menu(volume: &VolumeState) -> gio::Menu {
-    let menu = gio::Menu::new();
-    let is_file = volume.is_file();
-    let sections = [
-        vec![
-            (gettext("_Resize…"), "volume.resize", is_file),
-            (gettext("_Clone…"), "volume.clone", is_file),
-        ],
-        vec![(gettext("Show _XML"), "volume.xml", true)],
-        vec![
-            (gettext("_Wipe…"), "volume.wipe", is_file),
-            (gettext("_Delete…"), "volume.delete", is_file),
-        ],
-    ];
-    for items in sections {
-        let section = gio::Menu::new();
-        for (label, action, fits) in items {
-            let item = gio::MenuItem::new(Some(&label), None);
-            // An action that does not exist is gray.
-            let action = if fits { action } else { "volume.none" };
-            item.set_action_and_target_value(Some(action), Some(&volume.name().to_variant()));
-            section.append_item(&item);
-        }
-        menu.append_section(None, &section);
-    }
-    menu
 }
 
 /// Volumes with a VM come first, by the names of the VMs.

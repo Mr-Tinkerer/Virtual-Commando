@@ -8,7 +8,7 @@ use std::sync::Arc;
 use adw::subclass::prelude::*;
 use virtual_commando_core::{ProviderRegistry, Uri};
 use virtual_commando_libvirt::NetworkState;
-use virtual_commando_xml::ForwardMode;
+use virtual_commando_xml::{DiskFormat, ForwardMode};
 
 use super::*;
 use crate::library::Library;
@@ -602,6 +602,80 @@ fn volumes_are_made_resized_copied_and_deleted() {
     wait_until(|| volume_names(&page) == ["data.img", "debian.iso", "old.qcow2", "web.qcow2"]);
     let jobs = host.library.jobs().jobs().clone();
     wait_until(|| jobs.n_items() == 0);
+}
+
+#[gtk::test]
+fn new_volumes_have_more_options() {
+    let host = Host::new();
+    let page = host.storage();
+    click(&page, "_New Volume");
+    let dialog = host.dialog();
+    row::<adw::ExpanderRow>(&dialog, "Advanced").set_expanded(true);
+    let kind: adw::ComboRow = row(&dialog, "Format");
+    let full: adw::SwitchRow = row(&dialog, "Allocate the entire volume now");
+    let backing: adw::EntryRow = row(&dialog, "Backing file");
+    let size: adw::SpinRow = row(&dialog, "Size (GiB)");
+    assert!(!full.is_active() && backing.is_sensitive());
+    kind.set_selected(1);
+    assert!(full.is_active() && !backing.is_sensitive());
+    size.set_value(1000.0);
+    // There is less space.
+    assert!(!button(&dialog, "_Create").is_sensitive());
+    full.set_active(false);
+    assert!(button(&dialog, "_Create").is_sensitive());
+    kind.set_selected(0);
+    assert!(!full.is_active());
+
+    size.set_value(5.0);
+    for wrong in ["old.qcow2", "/images/none"] {
+        backing.set_text(wrong);
+        assert!(!button(&dialog, "_Create").is_sensitive());
+        wait_until(|| backing.has_css_class("error"));
+    }
+    backing.set_text("/images/old.qcow2");
+    assert!(!full.is_sensitive());
+    wait_until(|| button(&dialog, "_Create").is_sensitive());
+    // As large as the image that it is based on.
+    assert_eq!(size.value(), 20.0);
+    size.set_value(19.0);
+    assert!(!button(&dialog, "_Create").is_sensitive());
+    size.set_value(30.0);
+    host.accept("_Create");
+    let new = || {
+        let mut volumes = page.volumes().into_iter();
+        volumes.find(|volume| volume.name() == "disk.qcow2")
+    };
+    wait_until(|| new().is_some());
+    let new = new().unwrap().definition;
+    assert_eq!(new.backing_path(), Some("/images/old.qcow2"));
+    assert_eq!(new.backing_format(), Some(DiskFormat::Qcow2));
+}
+
+#[gtk::test]
+fn a_volume_needs_another_pool_to_move_to() {
+    let host = Host::new();
+    let page = host.storage();
+    pick(&page, "move", "web.qcow2");
+    wait_until(|| shows(&host.dialog(), "There Is No Other Pool"));
+    host.accept("_Close");
+    storage_dialogs::add_pool(&page);
+    row::<adw::EntryRow>(&host.dialog(), "Name").set_text("fast");
+    row::<adw::EntryRow>(&host.dialog(), "Folder on the host").set_text("/srv/fast");
+    host.accept("_Add");
+    wait_until(|| page.pools().len() == 2);
+    wait_until(|| page.pool().is_some_and(|pool| pool.name == "fast"));
+    page.show_next(page.pools()[1].uuid.clone());
+    wait_until(|| page.volumes().len() == 3);
+    pick(&page, "move", "web.qcow2");
+    let dialog = host.dialog();
+    wait_until(|| shows(&dialog, "“web” uses it"));
+    let target: adw::ComboRow = row(&dialog, "New storage pool");
+    assert!(target.subtitle().unwrap().starts_with("/srv/fast"));
+    // The test driver has no files.
+    host.accept("_Move");
+    wait_until(|| shows(&host.dialog(), "Could Not Move the Volume"));
+    host.accept("_Close");
+    host.dialog().force_close();
 }
 
 #[gtk::test]

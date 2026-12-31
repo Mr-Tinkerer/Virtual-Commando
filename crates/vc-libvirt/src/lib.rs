@@ -20,6 +20,7 @@ mod events;
 mod host;
 mod image_format;
 mod manage;
+mod move_volume;
 mod networks;
 mod object_error;
 mod open;

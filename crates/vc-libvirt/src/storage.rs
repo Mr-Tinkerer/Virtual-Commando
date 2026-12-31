@@ -11,13 +11,14 @@ use virt::connect::Connect;
 use virt::error::Error;
 use virt::storage_pool::StoragePool;
 use virt::storage_vol::StorageVol;
+use virt::sys;
 use virtual_commando_core::job::{JobHandle, JobSpec, JobStep};
 use virtual_commando_core::{BoxFuture, ErrorKind, KeepReason, VcError, VmId};
 use virtual_commando_xml::{DiskFormat, PoolDef, VolumeDef, VolumeType};
 
 use crate::call::Call;
 use crate::connection::LibvirtConnection;
-use crate::delete::{Users, has_host_files, is_temporary_pool};
+use crate::delete::{Users, has_host_files, is_temporary_pool, with_volume};
 use crate::object_error::{self, pool as virt_pool, volume as virt_volume};
 use crate::usage::{Usage, VolumeRole};
 
@@ -72,19 +73,19 @@ impl VolumeState {
     }
 }
 
-fn lookup(connect: &Connect, uuid: &str) -> Result<StoragePool, VcError> {
+pub fn lookup(connect: &Connect, uuid: &str) -> Result<StoragePool, VcError> {
     connect
         .lookup_storage_pool_by_uuid_string(uuid)
         .map_err(virt_pool)
 }
 
-fn lookup_volume(connect: &Connect, pool: &str, name: &str) -> Result<StorageVol, VcError> {
+pub fn lookup_volume(connect: &Connect, pool: &str, name: &str) -> Result<StorageVol, VcError> {
     lookup(connect, pool)?
         .lookup_storage_vol_by_name(name)
         .map_err(virt_volume)
 }
 
-fn read_volume(volume: &StorageVol) -> Result<VolumeDef, VcError> {
+pub fn read_volume(volume: &StorageVol) -> Result<VolumeDef, VcError> {
     let xml = volume.xml_desc(0).map_err(virt_volume)?;
     VolumeDef::parse(xml).map_err(|error| VcError::internal(error.to_string()))
 }
@@ -109,7 +110,7 @@ fn list(connect: &Connect) -> Result<Vec<PoolState>, VcError> {
 }
 
 /// Looks for files that other programs added or deleted.
-fn refresh(connect: &Connect, pool: &StoragePool) -> Result<(), VcError> {
+pub fn refresh(connect: &Connect, pool: &StoragePool) -> Result<(), VcError> {
     let xml = pool.xml_desc(0).map_err(virt_pool)?;
     let definition = PoolDef::parse(xml).ok();
     let folder = definition.as_ref().and_then(PoolDef::path);
@@ -269,6 +270,25 @@ fn check_off(usage: &Usage, definition: &VolumeDef) -> Result<(), VcError> {
     Ok(())
 }
 
+fn create(
+    connect: &Connect,
+    pool: &str,
+    definition: &VolumeDef,
+    flags: u32,
+) -> Result<(), VcError> {
+    if let Some(base) = definition.backing_path() {
+        let xml = with_volume(connect, base, |volume| volume.xml_desc(0))?;
+        let base = xml.and_then(|xml| VolumeDef::parse(xml).ok());
+        // The new volume would be damaged with the next write.
+        if let Some(base) = base {
+            check_off(&Usage::read(connect)?, &base)?;
+        }
+    }
+    let pool = lookup(connect, pool)?;
+    StorageVol::create_xml(&pool, &definition.xml(), flags).map_err(virt_volume)?;
+    Ok(())
+}
+
 fn resize(connect: &Connect, pool: &str, name: &str, capacity: u64) -> Result<(), VcError> {
     let volume = lookup_volume(connect, pool, name)?;
     let definition = read_volume(&volume)?;
@@ -405,12 +425,43 @@ impl LibvirtConnection {
         })
     }
 
+    /// Finds the image that a new volume can be based on.
+    pub fn volume_at(&self, path: &str) -> Answer<Option<VolumeDef>> {
+        let path = path.to_owned();
+        self.call(Call::read("find a volume"), move |connect| {
+            let xml = with_volume(connect, &path, |volume| volume.xml_desc(0))?;
+            let volume = xml.and_then(|xml| VolumeDef::parse(xml).ok());
+            Ok(volume.filter(|volume| volume.kind() != Some(VolumeType::Directory)))
+        })
+    }
+
+    /// With an image that it is based on, it only stores what is different.
     pub fn create_volume(&self, pool: &str, definition: VolumeDef) -> Answer<()> {
         let pool = pool.to_owned();
         self.call(Call::change("create volume"), move |connect| {
-            let pool = lookup(connect, &pool)?;
-            StorageVol::create_xml(&pool, &definition.xml(), 0).map_err(virt_volume)?;
-            Ok(())
+            create(connect, &pool, &definition, 0)
+        })
+    }
+
+    /// The same, but the new volume takes up all of its space from the start.
+    /// Some file systems can only do that by writing everything.
+    pub fn create_full_volume(&self, pool: &str, mut definition: VolumeDef) -> JobHandle {
+        let name = definition.name().unwrap_or_default().to_owned();
+        let text = |text: String| text.replace("{name}", &name);
+        let spec = JobSpec {
+            title: text(gettext("Making {name}")),
+            done: text(gettext("{name} is ready")),
+            can_cancel: false,
+        };
+        let pool = pool.to_owned();
+        definition.set_allocation(definition.capacity().unwrap_or(0));
+        let flags = match definition.format() {
+            Some(DiskFormat::Qcow2) => sys::VIR_STORAGE_VOL_CREATE_PREALLOC_METADATA,
+            _ => 0,
+        };
+        self.object_job(spec, move |connect, job| {
+            job.plan(vec![step(&name, None)]);
+            create(connect, &pool, &definition, flags)
         })
     }
 
@@ -488,7 +539,7 @@ impl LibvirtConnection {
     }
 }
 
-fn step(name: &str, path: Option<&str>) -> JobStep {
+pub fn step(name: &str, path: Option<&str>) -> JobStep {
     JobStep {
         title: name.into(),
         detail: path.unwrap_or_default().into(),

@@ -3,25 +3,29 @@
 
 //! Adds storage pools and volumes, and changes volumes.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Duration;
 
 use adw::prelude::*;
 use gettextrs::gettext;
-use gtk::glib;
+use gtk::{gio, glib};
 use virtual_commando_core::{KeepReason, VcError};
-use virtual_commando_libvirt::{PoolState, VolumeState};
+use virtual_commando_libvirt::{PoolState, VolumeRole, VolumeState};
 use virtual_commando_xml::{DiskFormat, VolumeDef};
 
-use super::storage::VcStoragePage;
+use super::storage::{VcStoragePage, can_make_volumes};
 use super::{
-    CheckedRow, FormDialog, call, confirm, free_name, is_local, name_problem, read_only_row,
-    refuse, toast,
+    CheckedRow, FormDialog, call, confirm, find_vms, free_name, is_local, name_problem,
+    read_only_row, refuse, toast,
 };
 use crate::delete_dialog::reason;
 use crate::logging::steps::{self, N_, Step};
 use crate::{errors, format};
 
 const GIB: u64 = 1 << 30;
+/// So that not every key makes the app look for a file.
+const LOOK_PAUSE: Duration = Duration::from_millis(400);
 
 fn gib_row(title: &str, value: f64) -> adw::SpinRow {
     adw::SpinRow::builder()
@@ -164,6 +168,136 @@ fn names(page: &VcStoragePage) -> Vec<String> {
     volumes.iter().map(|it| it.name().to_owned()).collect()
 }
 
+/// The path of the image that a new volume is based on, if any.
+#[derive(Clone)]
+struct BackingRow {
+    row: CheckedRow,
+    /// What is at the path, once libvirt has found it.
+    found: Rc<RefCell<Option<VolumeDef>>>,
+}
+
+impl BackingRow {
+    fn new(page: &VcStoragePage, pool: &PoolState, form: &FormDialog) -> Self {
+        let row = CheckedRow::new(&gettext("Backing file"));
+        let menu = gio::Menu::new();
+        let known = gio::Menu::new();
+        for volume in page.volumes() {
+            let can_be = matches!(
+                volume.definition.format(),
+                Some(DiskFormat::Qcow2 | DiskFormat::Raw)
+            ) && matches!(volume.role, VolumeRole::Disk | VolumeRole::BaseImage);
+            if let Some(path) = volume.definition.path().filter(|_| can_be) {
+                let item = gio::MenuItem::new(None, None);
+                // Not a mnemonic.
+                let label = volume.name().replace('_', "__");
+                item.set_label(Some(&label));
+                item.set_action_and_target_value(Some("backing.pick"), Some(&path.to_variant()));
+                known.append_item(&item);
+            }
+        }
+        menu.append_section(Some(&pool.name), &known);
+        // Files of another computer are not in the file chooser.
+        if is_local(page.connection()) {
+            let files = gio::Menu::new();
+            files.append(Some(&gettext("_Browse…")), Some("backing.browse"));
+            menu.append_section(None, &files);
+        }
+        let choose = gtk::MenuButton::builder()
+            .icon_name("folder-open-symbolic")
+            .tooltip_text(gettext("Choose an image"))
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .menu_model(&menu)
+            .build();
+        choose.update_property(&[gtk::accessible::Property::Label(&gettext(
+            "Choose an image",
+        ))]);
+        row.row.add_suffix(&choose);
+        let actions = gio::SimpleActionGroup::new();
+        let pick = gio::SimpleAction::new("pick", Some(glib::VariantTy::STRING));
+        let entry = row.row.clone();
+        let handler = pick.connect_activate(move |_, path| {
+            entry.set_text(path.and_then(glib::Variant::str).unwrap_or_default());
+        });
+        form.keep(&pick, handler);
+        actions.add_action(&pick);
+        let browse = gio::SimpleAction::new("browse", None);
+        let entry = row.row.clone();
+        let folder = pool.definition.path().map(gio::File::for_path);
+        let handler = browse.connect_activate(move |_, _| {
+            let (row, folder) = (entry.clone(), folder.clone());
+            steps::spawn(async move {
+                let window = row.root().and_downcast::<gtk::Window>();
+                let dialog = gtk::FileDialog::builder()
+                    .title(gettext("Choose the Backing File"))
+                    .build();
+                dialog.set_initial_folder(folder.as_ref());
+                let picked = dialog.open_future(window.as_ref()).await;
+                let path = picked.ok().and_then(|file| file.path());
+                if let Some(path) = path.as_ref().and_then(|path| path.to_str()) {
+                    row.set_text(path);
+                }
+            });
+        });
+        form.keep(&browse, handler);
+        actions.add_action(&browse);
+        row.row.insert_action_group("backing", Some(&actions));
+        Self {
+            row,
+            found: Rc::default(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.row.text().is_empty()
+    }
+
+    /// Whether the new volume can be made with what is there.
+    fn is_ready(&self) -> bool {
+        self.is_empty() || self.found.borrow().is_some()
+    }
+
+    /// Looks for the file after each change, and then calls `react`.
+    fn connect_found(&self, page: &VcStoragePage, form: &FormDialog, react: impl Fn() + 'static) {
+        let react = Rc::new(react);
+        let (this, connection) = (self.clone(), page.connection().clone());
+        let count = Rc::new(Cell::new(0));
+        let handler = self.row.row.connect_changed(move |_| {
+            let path = this.row.text();
+            count.set(count.get() + 1);
+            this.found.take();
+            let problem = (!path.is_empty() && !path.starts_with('/'))
+                .then(|| gettext("The path has to start with /"));
+            let is_right = this.row.show_problem(problem.as_deref());
+            react();
+            if path.is_empty() || !is_right {
+                return;
+            }
+            let (this, connection) = (this.clone(), connection.clone());
+            let (count, now, react) = (Rc::clone(&count), count.get(), Rc::clone(&react));
+            glib::spawn_future_local(async move {
+                glib::timeout_future(LOOK_PAUSE).await;
+                if count.get() != now {
+                    return;
+                }
+                let found = call(&connection, |it| it.volume_at(&path)).await;
+                if count.get() != now {
+                    return;
+                }
+                let problem = match &found {
+                    Ok(Some(_)) => None,
+                    Ok(None) => Some(gettext("There is no disk image at this path")),
+                    Err(error) => Some(error.summary().to_owned()),
+                };
+                this.row.show_problem(problem.as_deref());
+                this.found.replace(found.ok().flatten());
+                react();
+            });
+        });
+        form.keep(&self.row.row, handler);
+    }
+}
+
 pub fn new_volume(page: &VcStoragePage, pool: &PoolState) {
     let form = FormDialog::new(&gettext("New Volume"), &gettext("_Create"));
     let taken = names(page);
@@ -173,29 +307,29 @@ pub fn new_volume(page: &VcStoragePage, pool: &PoolState) {
         .title(gettext("Format"))
         .model(&gtk::StringList::new(&["qcow2", "raw"]))
         .build();
-    let explain = |kind: &adw::ComboRow| {
-        kind.set_subtitle(&if kind.selected() == 0 {
-            gettext("Can have snapshots")
-        } else {
-            gettext("A little faster, but without snapshots inside the image")
-        });
-    };
-    explain(&kind);
-    kind.connect_selected_notify(explain);
     let size = gib_row(&gettext("Size (GiB)"), 20.0);
-    size.set_subtitle(&gettext(
-        "Only takes up space on the host when the guest uses it",
-    ));
     let group = form.add_group(
         "",
         &[name.row.upcast_ref(), kind.upcast_ref(), size.upcast_ref()],
     );
-    if let Some(free) = pool.definition.available() {
+    let free = pool.definition.available();
+    if let Some(free) = free {
         let text = gettext("{size} are free in “{pool}”.");
         let text = text.replace("{size}", &format::bytes(free));
         let text = text.replace("{pool}", &pool.name);
         group.set_description(Some(&glib::markup_escape_text(&text)));
     }
+    let advanced = adw::ExpanderRow::builder()
+        .title(gettext("Advanced"))
+        .build();
+    let backing = BackingRow::new(page, pool, &form);
+    let full = adw::SwitchRow::builder()
+        .title(gettext("Allocate the entire volume now"))
+        .build();
+    advanced.add_row(&backing.row.row);
+    advanced.add_row(&full);
+    form.add_group("", &[advanced.upcast_ref()]);
+
     let start = free_name("disk", |name| {
         let names = formats.each_ref().map(|format| file_name(name, format));
         names.iter().any(|name| taken.contains(name))
@@ -208,17 +342,100 @@ pub fn new_volume(page: &VcStoragePage, pool: &PoolState) {
             (file_name(&name.text(), &format), format)
         }
     };
-    let check = {
-        let (name, selected) = (name.clone(), selected.clone());
-        move || name.show_problem(name_problem(&selected().0, &taken).as_deref())
+    // Shows what fits together, and says whether it can be made.
+    let update = {
+        let (name, kind, size) = (name.clone(), kind.clone(), size.clone());
+        let (backing, full, selected) = (backing.clone(), full.clone(), selected.clone());
+        let form = form.clone();
+        Rc::new(move || {
+            let is_raw = kind.selected() == 1;
+            kind.set_subtitle(&if is_raw {
+                gettext("A little faster, but without snapshots inside the image")
+            } else {
+                gettext("Can have snapshots")
+            });
+            let row = &backing.row.row;
+            row.set_sensitive(!is_raw);
+            row.set_tooltip_text(
+                is_raw
+                    .then(|| gettext("Only qcow2 images can have a backing file"))
+                    .as_deref(),
+            );
+            let is_based = !is_raw && !backing.is_empty();
+            full.set_sensitive(!is_based);
+            full.set_subtitle(&if is_based {
+                gettext("Not possible with a backing file")
+            } else {
+                gettext("Reserves all of the space, so it can't run out later")
+            });
+            if is_based {
+                full.set_active(false);
+            }
+            let capacity = size.value() as u64 * GIB;
+            let base = backing
+                .found
+                .borrow()
+                .as_ref()
+                .and_then(VolumeDef::capacity);
+            let base = base.filter(|_| is_based).unwrap_or(0);
+            let problem = if capacity < base {
+                let text = gettext("Its backing file has {size}, so it can't be smaller");
+                Some(text.replace("{size}", &format::bytes(base)))
+            } else if full.is_active() && free.is_some_and(|free| capacity > free) {
+                Some(gettext(
+                    "There is not enough free space to allocate all of it",
+                ))
+            } else {
+                None
+            };
+            let text = if is_based {
+                gettext("Only stores what is different from the backing file")
+            } else if full.is_active() {
+                gettext("Takes up all of this space on the host right away")
+            } else {
+                gettext("Only takes up space on the host when the guest uses it")
+            };
+            size.set_subtitle(problem.as_ref().unwrap_or(&text));
+            if problem.is_some() {
+                size.add_css_class("error");
+            } else {
+                size.remove_css_class("error");
+            }
+            let is_named = name.show_problem(name_problem(&selected().0, &taken).as_deref());
+            let has_base = is_raw || backing.is_ready();
+            form.set_valid(is_named && has_base && problem.is_none());
+        })
     };
-    // The ending can make a difference.
     let handler = kind.connect_selected_notify({
-        let (form, check) = (form.clone(), check.clone());
-        move |_| form.set_valid(check())
+        let (update, full) = (Rc::clone(&update), full.clone());
+        move |kind| {
+            full.set_active(kind.selected() == 1);
+            update();
+        }
     });
     form.keep(&kind, handler);
-    form.check(&[&name], check);
+    let react = Rc::clone(&update);
+    form.keep(&full, full.connect_active_notify(move |_| react()));
+    let react = Rc::clone(&update);
+    form.keep(&size, size.connect_value_notify(move |_| react()));
+    let react = Rc::clone(&update);
+    form.keep(&name.row, name.row.connect_changed(move |_| react()));
+    update();
+    backing.connect_found(page, &form, {
+        let (backing, size) = (backing.clone(), size.clone());
+        move || {
+            let base = backing
+                .found
+                .borrow()
+                .as_ref()
+                .and_then(VolumeDef::capacity);
+            let base = base.unwrap_or(0).div_ceil(GIB) as f64;
+            if size.value() < base {
+                size.set_value(base);
+            }
+            update();
+        }
+    });
 
     let folder = pool.definition.path().unwrap_or_default().to_owned();
     let step = {
@@ -233,12 +450,42 @@ pub fn new_volume(page: &VcStoragePage, pool: &PoolState) {
         move || {
             let (name, format) = selected();
             let capacity = size.value() as u64 * GIB;
-            tracing::info!(format = format.as_str(), capacity, "new volume");
-            let volume = VolumeDef::new(&name, capacity, &format);
-            let work = call(page.connection(), |it| it.create_volume(&uuid, volume));
+            let is_full = full.is_active();
+            let base = backing.found.borrow().clone();
+            let base = base.filter(|_| format == DiskFormat::Qcow2);
+            let has_base = base.is_some();
+            tracing::info!(
+                format = format.as_str(),
+                capacity,
+                is_full,
+                has_base,
+                "new volume"
+            );
+            let mut volume = VolumeDef::new(&name, capacity, &format);
+            if let Some(base) = base {
+                volume.set_backing_path(base.path());
+                volume.set_backing_format(Some(match base.format() {
+                    // What is in it does not matter to QEMU.
+                    Some(format) if format.as_str() != "iso" => format,
+                    _ => DiskFormat::Raw,
+                }));
+            }
             let page = page.clone();
+            // That can take long, so the sidebar shows how it goes on.
+            let result = if is_full {
+                let connection = page.connection();
+                let job = libvirt_job(connection, |it| it.create_full_volume(&uuid, volume));
+                Err(job.map(|job| page.add_job(job)))
+            } else {
+                Ok(call(page.connection(), |it| {
+                    it.create_volume(&uuid, volume)
+                }))
+            };
             async move {
-                work.await?;
+                match result {
+                    Ok(work) => work.await?,
+                    Err(started) => started?,
+                }
                 page.read_volumes();
                 Ok(())
             }
@@ -246,6 +493,89 @@ pub fn new_volume(page: &VcStoragePage, pool: &PoolState) {
     };
     form.connect_accept(&gettext("Could Not Make the Volume"), step, work);
     form.present(page, &name.row);
+}
+
+pub fn move_to(page: &VcStoragePage, pool: &PoolState, volume: &VolumeState) {
+    let others = page.pools().into_iter();
+    let others: Vec<PoolState> = others
+        .filter(|other| other.active && other.uuid != pool.uuid && can_make_volumes(other))
+        .collect();
+    if others.is_empty() {
+        refuse(
+            page,
+            &gettext("There Is No Other Pool"),
+            &gettext("Add or start another storage pool with a folder first."),
+        );
+        return;
+    }
+    let form = FormDialog::new(&gettext("Move Volume"), &gettext("_Move"));
+    let names: Vec<_> = others.iter().map(|other| other.name.as_str()).collect();
+    let target = adw::ComboRow::builder()
+        .title(gettext("New storage pool"))
+        .model(&gtk::StringList::new(&names))
+        .build();
+    let explain = {
+        let others = others.clone();
+        move |target: &adw::ComboRow| {
+            let Some(other) = others.get(target.selected() as usize) else {
+                return;
+            };
+            let path = other.definition.path().unwrap_or_default();
+            let text = match other.definition.available() {
+                Some(free) => gettext("{path} · {size} free")
+                    .replace("{size}", &format::bytes(free))
+                    .replace("{path}", path),
+                None => path.to_owned(),
+            };
+            target.set_subtitle(&glib::markup_escape_text(&text));
+        }
+    };
+    explain(&target);
+    form.keep(&target, target.connect_selected_notify(explain));
+    let file = read_only_row(&gettext("Volume"), volume.name());
+    let now = read_only_row(&gettext("Storage pool now"), &pool.name);
+    let group = form.add_group(
+        "",
+        &[file.upcast_ref(), now.upcast_ref(), target.upcast_ref()],
+    );
+    let vms = find_vms(page.connection(), &volume.vms);
+    let mut text = match vms.len() {
+        0 => gettext("No virtual machine uses it."),
+        count => gettextrs::ngettext(
+            "{vms} uses it, and gets the new path. It must be shut down.",
+            "{vms} use it, and get the new path. They must be shut down.",
+            u32::try_from(count).unwrap_or(u32::MAX),
+        )
+        .replace("{vms}", &super::names(&vms)),
+    };
+    if !volume.overlays.is_empty() {
+        let more = gettext("The images that are based on it get the new path too.");
+        text = format!("{text} {more}");
+    }
+    group.set_description(Some(&glib::markup_escape_text(&text)));
+
+    let path = volume.definition.path().unwrap_or_default().to_owned();
+    let step = move || Step::new("volume.move", N_("Move a volume")).target(&path);
+    let work = {
+        let (page, uuid) = (page.clone(), pool.uuid.clone());
+        let (name, target) = (volume.name().to_owned(), target.clone());
+        move || {
+            let new = others.get(target.selected() as usize);
+            let new = new.map(|other| other.uuid.clone()).unwrap_or_default();
+            let (page, uuid, name) = (page.clone(), uuid.clone(), name.clone());
+            // What is wrong is best shown here. The sidebar shows how the rest
+            // goes on.
+            let check = call(page.connection(), |it| it.check_move(&uuid, &name, &new));
+            async move {
+                check.await?;
+                let job = libvirt_job(page.connection(), |it| it.move_volume(&uuid, &name, &new));
+                page.add_job(job?);
+                Ok(())
+            }
+        }
+    };
+    form.connect_accept(&gettext("Could Not Move the Volume"), step, work);
+    form.present(page, &target);
 }
 
 pub fn resize(page: &VcStoragePage, pool: &PoolState, volume: &VolumeState) {

@@ -888,6 +888,16 @@ impl Users {
         }
     }
 
+    /// The images that are based on the one at `path`.
+    pub fn overlays(&self, path: &str) -> Vec<String> {
+        let overlays = self.overlays.get(&self.normal(path));
+        let overlays = overlays.into_iter().flatten();
+        let mut paths: Vec<_> = overlays.filter_map(|it| it.path.clone()).collect();
+        paths.sort();
+        paths.dedup();
+        paths
+    }
+
     /// Whether anything apart from the VM and its files at `own` may need it.
     pub fn is_needed_outside(&self, path: &str, own: &HashSet<String>) -> bool {
         let path = self.normal(path);

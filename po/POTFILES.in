@@ -104,6 +104,7 @@ crates/vc-libvirt/src/connection.rs
 crates/vc-libvirt/src/crash_report.rs
 crates/vc-libvirt/src/delete.rs
 crates/vc-libvirt/src/error.rs
+crates/vc-libvirt/src/move_volume.rs
 crates/vc-libvirt/src/networks.rs
 crates/vc-libvirt/src/object_error.rs
 crates/vc-libvirt/src/open.rs

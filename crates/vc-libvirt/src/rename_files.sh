@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Virtual Commando contributors
 #
-# Moves the files of a VM, for rename.rs. It may run as root, so it only does
+# Moves the files of a VM, for rename.rs and move_volume.rs. It may run as root, so it only does
 # what its arguments say. Afterwards it waits for "keep", and undoes everything
 # if anything else comes, also when the app is gone.
 #
@@ -44,7 +44,11 @@ check() {
 moved=0
 
 move() {
-    [ "$1" = "$2" ] || [ ! -e "$1" ] || mv -T -- "$1" "$2" || return 1
+    if [ "$1" != "$2" ] && [ -e "$1" ] && ! mv -T -- "$1" "$2"; then
+        # Part of a copy on another file system.
+        [ ! -e "$1" ] || rm -f -- "$2"
+        return 1
+    fi
     moved=$((moved + 1))
 }
 

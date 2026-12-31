@@ -294,7 +294,9 @@ An `AdwDialog` with an `AdwNavigationView` inside, four pages: **Install source 
 
 - Pools on the left with capacity bars (amber above 60%, red above 85%). Volumes of the selected pool on the right: name, **Type**, format, capacity, on-disk size and **Used by**. Type says what the file is, each with its own icon: Disk, Base image (a read-only backing file for linked clones), Snapshot disk (an external snapshot overlay), Snapshot memory, Saved state (a suspended VM's memory), NVRAM, TPM state, ISO image, Cloud-init seed, or Unknown. The app works this out from the VM and snapshot XML that reference each file, and from the backing chain.
 - Volumes used by nothing get a "Not used by any VM" pill, except for ISO images, cloud-init seeds and unknown files, because being unused says nothing about them. **Clean Up Unused…** lists them with checkboxes and their sizes before deleting anything (doc 02, §13 "orphan volumes").
-- Each volume has a "⋮" menu with Resize, Clone, Show XML, Wipe and Delete, which a right-click on its row shows too. New Volume is above the table, and a click on a column header sorts by it.
+- Each volume has a "⋮" menu with Resize, Clone, Move to Another Pool, Show XML, Wipe and Delete, which a right-click on its row shows too. New Volume is above the table, and a click on a column header sorts by it.
+- New Volume has the name, format and size, and under Advanced a backing file (qcow2 only) and "Allocate the entire volume now", which starts on for raw and off for qcow2.
+- **Move to Another Pool…** moves the file with everything in it, and gives the VMs, their snapshots and the images based on it the new path. All of these VMs have to be off. If something goes wrong, the file goes back. It needs the administrator's password if the user may not write to the folders.
 - Upload… (P2), and the pool's own actions (start, stop, refresh, autostart, delete) in the header "⋮" menu.
 
 ### 3.10 Import wizard

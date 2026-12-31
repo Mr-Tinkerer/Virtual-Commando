@@ -10,6 +10,7 @@
 
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -2948,4 +2949,169 @@ fn only_the_image_in_use_grows() {
     };
     assert_eq!(error.kind(), ErrorKind::InvalidState);
     assert_eq!(vm.0.block_info("vda", 0).unwrap().capacity, 16 << 20);
+}
+
+/// One folder on the same file system, and one on another.
+#[test]
+#[ignore = "needs QEMU"]
+fn a_moved_volume_takes_its_vms_along() {
+    use std::os::unix::fs::MetadataExt;
+    let (connection, _) = connect();
+    let libvirt: &LibvirtConnection = connection.as_any().downcast_ref().unwrap();
+    struct Pool<'a>(&'a LibvirtConnection, String, std::path::PathBuf);
+    impl Drop for Pool<'_> {
+        fn drop(&mut self) {
+            let _ = block_on(self.0.delete_pool(&self.1));
+            let _ = std::fs::remove_dir_all(&self.2);
+        }
+    }
+    let new_pool = |name: &str, parent: &Path| {
+        let name = format!("{NAME}-{name}");
+        let folder = parent.join(format!("{name} {}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let path = folder.to_str().unwrap();
+        let uuid = block_on(libvirt.create_folder_pool(&name, path, false)).unwrap();
+        Pool(libvirt, uuid, folder)
+    };
+    let one = new_pool("one", &std::env::temp_dir());
+    let two = new_pool("two", &std::env::temp_dir());
+    let far = new_pool("far", Path::new("/dev/shm"));
+    let device = |pool: &Pool| std::fs::metadata(&pool.2).unwrap().dev();
+    assert_eq!(device(&one), device(&two));
+    assert_ne!(device(&one), device(&far));
+
+    let path = |pool: &Pool, name: &str| pool.2.join(name).to_str().unwrap().to_owned();
+    let info = |path: &str| {
+        let output = Command::new("qemu-img").args(["info", path]).output();
+        String::from_utf8(output.unwrap().stdout).unwrap()
+    };
+    create_image(&[&path(&one, "base.qcow2"), "4M"]);
+    // With a path that is only right in the same folder.
+    let disk = path(&one, "disk.qcow2");
+    create_image(&["-F", "qcow2", "-b", "base.qcow2", &disk]);
+    let snapshot = ["snapshot", "-c", "before", &disk];
+    let status = Command::new("qemu-img").args(snapshot).status().unwrap();
+    assert!(status.success());
+    let overlay = path(&two, "overlay.qcow2");
+    create_image(&["-F", "qcow2", "-b", &disk, &overlay]);
+
+    let connect_directly = Connect::open(Some(uri().as_str())).unwrap();
+    let define = |name: &str, kind: &str, source: &str| {
+        let xml = format!(
+            "<domain type='qemu'><name>{NAME}-{name}</name><memory unit='MiB'>64</memory>\
+             <os><type machine='q35'>hvm</type></os><devices><disk type='{kind}' device='disk'>\
+             <driver name='qemu' type='qcow2'/><source {source}/>\
+             <target dev='vda' bus='virtio'/></disk></devices></domain>"
+        );
+        TestVm(connect_directly.define_domain_xml(&xml).unwrap())
+    };
+    let by_path = define("moved-1", "file", &format!("file='{disk}'"));
+    let by_name = define(
+        "moved-2",
+        "volume",
+        &format!("pool='{NAME}-one' volume='disk.qcow2'"),
+    );
+    let by_overlay = define("moved-3", "file", &format!("file='{overlay}'"));
+    let (power, mut model) = connect();
+    let source = |vm: &TestVm| {
+        let edit = block_on(libvirt.edit(&vm.id())).unwrap();
+        edit.definition.disks().next().unwrap().source().unwrap()
+    };
+    let check = |pool: &Pool, name: &str| {
+        let new = path(pool, "disk.qcow2");
+        assert_eq!(source(&by_path), DiskSource::File(new.clone()));
+        let volume = DiskSource::Volume {
+            pool: format!("{NAME}-{name}"),
+            volume: "disk.qcow2".into(),
+        };
+        assert_eq!(source(&by_name), volume);
+        assert_eq!(source(&by_overlay), DiskSource::File(overlay.clone()));
+        let moved = info(&new);
+        assert!(moved.contains("before"), "{moved}");
+        assert!(moved.contains(&format!("backing file: {}", path(&one, "base.qcow2"))));
+        assert!(info(&overlay).contains(&format!("backing file: {new}")));
+        // libvirt knows it there at once.
+        let volumes = block_on(libvirt.pool_volumes(&pool.1)).unwrap();
+        let volume = volumes.iter().find(|it| it.name() == "disk.qcow2");
+        assert_eq!(volume.unwrap().vms.len(), 3);
+    };
+
+    let start = |vm: &TestVm, model: &mut Model| {
+        block_on(power.power(&vm.id(), PowerAction::Start)).unwrap();
+        model.wait_for_state(&vm.id(), VmState::Running);
+    };
+    let stop = |vm: &TestVm, model: &mut Model| {
+        block_on(power.power(&vm.id(), PowerAction::ForceOff)).unwrap();
+        model.wait_for_state(&vm.id(), VmState::Off);
+    };
+    let move_disk = |from: &Pool, to: &Pool| {
+        conformance::finish(&libvirt.move_volume(&from.1, "disk.qcow2", &to.1))
+    };
+    // Also through the image that is based on it.
+    start(&by_overlay, &mut model);
+    let error = block_on(libvirt.check_move(&one.1, "disk.qcow2", &two.1)).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidState, "{error:?}");
+    assert!(move_disk(&one, &two).is_err());
+    stop(&by_overlay, &mut model);
+
+    std::fs::write(two.2.join("disk.qcow2"), "another").unwrap();
+    let error = move_disk(&one, &two).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Conflict, "{error:?}");
+    std::fs::remove_file(two.2.join("disk.qcow2")).unwrap();
+
+    move_disk(&one, &two).unwrap();
+    check(&two, "two");
+    move_disk(&two, &far).unwrap();
+    check(&far, "far");
+    assert!(!Path::new(&path(&two, "disk.qcow2")).exists());
+    for vm in [&by_path, &by_name, &by_overlay] {
+        start(vm, &mut model);
+        stop(vm, &mut model);
+    }
+    move_disk(&far, &one).unwrap();
+    check(&one, "one");
+
+    // The base of all of them.
+    conformance::finish(&libvirt.move_volume(&one.1, "base.qcow2", &two.1)).unwrap();
+    let base = format!("backing file: {}", path(&two, "base.qcow2"));
+    assert!(info(&disk).contains(&base));
+}
+
+#[test]
+#[ignore = "needs QEMU"]
+fn new_volumes_can_be_based_on_others_or_full() {
+    let (connection, _model) = connect();
+    let libvirt: &LibvirtConnection = connection.as_any().downcast_ref().unwrap();
+    let folder = std::env::temp_dir().join(format!("{NAME} full {}", std::process::id()));
+    let path = |name: &str| folder.join(name).to_str().unwrap().to_owned();
+    let name = format!("{NAME}-full");
+    let uuid = block_on(libvirt.create_folder_pool(&name, folder.to_str().unwrap(), false));
+    let uuid = uuid.unwrap();
+    let size = 16 << 20;
+    for (name, format) in [
+        ("full.qcow2", DiskFormat::Qcow2),
+        ("full.img", DiskFormat::Raw),
+    ] {
+        let new = VolumeDef::new(name, size, &format);
+        conformance::finish(&libvirt.create_full_volume(&uuid, new)).unwrap();
+        let found = block_on(libvirt.volume_at(&path(name))).unwrap().unwrap();
+        assert_eq!(found.format(), Some(format));
+        assert_eq!(found.capacity(), Some(size));
+        assert!(found.allocation().unwrap() >= size, "{found:?}");
+    }
+    let mut new = VolumeDef::new("overlay.qcow2", size, &DiskFormat::Qcow2);
+    new.set_backing_path(Some(&path("full.img")));
+    new.set_backing_format(Some(DiskFormat::Raw));
+    block_on(libvirt.create_volume(&uuid, new)).unwrap();
+    let found = block_on(libvirt.volume_at(&path("overlay.qcow2"))).unwrap();
+    let found = found.unwrap();
+    assert_eq!(found.backing_path(), Some(path("full.img").as_str()));
+    assert_eq!(found.backing_format(), Some(DiskFormat::Raw));
+    assert!(
+        block_on(libvirt.volume_at(&path("none")))
+            .unwrap()
+            .is_none()
+    );
+    block_on(libvirt.delete_pool(&uuid)).unwrap();
+    std::fs::remove_dir_all(&folder).unwrap();
 }
