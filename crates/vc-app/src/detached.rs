@@ -18,7 +18,7 @@ use crate::library::{VcVm, items};
 use crate::logging::steps::{self, N_, Step};
 use crate::main_view::VcMainView;
 use crate::tab::VcTab;
-use crate::window;
+use crate::{vm_actions, window};
 
 /// The header bar needs less room without a sidebar next to it.
 const NARROW: f64 = 700.0;
@@ -27,6 +27,7 @@ const DROP_TIME: Duration = Duration::from_secs(1);
 
 /// Where to talk to the user about something that takes a while. The window that
 /// it was started in can be gone by then, and this does not keep its view.
+#[derive(Clone)]
 pub struct Place {
     view: glib::WeakRef<VcMainView>,
     main: glib::WeakRef<VcMainView>,
@@ -262,6 +263,9 @@ impl VcMainView {
     pub fn set_up_tab_menu(&self) {
         let imp = self.imp();
         let menu = gio::Menu::new();
+        // Filled for each tab.
+        let about_vm = gio::Menu::new();
+        menu.append_section(None, &about_vm);
         let windows = gio::Menu::new();
         if self.is_detached() {
             let text = gettext("Move _Back to Main Window");
@@ -271,10 +275,12 @@ impl VcMainView {
         menu.append_section(None, &windows);
         let close = gio::Menu::new();
         close.append(Some(&gettext("_Close Tab")), Some("tab.close"));
+        close.append(Some(&gettext("Close _Others")), Some("tab.close-others"));
+        close.append(Some(&gettext("Close _All")), Some("tab.close-all"));
         menu.append_section(None, &close);
         imp.tab_view.set_menu_model(Some(&menu));
 
-        let actions = gio::SimpleActionGroup::new();
+        let actions = imp.tab_actions.clone();
         let add = |name: &str, react: fn(&Self, &adw::TabPage)| {
             let action = gio::SimpleAction::new(name, None);
             action.connect_activate(glib::clone!(
@@ -292,18 +298,36 @@ impl VcMainView {
         let attach = add("attach", Self::attach);
         let detach = add("detach", Self::detach);
         let close = add("close", Self::close_tab);
+        let close_others = add("close-others", |view, page| view.close_tabs(Some(page)));
+        let close_all = add("close-all", |view, _| view.close_tabs(None));
         self.insert_action_group("tab", Some(&actions));
         imp.tab_view.connect_setup_menu(glib::clone!(
             #[weak(rename_to = view)]
             self,
             move |_, page| {
                 view.imp().menu_page.set(page);
+                let vm = page
+                    .and_then(|page| page.child().downcast::<VcTab>().ok())
+                    .and_then(|tab| tab.vm());
+                if page.is_some() {
+                    about_vm.remove_all();
+                }
+                if let Some(vm) = &vm {
+                    // Not in a section of its own, because GTK would keep the
+                    // old submenu when that goes.
+                    vm_actions::fill_tab_menu(&about_vm, vm);
+                }
+                let actions = vm.map(|vm| vm_actions::group(&vm, &view));
+                view.insert_action_group(vm_actions::TAB_VM, actions.as_ref());
                 // Without one, the menu has closed.
                 let can_move = page.is_some_and(|page| !page.is_pinned());
                 let is_alone = view.is_alone();
                 attach.set_enabled(can_move);
                 detach.set_enabled(can_move && !is_alone);
                 close.set_enabled(can_move);
+                let count = view.closable_tabs().len();
+                close_others.set_enabled(count > usize::from(can_move));
+                close_all.set_enabled(count > 0);
             }
         ));
     }

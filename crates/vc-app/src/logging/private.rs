@@ -465,6 +465,9 @@ impl Private {
                     self.learn_path(target, true);
                 }
                 "volume.new" => self.learn(target, "pool"),
+                _ if action.starts_with("vms.") || action.starts_with("folder.") => {
+                    self.learn(target, "folder");
+                }
                 _ => {}
             }
         }

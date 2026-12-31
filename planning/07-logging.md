@@ -43,11 +43,13 @@ A step is one deliberate action of the user. It gets the next number of this run
 | Area | Steps |
 |---|---|
 | VMs | Every `vm.…` action: start, pause, shut down, reboot, save, force off, force reset, discard, rename, delete, move to folder, change icon |
+| Several VMs | Every `vms.…` action: start, shut down, reboot, save, force off, force reset, move to folder. Of a folder also `folder.…`: rename, ungroup |
 | Console | Capturing and releasing the input (a state change, not a step), Send Keys (a custom combination without its keys), Paste Clipboard as Keystrokes (only how many characters), Reconnect, answering the question for the password of the screen (Connect or Cancel, never the password), fullscreen, and what is clicked in the status bar and the USB menu |
 | Settings editor | Opened, device added or removed, Apply (one line for each change), Apply & Reboot, undo of a pending change, XML edited (that it was, not the XML) |
 | Questions | Which dialog was answered and how, such as "Force Off?" → Cancel. Also the one about a guest that does not react |
-| Navigation | Tab opened or closed, view switched, first-run check opened |
+| Navigation | Tab opened or closed, all or all other tabs closed, view switched, first-run check opened, Credits opened |
 | Connections | Reconnect |
+| OS logos | Download, Try Again, Check for Updates, Remove |
 | Preferences | Opened. Each changed setting, with its key, old and new value. |
 | Jobs | Cancel |
 
@@ -59,7 +61,9 @@ A step is one deliberate action of the user. It gets the next number of this run
 | Apply & Reboot | Each changed setting, then shut down, wait, start |
 | Delete | The VM, and each file |
 | A changed preference that does more than one thing | Each of them, such as saving the setting and switching the style |
+| An action for several VMs | Each VM |
 | Force Off with "Don't ask again" | Saving the setting, forcing off |
+| Download of the OS logos | Each logo, with its address and result |
 | Rename and other jobs with a plan | Each step of the plan |
 
 - A side step logs its own result if it has one. When one fails, it is clear which part it was, and the step counts as failed.

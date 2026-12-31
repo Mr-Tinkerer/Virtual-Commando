@@ -3,7 +3,7 @@
 
 //! The Details view of a VM.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
@@ -44,8 +44,12 @@ mod imp {
         pub notes: TemplateChild<VcNotesGroup>,
         #[template_child]
         pub hardware: TemplateChild<adw::PreferencesGroup>,
+        #[template_child]
+        pub outside_dot: TemplateChild<gtk::Box>,
         pub vm: OnceCell<VcVm>,
-        pub hardware_rows: std::cell::RefCell<(Vec<HardwareRow>, Vec<adw::ActionRow>)>,
+        /// Follows the window while the page shows.
+        pub window: RefCell<Option<(gtk::Window, glib::SignalHandlerId)>>,
+        pub hardware_rows: RefCell<(Vec<HardwareRow>, Vec<adw::ActionRow>)>,
     }
 
     #[glib::object_subclass]
@@ -68,7 +72,34 @@ mod imp {
     }
 
     impl ObjectImpl for VcVmDetails {}
-    impl WidgetImpl for VcVmDetails {}
+    impl WidgetImpl for VcVmDetails {
+        fn map(&self) {
+            self.parent_map();
+            let details = self.obj();
+            details.refresh();
+            let window = details.root().and_downcast::<gtk::Window>();
+            let window = window.map(|window| {
+                let handler = window.connect_is_active_notify(glib::clone!(
+                    #[weak]
+                    details,
+                    move |window| {
+                        if window.is_active() {
+                            details.refresh();
+                        }
+                    }
+                ));
+                (window, handler)
+            });
+            self.window.replace(window);
+        }
+
+        fn unmap(&self) {
+            if let Some((window, handler)) = self.window.take() {
+                window.disconnect(handler);
+            }
+            self.parent_unmap();
+        }
+    }
     impl BinImpl for VcVmDetails {}
 }
 
@@ -96,6 +127,7 @@ impl VcVmDetails {
         imp.autostart.set_vm(vm);
         imp.notes.set_vm(vm);
         watch(vm, "changed", self, Self::update);
+        watch(vm, "outside-seen", self, Self::update);
         if let Some(connection) = vm.connection() {
             watch(&connection, "changed", self, Self::update);
         }
@@ -164,8 +196,22 @@ impl VcVmDetails {
         });
         imp.provider_row.set_subtitle(&connection.provider_name());
 
+        let has_news = provider.is_some_and(|provider| provider.has_outside_changes(&summary));
+        imp.outside_dot.set_visible(has_news);
         let rows = provider.map_or_else(Vec::new, |provider| provider.hardware(&summary));
         self.update_hardware(rows);
+    }
+
+    /// Not every change by another program has an event, such as those from a
+    /// terminal that the user comes back from.
+    fn refresh(&self) {
+        let Some(vm) = self.imp().vm.get() else {
+            return;
+        };
+        let provider = vm.connection().and_then(|host| host.provider_id());
+        if let Some(ui) = provider.and_then(providers::ui) {
+            ui.refresh_devices(vm);
+        }
     }
 
     fn edit_settings(&self, page: &str) {

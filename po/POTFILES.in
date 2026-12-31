@@ -30,6 +30,7 @@ crates/vc-app/src/detached.rs
 crates/vc-app/src/errors.rs
 crates/vc-app/src/first_run.rs
 crates/vc-app/src/folders.rs
+crates/vc-app/src/group_actions.rs
 crates/vc-app/src/format.rs
 crates/vc-app/src/guest_wait.rs
 crates/vc-app/src/icon_dialog.rs
@@ -62,6 +63,7 @@ crates/vc-app/src/providers/libvirt/editor/mod.rs
 crates/vc-app/src/providers/libvirt/editor/monitor.rs
 crates/vc-app/src/providers/libvirt/editor/network.rs
 crates/vc-app/src/providers/libvirt/editor/other.rs
+crates/vc-app/src/providers/libvirt/editor/outside.rs
 crates/vc-app/src/providers/libvirt/editor/sound.rs
 crates/vc-app/src/providers/libvirt/editor/storage.rs
 crates/vc-app/src/providers/libvirt/editor/video.rs

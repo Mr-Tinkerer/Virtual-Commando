@@ -25,6 +25,8 @@ mod networks;
 mod object_error;
 mod open;
 mod options;
+mod outside;
+mod past;
 mod private_names;
 mod provider;
 pub mod qemu_log;
@@ -49,6 +51,7 @@ pub use networks::{
     new_network,
 };
 pub use options::{DiskSize, HostAddress, HostOptions, NetworkOption, PoolOption, pulse_socket};
+pub use past::keep_past_in;
 pub use private_names::is_usual_channel;
 pub use provider::{LibvirtProvider, PROVIDER_ID};
 pub use storage::{PoolState, VolumeState};

@@ -76,6 +76,16 @@ pub fn dot() -> gtk::Widget {
 pub fn set_dot(dot: &gtk::Widget, mark: Mark) {
     let is_visible = mark != Mark::None;
     dot.set_visible(is_visible);
+    for (class, is_it) in [
+        ("paused", !mark.is_outside()),
+        ("outside", mark.is_outside()),
+    ] {
+        if is_it {
+            dot.add_css_class(class);
+        } else {
+            dot.remove_css_class(class);
+        }
+    }
     // The box around it would still take up space at the start of a row.
     if let Some(parent) = dot.parent()
         && parent.has_css_class("prefixes")
@@ -93,6 +103,9 @@ pub fn mark_text(mark: Mark) -> Option<String> {
         Mark::Changed => Some(gettext("Changed")),
         Mark::Waits => Some(gettext("Changed · applies after shutdown")),
         Mark::NeedsRestart => Some(gettext("Changed · applies after a restart")),
+        Mark::Outside => Some(gettext("Changed outside the app")),
+        Mark::OutsideLive => Some(gettext("Changed outside the app · lasts until shutdown")),
+        Mark::OutsideWaits => Some(gettext("Changed outside the app · applies after shutdown")),
     }
 }
 
@@ -234,7 +247,22 @@ impl Form {
         row.set_subtitle(help);
         let dot = dot();
         row.add_prefix(&dot);
+        self.forget_on_click(row, &key);
         self.on_update(move |editor| set_dot(&dot, editor.mark(&key)));
+    }
+
+    /// The dot of what another program changed goes away with a click.
+    fn forget_on_click(&self, row: &adw::ActionRow, key: &Key) {
+        let click = gtk::GestureClick::new();
+        // The row still gets it too.
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let (editor, key) = (self.editor(), key.clone());
+        click.connect_pressed(move |_, _, _, _| {
+            if let Some(editor) = editor.upgrade() {
+                editor.forget_outside(&key);
+            }
+        });
+        row.add_controller(click);
     }
 
     /// One of `options`. A current value that is not among them is added. `help`
@@ -638,6 +666,7 @@ impl Form {
             .build();
         let dot = dot();
         row.add_prefix(&dot);
+        self.forget_on_click(&row, &key);
         let weak = row.downgrade();
         self.on_update(move |editor| {
             set_dot(&dot, editor.mark(&key));

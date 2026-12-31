@@ -8,12 +8,14 @@ use std::sync::Arc;
 use tracing_subscriber::prelude::*;
 use virtual_commando_core::{ProviderRegistry, Time, Uri};
 use virtual_commando_xml::{
-    Controller, Disk, DiskBus, Element, Firmware, Interface, WatchdogAction,
+    Controller, Disk, DiskBus, Element, Firmware, HostDevice, Interface, NicModel, NicSource,
+    UsbDevice, UserBackend, WatchdogAction,
 };
 
 use super::add::Kind;
+use super::form::Key;
 use super::*;
-use crate::library::{ConnectionState, Library, items};
+use crate::library::{ConnectionState, Library, Node, items};
 use crate::logging;
 use crate::ui_tests::{set_up, settle, texts, wait_until};
 use crate::widgets::VcXmlView;
@@ -196,7 +198,10 @@ impl Setup {
 
 impl Drop for Setup {
     fn drop(&mut self) {
-        self.editor.force_close();
+        // Libadwaita crashes when a dialog without its window closes again.
+        if self.editor.root().is_some() {
+            self.editor.force_close();
+        }
         self.window.destroy();
     }
 }
@@ -397,8 +402,15 @@ fn every_kind_of_device_can_be_added() {
         Kind::HardDisk,
     ] {
         let before = setup.definition().devices().count();
-        context.block_on(add::add(&setup.editor, kind));
+        add::add(&setup.editor, kind);
         settle();
+        if kind == Kind::HardDisk {
+            let Page::Device(place) = setup.editor.page() else {
+                panic!("not its page");
+            };
+            context.block_on(storage::create_image(&setup.editor, &place));
+            settle();
+        }
         // A disk can bring its controller.
         assert!(setup.definition().devices().count() > before, "{kind:?}");
         assert!(matches!(setup.editor.page(), Page::Device(_)), "{kind:?}");
@@ -407,7 +419,7 @@ fn every_kind_of_device_can_be_added() {
         .editor
         .read(|edit| edit.new_volumes().map(|new| new.path.clone()).collect())
         .unwrap();
-    assert_eq!(volumes, ["/images/web.qcow2", "/images/web-2.qcow2"]);
+    assert_eq!(volumes, ["/images/web-2.qcow2", "/images/web-3.qcow2"]);
     let serial: adw::EntryRow = setup.row("Serial number");
     assert_eq!(serial.text().len(), 16);
     setup
@@ -428,6 +440,88 @@ fn every_kind_of_device_can_be_added() {
     settle();
     let left = setup.editor.read(|edit| edit.new_volumes().count());
     assert_eq!(left, Some(1));
+}
+
+#[gtk::test]
+fn a_new_disk_starts_without_an_image() {
+    let setup = Setup::new(None);
+    let context = glib::MainContext::default();
+    let is_shown = |title: &str| setup.find_row::<adw::PreferencesRow>(title).is_some();
+    add::add(&setup.editor, Kind::HardDisk);
+    settle();
+    let page = setup.editor.page();
+    let Page::Device(place) = page.clone() else {
+        panic!("{page:?}");
+    };
+    let source = || Disk(setup.definition().device(&place).unwrap()).source();
+    let row: adw::ActionRow = setup.row("Image");
+    assert_eq!(row.subtitle().as_deref(), Some("No image yet"));
+    for title in ["New image", "Size (GiB)", "Bus", "Advanced"] {
+        assert!(!is_shown(title), "{title}");
+    }
+
+    // Apply leads back to it, and changes nothing.
+    let stored = setup.pages().len();
+    setup.show(Page::Overview);
+    assert!(!context.block_on(setup.editor.apply()));
+    settle();
+    answer(&open_dialog().expect("an error"), "close");
+    assert_eq!(setup.editor.page(), page);
+    assert_eq!(setup.pages().len(), stored);
+    assert!(setup.editor.has_changes());
+
+    // Creating an image shows its settings.
+    let chosen = Rc::new(Cell::new(false));
+    let list = images::choose(&setup.editor, false, None, {
+        let chosen = Rc::clone(&chosen);
+        move |_, choice| chosen.set(matches!(choice, images::Choice::New))
+    });
+    wait_until(|| list.is_loaded());
+    assert!(list.create_row().is_sensitive());
+    ActionRowExt::activate(list.create_row());
+    assert!(chosen.get());
+    context.block_on(storage::create_image(&setup.editor, &place));
+    settle();
+    let new = Some(DiskSource::File("/images/web-2.qcow2".into()));
+    assert_eq!(source(), new);
+    for title in ["New image", "Size (GiB)", "Format", "Bus", "Advanced"] {
+        assert!(is_shown(title), "{title}");
+    }
+    // Another click keeps what the user entered.
+    setup.row::<adw::SpinRow>("Size (GiB)").set_value(7.0);
+    context.block_on(storage::create_image(&setup.editor, &place));
+    settle();
+    assert_eq!(setup.row::<adw::SpinRow>("Size (GiB)").value(), 7.0);
+    assert_eq!(source(), new);
+
+    // It does not look as if the file was there already.
+    let row: adw::ActionRow = setup.row("Image");
+    assert_eq!(
+        row.subtitle().as_deref(),
+        Some("Apply creates /images/web-2.qcow2")
+    );
+
+    // Another image instead leaves nothing to create.
+    let before = setup.editor.read(Clone::clone).unwrap();
+    setup.editor.change(|edit| {
+        let disk = edit.definition.device_mut(&place).unwrap();
+        Disk(disk).set_source(Some(&DiskSource::File("/images/old.qcow2".into())));
+    });
+    let count = setup.editor.read(|edit| edit.new_volumes().count());
+    assert_eq!(count, Some(0));
+    setup.editor.change(|edit| *edit = before);
+
+    // Once it exists, it is like any other image.
+    assert!(context.block_on(setup.editor.apply()));
+    settle();
+    // libvirt sorts the disks, and the page follows.
+    let Page::Device(place) = setup.editor.page() else {
+        panic!("the page is gone");
+    };
+    let definition = setup.definition();
+    assert_eq!(Disk(definition.device(&place).unwrap()).source(), new);
+    assert!(!is_shown("New image") && !is_shown("Size (GiB)"));
+    assert!(is_shown("Bus") && is_shown("Image"));
 }
 
 #[gtk::test]
@@ -509,6 +603,21 @@ fn a_disk_that_cannot_grow_stops_the_restart() {
     assert_eq!(setup.definition().title(), Some("Web & more"));
     // The rest was applied.
     assert!(!setup.editor.has_changes());
+}
+
+#[gtk::test]
+fn a_restart_goes_to_the_tab_of_the_vm() {
+    let setup = Setup::new(None);
+    let view = VcMainView::new(Rc::new(Library::new(ProviderRegistry::new())));
+    setup.editor.imp().opened_from.set(Some(view.upcast_ref()));
+    let vm = setup.editor.vm().clone();
+    view.open(Node::Vm(vm.clone()), true);
+    view.open(Node::Home, true);
+    let context = glib::MainContext::default();
+    context.block_on(setup.editor.apply_and_restart());
+    assert_eq!(view.current_tab().unwrap().vm(), Some(vm.clone()));
+    // This driver has no console to show, so another test looks at that.
+    wait_until(|| vm.busy().is_none());
 }
 
 #[gtk::test]
@@ -814,7 +923,10 @@ fn a_chosen_image_gets_its_real_format() {
         let picked = Rc::new(RefCell::new(None));
         let list = images::choose(&setup.editor, false, None, {
             let picked = Rc::clone(&picked);
-            move |_, image| {
+            move |_, choice| {
+                let images::Choice::Existing(image) = choice else {
+                    panic!("a new image");
+                };
                 picked.replace(Some(image.format.to_string()));
             }
         });
@@ -1099,7 +1211,7 @@ fn a_graphics_card_only_has_the_settings_of_its_model() {
 #[gtk::test]
 fn a_second_graphics_card_can_be_the_main_one() {
     let setup = Setup::new(Some("video 0"));
-    glib::MainContext::default().block_on(add::add(&setup.editor, Kind::GraphicsCard));
+    add::add(&setup.editor, Kind::GraphicsCard);
     settle();
     let second = DeviceRef::new("video", 1);
     assert_eq!(setup.editor.page(), Page::Device(second.clone()));
@@ -1126,7 +1238,7 @@ fn sound_has_a_card_and_an_output() {
     assert_eq!(sound.to_string(), "<sound model='usb' multichannel='yes'/>");
 
     for _ in 0..2 {
-        glib::MainContext::default().block_on(add::add(&setup.editor, Kind::SoundOutput));
+        add::add(&setup.editor, Kind::SoundOutput);
         settle();
     }
     let first = Page::Device(DeviceRef::new("audio", 0));
@@ -1163,7 +1275,7 @@ fn the_watchdog_of_the_chipset_stays() {
         !remove.is_sensitive()
     };
     assert!(is_grey());
-    glib::MainContext::default().block_on(add::add(&setup.editor, Kind::Watchdog));
+    add::add(&setup.editor, Kind::Watchdog);
     settle();
     let second = DeviceRef::new("watchdog", 1);
     assert_eq!(setup.editor.page(), Page::Device(second.clone()));
@@ -1231,7 +1343,7 @@ fn an_input_device_only_shows_what_it_has() {
 #[gtk::test]
 fn a_serial_port_can_go_to_many_places() {
     let setup = Setup::new(None);
-    glib::MainContext::default().block_on(add::add(&setup.editor, Kind::SerialPort));
+    add::add(&setup.editor, Kind::SerialPort);
     settle();
     let has = |title: &str| texts(&setup.editor).iter().any(|text| text == title);
     assert!(!has("Path on the host") && !has("Port"));
@@ -1260,7 +1372,7 @@ fn a_hidden_field_with_a_wrong_value_blocks_nothing() {
     let imp = setup.editor.imp();
     let is_blocked = || !imp.list.is_sensitive() && !imp.apply_button.is_sensitive();
     let is_free = || imp.list.is_sensitive() && imp.apply_button.is_sensitive();
-    glib::MainContext::default().block_on(add::add(&setup.editor, Kind::SerialPort));
+    add::add(&setup.editor, Kind::SerialPort);
     settle();
     choose(&setup.row("Connected to"), "A file");
     let path: adw::EntryRow = setup.row("Path on the host");
@@ -1310,7 +1422,7 @@ fn a_wrong_value_is_used_when_another_setting_makes_it_right() {
 #[gtk::test]
 fn firmware_messages_use_the_address_of_the_firmware() {
     let setup = Setup::new(None);
-    glib::MainContext::default().block_on(add::add(&setup.editor, Kind::SerialPort));
+    add::add(&setup.editor, Kind::SerialPort);
     settle();
     let has = |title: &str| texts(&setup.editor).iter().any(|text| text == title);
     assert!(!has("Address in the guest"));
@@ -1790,4 +1902,184 @@ fn the_size_of_an_image_that_waits_is_not_shown() {
     setup.show(setup.editor.page());
     assert!(setup.find_row::<adw::SpinRow>("Grow by (GiB)").is_none());
     assert!(setup.find_row::<adw::ActionRow>("Size").is_none());
+}
+
+/// `change` happens only in the running VM, as another program does it.
+fn change_outside(setup: &Setup, change: impl FnOnce(&mut DomainDef)) {
+    let imp = setup.editor.imp();
+    let mut state = imp.state.borrow().clone().unwrap();
+    let running = state.running.as_mut().unwrap();
+    change(running);
+    state.live = Some(running.clone());
+    state.outside =
+        virtual_commando_xml::pending_changes(running, state.inactive.as_ref().unwrap());
+    show_state(setup, state);
+}
+
+fn show_state(setup: &Setup, state: DomainState) {
+    setup.editor.imp().state.replace(Some(state));
+    let editor = setup.editor.clone();
+    let done = Rc::new(Cell::new(false));
+    let is_done = Rc::clone(&done);
+    glib::spawn_future_local(async move {
+        editor.read_edit().await.unwrap();
+        done.set(true);
+    });
+    wait_until(|| is_done.get());
+    settle();
+}
+
+/// Whether the page of the VM has a dot next to "Edit…".
+fn has_news(setup: &Setup) -> bool {
+    let mut vm = setup.editor.vm().with(Clone::clone);
+    let state = setup.editor.imp().state.borrow().clone().unwrap();
+    vm.data = virtual_commando_core::ProviderData::new(Arc::new(state));
+    has_outside_changes(&vm)
+}
+
+#[gtk::test]
+fn a_change_from_outside_has_its_own_dot_until_someone_looks() {
+    let setup = Setup::new(None);
+    let nic = DeviceRef::new("interface", 0);
+    let page = Page::Device(nic.clone());
+    let key = Key::Device(nic, &["link"]);
+    let editor = &setup.editor;
+    assert_eq!(editor.page_mark(&page), Mark::None);
+
+    change_outside(&setup, |vm| {
+        vm.interfaces_mut().next().unwrap().set_link_up(true);
+    });
+    assert_eq!(editor.page_mark(&page), Mark::OutsideLive);
+    assert_eq!((setup.banner(), editor.has_changes()), (None, false));
+    assert!(has_news(&setup));
+    let looked = Rc::new(Cell::new(false));
+    let has_looked = Rc::clone(&looked);
+    editor.vm().connect_closure(
+        "outside-seen",
+        false,
+        glib::closure_local!(move |_: VcVm| has_looked.set(true)),
+    );
+
+    // The page shows what the VM has, and which row that is.
+    setup.show(page.clone());
+    assert!(looked.get() && !has_news(&setup));
+    let row: adw::SwitchRow = setup.row("Cable connected");
+    assert!(row.is_active());
+    assert_eq!(editor.mark(&key), Mark::OutsideLive);
+    assert_eq!(editor.page_mark(&page), Mark::None);
+    editor.forget_outside(&key);
+    assert_eq!(editor.mark(&key), Mark::None);
+
+    // Taking it back is a change like any other.
+    row.set_active(false);
+    settle();
+    assert_eq!(editor.mark(&key), Mark::Changed);
+    assert_eq!((setup.banner(), editor.has_changes()), (None, true));
+    row.set_active(true);
+    settle();
+    assert!(!editor.has_changes());
+
+    // It stays away, also for another window with the settings.
+    setup.show(Page::Overview);
+    let state = editor.imp().state.borrow().clone().unwrap();
+    show_state(&setup, state.clone());
+    assert_eq!(editor.page_mark(&page), Mark::None);
+
+    // Everything is back to normal after the VM was off.
+    let mut off = state;
+    off.live = None;
+    off.running = None;
+    off.outside.clear();
+    show_state(&setup, off);
+    setup.show(page);
+    assert!(!setup.row::<adw::SwitchRow>("Cable connected").is_active());
+}
+
+#[gtk::test]
+fn devices_that_come_and_go_outside_say_so() {
+    let setup = Setup::new(None);
+    let count = setup.pages().len();
+    change_outside(&setup, |vm| {
+        vm.remove_device(&DeviceRef::new("interface", 1));
+        vm.add_device(
+            HostDevice::new_usb(&UsbDevice::Id {
+                vendor: 1,
+                product: 2,
+            })
+            .0,
+        );
+    });
+    assert_eq!((setup.banner(), setup.editor.has_changes()), (None, false));
+    assert_eq!(setup.pages().len(), count + 1);
+    for (tag, text) in [
+        ("interface", "took this device out"),
+        ("hostdev", "added this device"),
+    ] {
+        let page = Page::Device(DeviceRef::new(tag, 1));
+        assert_eq!(setup.editor.page_mark(&page), Mark::OutsideLive, "{tag}");
+        setup.show(page.clone());
+        assert_eq!(setup.editor.page_mark(&page), Mark::None, "{tag}");
+        let form = setup.editor.imp().form.child().unwrap();
+        assert!(texts(&form).iter().any(|it| it.contains(text)), "{tag}");
+    }
+    setup.show(Page::Device(DeviceRef::new("interface", 0)));
+    assert_eq!(setup.editor.outside_device(&setup.editor.page()), None);
+}
+
+#[gtk::test]
+fn a_change_to_the_saved_settings_from_outside_has_a_dot_too() {
+    let setup = Setup::new(None);
+    let editor = &setup.editor;
+    let mut state = editor.imp().state.borrow().clone().unwrap();
+    // It was different before, and had another network card.
+    let mut known = state.inactive.clone().unwrap();
+    known.interfaces_mut().next().unwrap().set_link_up(true);
+    known.set_memory(1 << 30, 1 << 30);
+    known.remove_device(&DeviceRef::new("sound", 0));
+    let card = Interface::new(&NicSource::User(UserBackend::Slirp), NicModel::Virtio);
+    known.add_device(card.0);
+    state.known = Some(known);
+    // The VM is off.
+    (state.live, state.running) = (None, None);
+    let off = state.clone();
+    show_state(&setup, state);
+
+    let nic = DeviceRef::new("interface", 0);
+    let (network, sound) = (
+        Page::Device(nic.clone()),
+        Page::Device(DeviceRef::new("sound", 0)),
+    );
+    for page in [&network, &sound, &Page::Memory] {
+        assert_eq!(editor.page_mark(page), Mark::Outside, "{page:?}");
+    }
+    assert_eq!((setup.banner(), editor.has_changes()), (None, false));
+    let shows = |text: &str| {
+        let form = editor.imp().form.child().unwrap();
+        texts(&form).iter().any(|it| it.contains(text))
+    };
+    // The first page is open, and says which device is gone.
+    assert!(shows("Another program removed: Network"));
+
+    setup.show(network.clone());
+    assert_eq!(editor.mark(&Key::Device(nic, &["link"])), Mark::Outside);
+    assert_eq!(editor.page_mark(&network), Mark::None);
+    setup.show(sound.clone());
+    assert!(shows("Another program added this device."));
+    setup.show(Page::Overview);
+    assert!(!shows("Another program removed"));
+    assert_eq!(editor.page_mark(&Page::Memory), Mark::Outside);
+    assert!(has_news(&setup));
+
+    // While it runs, the new memory still has to wait.
+    let mut running = off;
+    let mut live = running.inactive.clone().unwrap();
+    live.set_memory(1 << 30, 1 << 30);
+    running.pending =
+        virtual_commando_xml::pending_changes(&live, running.inactive.as_ref().unwrap());
+    (running.live, running.running) = (Some(live.clone()), Some(live));
+    show_state(&setup, running);
+    assert!(setup.banner().is_some());
+    assert_eq!(editor.page_mark(&Page::Memory), Mark::OutsideWaits);
+    setup.show(Page::Memory);
+    assert_eq!(editor.page_mark(&Page::Memory), Mark::Waits);
 }

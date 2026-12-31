@@ -68,6 +68,10 @@
       <default>true</default>
       <summary>Whether to open the saved connections at startup</summary>
     </key>
+    <key name="notifications" type="b">
+      <default>true</default>
+      <summary>Whether the desktop tells when a job ends while the user is in another window</summary>
+    </key>
     <key name="ask-force-off" type="b">
       <default>true</default>
       <summary>Whether to ask before forcing a VM off or resetting it</summary>

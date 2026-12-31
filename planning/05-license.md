@@ -81,10 +81,11 @@ Pick **GPL-2.0-or-later** instead if you specifically want the same license as v
 The GPL covers our code. Artwork and trademarks are separate:
 
 - **OS logos (Ubuntu, Fedora, Debian, Arch, Kali, Alpine, and so on).** These are **trademarks**, whatever their file license. Showing a distro's logo to identify that OS is generally accepted (virt-manager, GNOME Boxes and VMware do it), but each project has its own trademark policy, and some file licenses don't fit GPL. Plan:
-  - Keep logos in their own folder (e.g. `data/os-logos/`) with a `LICENSES` note per file, not covered by the app's GPL.
+  - **Ship none of them** (decided 2026-12-31), not in the repository's app data, the packages or the release tarball, whatever their license. The user downloads them with one click from [Dashboard Icons](https://github.com/homarr-labs/dashboard-icons), or from the project's own site if it isn't there (doc 03 §2.1), so we never redistribute one. The collection is Apache-2.0, which covers its files and not the trademarks.
   - Use each logo only to identify its OS, unmodified, and never in our own branding.
-  - Prefer a generic fallback icon (penguin, Windows window, "unknown OS") and let distro packagers drop logos if their policy requires.
-  - Check each project's trademark guidelines before the first public release. The SVGs in `planning/mockups/src/logos/` are for mockups only.
+  - Until the download, and for every OS that isn't on the list, show our own letter tile, or our own window tile for Windows.
+  - The app shows the logos of all systems, including Windows and Ubuntu, also where the owner's policy asks for permission (decided 2026-12-31). Policies aren't checked logo by logo.
+  - The SVGs in `planning/mockups/src/logos/` are for mockups only and never go into a package.
 - **Our own icons and artwork** (app icon, device icons): **CC-BY-SA-4.0**, which can be used in GPLv3 projects. Or simply GPL-3.0-or-later.
 - **Icon themes from GNOME** (Adwaita symbolic icons): LGPL-3.0 or CC-BY-SA-3.0. Fine with GPL-3.0-or-later.
 - **Documentation:** CC-BY-SA-4.0 or GPL-3.0-or-later.
@@ -100,6 +101,8 @@ When the repository is created:
 3. Add `cargo-deny` with an allow-list (MIT, Apache-2.0, BSD-2/3-Clause, ISC, Zlib, Unicode-3.0, MPL-2.0, LGPL-2.1-or-later, LGPL-3.0-or-later, GPL-2.0-or-later, GPL-3.0-or-later). CI fails if a crate with any other license sneaks in. Three crates have their own exceptions: `target-lexicon` (Apache-2.0 WITH LLVM-exception), which gtk4-rs uses only while building, and `virt` and `virt-sys`, which are listed as LGPL-2.1 (see the table above).
 4. Contributors: no CLA and no DCO sign-off (decided 2026-12-23). `CONTRIBUTING.md` says that contributions are released under the project's license, and that the contributor has the right to submit them.
 5. Metainfo file: `<project_license>GPL-3.0-or-later</project_license>`, and `<metadata_license>CC0-1.0</metadata_license>` as AppStream requires.
+
+6. Credits screen (M9, doc 03 §3.14): names every third-party library, crate, program and asset with its license. MIT, BSD and Apache-2.0 ask for their notices to come with binaries too, so it has the full texts. CI fails when a dependency is missing from it.
 
 ## Decision
 

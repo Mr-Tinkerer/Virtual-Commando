@@ -410,6 +410,8 @@ The goal is that moving a VM in or out of the app is as easy as in VMware Workst
 | Command-line: `virtual-commando --connect URI --show-vm NAME`, open `.xml` / `.qcow2` from file manager | P2 | VIRT |
 | Error dialogs with libvirt error details and "copy details" | P1 | VIRT |
 | First-run checks: KVM available, libvirtd/virtqemud running, user in group, nested virt | P1 | — |
+| OS logos on VMs, downloaded with one click from Dashboard Icons or the project's site; the first-run page asks. None ship with the app. | P1 | — |
+| Credits screen for all third-party libraries, programs and assets, with their licenses | P1 | — |
 | Flatpak with host libvirt access (undecided, along with whether to publish the app at all) | P3 | — |
 | Translations (gettext) | P2 | VIRT |
 | Accessibility (screen reader labels, keyboard navigation) | P2 | — |

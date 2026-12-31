@@ -96,6 +96,10 @@ pub trait ProviderUi {
     /// Such as "UEFI · Secure Boot".
     fn firmware(&self, vm: &VmSummary) -> Option<String>;
 
+    /// Whether another program changed something that the user has not looked
+    /// at yet. Afterwards, the VM emits `outside-seen`.
+    fn has_outside_changes(&self, vm: &VmSummary) -> bool;
+
     /// Opens a dialog with all settings of the VM, at the `page` of a
     /// `HardwareRow`.
     fn edit_settings(&self, parent: &gtk::Widget, vm: &VcVm, page: Option<&str>);

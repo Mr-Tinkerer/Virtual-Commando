@@ -45,7 +45,7 @@ The app is called **Virtual Commando** (decided). The crate is `virtual-commando
 | Area | Widget | Notes |
 |---|---|---|
 | Window | `AdwApplicationWindow` + `AdwOverlaySplitView` | Sidebar collapses into an overlay below ~900 px wide (toggle button appears in the header). |
-| Sidebar header | `AdwHeaderBar` | "+" menu button (New VM, Import, Add Connection, New Network, New Pool), app title, main menu (Preferences, Keyboard Shortcuts, About). |
+| Sidebar header | `AdwHeaderBar` | "+" menu button (New VM, Import, Add Connection, New Network, New Pool), app title, main menu (Preferences, Keyboard Shortcuts, Credits, About). |
 | Search | `GtkSearchEntry` | Always visible. Filters the tree live by name, folder, OS and state (`state:running`), and by tag (`tag:dev`) once tags exist (P2). Ctrl+F focuses it. |
 | Library tree | `GtkListView` + `GtkTreeListModel` | One section per connection, then folders, then VMs, then "Networks" and "Storage" rows for that connection. |
 | Jobs card | Custom, bottom of sidebar | Only shown while a background job runs (export, import, clone, block copy, backup, migration). Click opens the Jobs popover with all jobs and cancel buttons. |
@@ -67,31 +67,51 @@ The app is called **Virtual Commando** (decided). The crate is `virtual-commando
   | Shut off | hollow ring | grey "Shut off" |
   | Crashed / error | red | red "Crashed" |
 
-- **VM icons** use the guest OS's real logo (Windows, Fedora, Ubuntu, Debian, Arch, Kali, Alpine, …), picked from the OS that libosinfo or the guest agent detected. If the OS can't be detected, the icon falls back to a colored rounded tile with the first letter of the VM name (see `legacy-app` in the mockups). Users can replace any VM's icon (section 3.4).
-  - **Which logos can ship with the app** (checked 2026-12-21, not legal advice):
+- **VM icons** use the guest OS's real logo (Windows, Fedora, Ubuntu, Debian, Arch, Kali, Alpine, …) once the user has downloaded the logos, picked from the OS that libosinfo or the guest agent detected. Until then, Windows VMs have a neutral window tile, as in the mockups. For other systems, or if the OS can't be detected, the icon is a colored rounded tile with the first letter of the VM name (see `legacy-app` in the mockups). Users can replace any VM's icon (section 3.4).
+  - **No OS logo ships with the app** (decided 2026-12-31). That covers the packages and the app data in the repository and the release tarball, and also logos whose license would allow it, such as Debian's. The app has only the addresses of the logos. The letter tile, the window tile and the generic icons are our own artwork and do ship.
+  - **Logos come from [Dashboard Icons](https://github.com/homarr-labs/dashboard-icons) first, then from the project's own site** (decided 2026-12-31). Dashboard Icons is a community collection under Apache-2.0. Its address is `https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/svg/<name>.svg`, the CDN that its README recommends, or `png/<name>.png` where there is no SVG. An OS that isn't in the collection gets its logo from its project's site.
 
-    | Logo | Rule | Plan |
-    |---|---|---|
-    | Debian (open use logo) | Free license: LGPL-3+ or CC-BY-SA 3.0 | Bundle it. |
-    | Arch Linux | Allowed for non-commercial open source use that refers to Arch, doesn't imply endorsement, and keeps the logo unmodified with its ™ | Bundle it while the app is non-commercial. |
-    | Ubuntu | Canonical's policy needs written permission to use its logos | Download on request, or ask Canonical. |
-    | Kali Linux | Uses outside the policy need written permission from OffSec | Download on request, or ask OffSec. |
-    | Fedora | Couldn't read Fedora's current guidelines (their docs site blocked automated access); historically the logo needs approval for most uses | Download on request until confirmed. |
-    | Alpine and others | Not checked yet | Check before bundling. |
-    | Windows | Microsoft says its logos can never be used as an app icon without a license | Don't bundle or download. Windows VMs get a neutral blue "window" tile drawn by us. |
+    | OS | Name in the collection |
+    |---|---|
+    | Windows 11, Windows 10 | `windows-11`, `windows-10` |
+    | Windows 7, Vista, XP, 98 | `windows-7`, `windows-vista`, `windows-xp`, `windows-98` (PNG only) |
+    | Windows 95 | `windows-95` |
+    | Windows Server and any other Windows | `microsoft-windows` |
+    | Fedora, CentOS, Red Hat Enterprise Linux | `fedora`, `centos`, `redhat-linux` |
+    | Rocky Linux, AlmaLinux, Oracle Linux | `rocky-linux`, `alma-linux`, `oracle` |
+    | Ubuntu, Debian, Linux Mint, Zorin OS, Kali Linux | `ubuntu-linux`, `debian-linux`, `linux-mint`, `zorin-linux`, `kali-linux` |
+    | Arch Linux, Manjaro, EndeavourOS, CachyOS, Garuda | `arch-linux`, `manjaro-linux`, `endeavouros-linux`, `cachyos-linux`, `garuda-linux` |
+    | Alpine, openSUSE, Gentoo, NixOS, Void Linux, Solus, Haiku | `alpine-linux`, `opensuse`, `gentoo-linux`, `nixos`, `void-linux`, `solus`, `haiku` |
 
-  - **First run, "OS logos" row** (and the same switch in Preferences): "Download…" fetches the logos we can't bundle straight from each project's official site into the user's local data folder, so the app itself never redistributes them. Until then, or if the user declines, those VMs use the letter tile.
+    All names were checked on 2026-12-31. The logos are readable at 16 px, except `windows-98`, which has text in it. Debian's, Alpine's and Windows 98's are dark on the dark style, so check their contrast there.
+
+    | Not in the collection | Where to get it |
+    |---|---|
+    | FreeBSD | The [FreeBSD Foundation's logo page](https://freebsdfoundation.org/about/project/), which has PNGs and a ZIP archive |
+    | NetBSD | `https://www.netbsd.org/images/NetBSD-tb.png`, from its [logo page](https://www.netbsd.org/gallery/logos.html) |
+    | OpenBSD | Its [artwork page](https://www.openbsd.org/artwork.html). The file still has to be picked. |
+    | Pop!_OS | [`Pop!_OS_Icon.svg` on Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Pop!_OS_Icon.svg), because its product page has no logo. By Commons' naming scheme, the file is at `https://upload.wikimedia.org/wikipedia/commons/4/46/Pop!_OS_Icon.svg`. Not opened yet: check the address, the license and how it looks at 16 px. |
+    | Any other | Its project's site. Letter tile until it is on the list. |
+
+  - **Trademark policies don't decide which logos are on the list** (decided 2026-12-31). The logos are trademarks of their owners, and Dashboard Icons' license doesn't cover that. Canonical, OffSec, Fedora and Microsoft ask for permission for many uses. The app shows each logo unmodified, only to say which system a VM runs, and Credits (section 3.14) says so. The list is a single file, so that a logo can be taken out easily.
+  - **The first-run page asks for it** (section 3.11, mockup 11). The "OS logos" row has a **Download** button. One click fetches all logos in the table, with no dialog and no list to choose from. While it runs, the button is a spinner. Afterwards the row says "Downloaded" with the names, and every VM icon changes at once.
+  - **It is never automatic.** The app doesn't contact the CDN or any project's site before the click. Continue without a download is fine, and the VMs keep their tiles. The app doesn't ask again.
+  - **Users who finished the first run in an older version** see the page once more, because they were never asked.
+  - **If a logo fails,** the others are kept. The row names the missing ones in plain words, and the button becomes **Try Again**, which fetches only those.
+  - **Preferences › General** has the same row, for later: Download, or Check for Updates and Remove once there are logos. Remove deletes the files, and the tiles come back.
 - **Tree guide lines:** dotted lines connect each item to its parent (connection → folder → VM), with an elbow into each child and the line ending at the last child, so it's easy to see what belongs where in deep or long trees.
-- **Folders** are user-made groups stored in the VM's `<metadata>` (doc 02, §2). Drag a VM onto a folder to move it. Right-click a folder for New Folder, Rename, Start All, Shut Down All.
+- **Folders** are user-made groups stored in the VM's `<metadata>` (doc 02, §2). Drag a VM onto a folder to move it. A VM in a folder counts as that folder, and the connection or a VM without a folder takes it out again. Dragging only works within a connection. Right-click a folder for **Power**, **Rename…** and **Ungroup**. The last two are for all of its VMs, also those that a search hides.
+- **Several VMs:** Shift selects all VMs in between, and Ctrl adds single ones or takes them out. Both skip every row that is not a VM. The selected VMs are dark blue (`#15539e`), unlike the grey row of the current tab. No tab opens then. Dragging one of them drags all, and right-clicking one gives a menu for all: **Power**, **Group in New Folder…** and **Move to Folder**. Opening a tab ends the selection.
+- **Power for several VMs** is a submenu with Start All, Shut Down All, Reboot All, Suspend All to Disk, Force Off All and Force Reset All. Start All also resumes and restores. Each is for those VMs that show and can do it, and grey if there are none. The forceful ones ask once and name the VMs. Messages and errors come once for all.
 - **Single click** selects and shows the VM in the current tab if it isn't open elsewhere. **Double click** or **Enter** opens it in its own tab. (Decided: Workstation behaviour.) "The current tab" is one tab for looking around, which the next single click reuses. It never replaces Home or a tab that you opened with a double click.
-- **Right-click** on a VM gives the same menu as the header's "⋮" menu (section 4.6), plus Open in New Tab and the power actions, which a VM's own tab has as buttons.
+- **Right-click** on a VM gives the same menu as the header's "⋮" menu (section 4.6), plus Open in New Tab and a **Power** submenu, which a VM's own tab has as buttons. The submenu only has the power actions that fit the state of the VM.
 
 ### 2.2 Tabs
 
 There are three kinds of tabs:
 
 1. **Home** (pinned): overview of all connections.
-2. **VM tabs**: one per open VM, with the OS logo, name, state dot and close button. Closing a VM tab never stops the VM.
+2. **VM tabs**: one per open VM, with the OS logo, name, state dot and close button. Closing a VM tab never stops the VM. Right-clicking the tab gives a **Power** submenu with everything that the power buttons of the header offer, **Settings** and **Snapshots**, above Detach Tab, Close Tab, Close Others and Close All. Home always stays. Tabs with notes that are not saved ask one after the other, and Cancel keeps the rest of them. The entries for a VM act on the VM of that tab, even if another tab is in front.
 3. **Object tabs**: Networks, Storage and Host for a connection. One tab per kind per connection, reused if already open.
 
 ---
@@ -145,6 +165,7 @@ Selecting a connection row in the sidebar (for example "This Computer") opens th
 - **Input capture:** without it, the VM gets the mouse and what the user types while the pointer is over the console. When the pointer leaves, typing goes to the app again, to whatever had the focus before. The pointer can leave at any time, and Alt+Tab, Super and the like stay with the desktop. **Ctrl+Alt** gives all input to the VM and takes it back: system shortcuts go to the VM too, and the pointer can't leave the console. Fullscreen does the same by itself, and leaving it goes back to what was before. **Ctrl+G** only locks the pointer inside the console or frees it, with and without the rest. A guest without an absolute pointer can't follow the user's, so there a click locks the mouse. Both shortcuts can be changed in Preferences, and Ctrl+G can be turned off. The status bar hint says what goes to the VM and how to change it, and is green while something is captured. Shortcuts of the app don't fire while the VM gets the keys, except these two and fullscreen. On KDE Plasma, Super or Alt with a mouse button goes to the VM too while it has all input.
 - **When the screen has a password**, a form in front of the screen asks for it: the password, Connect, Cancel, and Open Settings, where it can be changed. The cursor is in it already. After a wrong one it says so and asks again. After Cancel, a banner says that the screen needs a password, and its Reconnect button asks again. The app remembers the password until it closes, so it only asks again if the password was changed. It is not a dialog, because the VM can start again while the user does something else.
 - **When the VM is paused**, the console area shows its screen without colors and darker, with a "Resume" pill button.
+- **While a VM is suspended to the disk**, the console area shows its last frame darker, with "Suspending…" and a progress bar with the percentage of its memory that is saved. It has a spinner instead until libvirt has numbers. The bar stops at 99 % until the VM is off. **While a VM is restored**, it shows "Restoring…" with a spinner, because libvirt has no numbers for that.
 - **When the VM is off**, the console area is black, however the VM was turned off, with a large "Start" pill button and a "Start Paused" link (the power menu can also start it with new UEFI settings; the boot menu is a setting of the VM, under Boot, because libvirt can't turn it on for one start). When suspended, the last frame stays, dimmed, because the VM continues from there. The button says "Restore" with "Discard Saved State" below. After a crash, the last frame stays too, because it can show what went wrong, below the title "The Virtual Machine Crashed". A VM that libvirt keeps on after a crash (`<on_crash>preserve</on_crash>`) has the same title and a red "Crashed", but no Start button there. The text says to force it off first, and only Force Off can be used in the power menu. The last frame of a suspended or crashed VM survives closing the tab. For a suspended VM the frame also survives closing the app, as a PNG in `~/.local/state/virtual-commando/screens` that only the user can read. It is deleted when the VM starts, when its saved state is discarded (the background is black then) and when the VM is deleted.
 - **Headless VMs** (no graphics device) open on a serial console in a VTE terminal instead (P2).
 
@@ -241,12 +262,17 @@ An `AdwDialog` with an `AdwNavigationView` inside, four pages: **Install source 
 - A **Settings / XML** toggle in the header switches the right pane between the form and a GtkSourceView XML editor. **This Section / Whole File** chooses between the XML of the selected page and that of the whole VM. The app remembers the choice, and in the whole file it scrolls to the selected page. For the boot order, the section is `<os>` and the devices that a VM can start from, because each device has its own place in the order. The XML view has Edit and Diff modes and validates against the libvirt schema before Apply.
 - Overview shows both names with their libvirt field: "Display Name (title)" with a Rename button, then "Internal Name (name)".
 - An amber dot marks a changed row, and its tooltip says when the change applies. The help text of the row stays. For a list, it explains the option that is chosen.
+- The Details page has a purple dot next to **Edit…** as long as any page in the settings has one.
+- A purple dot marks what another program changed, whether the VM is on or off, and also while the app was closed. The dot in the list goes away when its page is opened, and the one of a row with a click on it or when the page is opened again. A new start of the VM ends it too. A device that was added says so on its page, and the overview names those that were removed.
+- If another program changed the stored settings of a running VM (`virsh edit`), that waits for the next start like any other change, so the banner shows too. The dot is purple first, and amber after the user has looked.
+- If another program changed only the running VM, such as `virsh domif-setlink`, the settings show what the VM runs with, there is no banner, and nothing waits. After the VM was off, the stored value is back. Applying other changes doesn't store it. Changing it back in the settings and applying that changes the running VM. A device that was added or removed that way says so on its page.
 - The firmware is BIOS, UEFI, "UEFI · Secure Boot" or "UEFI · No Secure Boot Keys". The last one supports Secure Boot, but starts any system until someone adds keys, so it never gets the name of the third. Kinds that the host has no image for are grey. libvirt only tells since 12.1. With an older one, Apply says what is missing.
 - vCPUs and memory have a slider below the number. It ends at what the host has.
 - If a VM has NUMA cells, a smaller maximum of vCPUs takes those with the highest numbers out of their cells. While it is not applied, a larger one brings them back to the same cells. New vCPUs go into the first cell, as libvirt does it. With several cells, a row below the numbers says so before anything changes, and that the XML can divide them in another way.
 - The maximum memory includes all memory modules, as in libvirt. It cannot go below their size plus 64 MiB, unless the VM had less before.
 - A guest can leave vCPUs switched off that it gets while it runs, and libvirt cannot tell without the guest agent. So a row below the number says so and how to turn them on, as soon as more are chosen for a running VM, and until it shuts down. It does not show when the new number waits for the shutdown.
-- A new disk, or another image for a disk, gets `discard='unmap'` if the image is on an SSD of this computer. Disks that a VM already has keep their setting, and the help text says when "unmap" is a good choice.
+- A new hard disk starts without an image. Its page only has the image row with **Choose…** and the button that removes it. The list of images that opens has **Create New Disk** at the top, above the images that exist. It fills in a name, a storage pool, 20 GiB and qcow2, and the page then shows these with the bus and the advanced settings. Apply creates the image, and from then on the page is the same as for an image that was there before. Create New Disk is grey without a running storage pool that is a folder. Apply with a disk that has no image changes nothing, goes to its page and says what is missing. Choosing works the same for a disk that already has an image, but a CD/DVD drive has no Create New Disk.
+- A new image, or another one for a disk, gets `discard='unmap'` if the image is on an SSD of this computer. Disks that a VM already has keep their setting, and the help text says when "unmap" is a good choice.
 - Another image format asks first, because it does not convert the image, and the wrong one can destroy data.
 - An image that the user chooses gets the format that its name and its content agree on, and a `.vhd` is `vpc`. The app looks at the content only at that moment, only on this computer, and never changes a format by itself later. If they do not agree, or if an ending such as `.img` says nothing and the app may not read the file, it asks. It must not simply trust the content, because a guest can write the header of another format into a raw image and so get at files of the host. The format that the list shows for an image in a storage pool is taken as it is, except for `raw`, which libvirt also says for what it does not recognise, such as a VHD with a fixed size. A VHDX image is refused.
 - The list of images marks the one in use and scrolls to it. While it is open, it reads the storage pools again every 3 seconds, because libvirt has no events for new files. A slow pool gets longer breaks. A Refresh button does it at once.
@@ -272,7 +298,7 @@ An `AdwDialog` with an `AdwNavigationView` inside, four pages: **Install source 
 - libvirt always adds a sound output and a memory balloon, and a graphics card if there is a display. The last ones cannot be removed, and the page says how to turn them off instead.
 - A new disk gets a random serial number, so that the guest can tell its disks apart. For other disks, the row says when none is set, and has a Generate button.
 - Changing between BIOS and UEFI asks first when the VM has a disk, because an installed system may not start unless its disk is converted.
-- **Apply / Revert** in the header. Changes are batched until Apply, so one Apply can do several hot-plugs and config edits together. When the VM is running, an **Apply & Reboot** button sits next to Apply. It applies everything, shuts the VM down gracefully, waits until the off-line changes are written, then starts the VM again. A guest reboot alone isn't enough, because libvirt only picks up the new config when the QEMU process restarts, so this is a real shutdown and start. It runs as a background job (Jobs card, VM shows a spinning gear). If the guest ignores the shutdown request for 30 seconds, the job asks whether to Force Off or keep waiting (section 3.2). Force Off in the power menu lets the job go on with the start. Force Reset cancels it, because the VM stays on with its old settings. A temporary VM has no Apply & Reboot, because it is gone with all of its settings once it shuts down. In a narrow window, the Settings / XML toggle, Revert and Apply & Reboot move to a bar at the bottom.
+- **Apply / Revert** in the header. Changes are batched until Apply, so one Apply can do several hot-plugs and config edits together. When the VM is running, an **Apply & Reboot** button sits next to Apply. It applies everything, shuts the VM down gracefully, waits until the off-line changes are written, then starts the VM again. A guest reboot alone isn't enough, because libvirt only picks up the new config when the QEMU process restarts, so this is a real shutdown and start. The settings close, and the tab of the VM comes to the front with its console. The restart runs as a background job (Jobs card, VM shows a spinning gear). If the guest ignores the shutdown request for 30 seconds, the job asks whether to Force Off or keep waiting (section 3.2). Force Off in the power menu lets the job go on with the start. Force Reset cancels it, because the VM stays on with its old settings. A temporary VM has no Apply & Reboot, because it is gone with all of its settings once it shuts down. In a narrow window, the Settings / XML toggle, Revert and Apply & Reboot move to a bar at the bottom.
 - **Live vs. on next boot:** every changed row gets an amber dot. If any change can't be applied live, an amber banner says so and offers "Shut Down Now". The banner is always one line: with one pending change it names it ("Cache mode will change after the VM shuts down"); with more it gives a count ("4 changes will apply after it shuts down") and a **Review** button. Review opens a popover listing every waiting change grouped by device, each with its old → new value and an undo button, a "Go to" link per device, and "Undo All". The list scrolls if it's long, so the banner never grows.
 
   ![Pending changes](mockups/06d-pending-changes.png)
@@ -316,7 +342,7 @@ The **Export wizard** mirrors it: format (native bundle, OVA, OVF, disk only, XM
 
 ![First run](mockups/11-first-run.png)
 
-Shown on first launch, and again whenever a required check fails. Each check is a row with a status icon and, where possible, a one-click fix: adding the user to the `libvirt` group through polkit, enabling `virtqemud.socket`, or installing optional tools like virt-v2v (through PackageKit). "Continue" is always allowed; the app works with reduced function and repeats the warnings in context.
+Shown on first launch, and again whenever a required check fails. Each check is a row with a status icon and, where possible, a one-click fix: adding the user to the `libvirt` group through polkit, enabling `virtqemud.socket`, or installing optional tools like virt-v2v (through PackageKit). The last row, "OS logos", isn't a check: it asks the user to download the logos with one click (section 2.1). "Continue" is always allowed; the app works with reduced function and repeats the warnings in context.
 
 ---
 
@@ -324,10 +350,10 @@ Shown on first launch, and again whenever a required check fails. Each check is 
 
 Opened from the main menu or Ctrl+,. It's a dialog (`AdwPreferencesDialog`) with four pages in a view switcher across the top. Every setting applies straight away, so there's no Apply button.
 
-- **General:** a row that opens the Logs page, style (System, Light or Dark), "Use system title bar", the order of Ctrl+Tab (most recent tab first by default, or from left to right), OS logos (download status, Check for Updates, Remove), startup behaviour (reopen tabs, auto-connect saved connections, keep running in the background), and **Ask Before** switches for forcing off, reverting a snapshot, discarding a saved state, and closing with jobs running. Deleting a VM or storage always asks and has no switch.
+- **General:** a row that opens the Logs page, style (System, Light or Dark), "Use system title bar", the order of Ctrl+Tab (most recent tab first by default, or from left to right), OS logos (Download, or once downloaded, the status, Check for Updates and Remove), startup behaviour (reopen tabs, auto-connect saved connections, keep running in the background), a switch for system notifications, and **Ask Before** switches for forcing off, reverting a snapshot, discarding a saved state, and closing with jobs running. Deleting a VM or storage always asks and has no switch.
 - **Console:** the default console type (Compatible/SPICE, the default, or Fast · libmks (Beta), with the per-VM override and remote rule explained underneath). Input capture has the shortcut to **capture and release all input** (Ctrl+Alt), the one to **lock and free the mouse** (Ctrl+G), and "Send system shortcuts to the VM". Clicking a shortcut records a new one, and a button turns the mouse lock off. The other one can't be turned off, or nobody could leave the console. Display has default scaling, resize-guest-with-window, and pinning the fullscreen toolbar.
 - **New VMs:** the wizard's defaults (connection, storage pool, network, firmware, disk format), the unattended-install username and "copy time zone and keyboard layout", and where downloaded ISOs go.
-- **Monitoring:** the stats polling interval, which stats to collect, how much history the Performance graphs keep, thumbnail refresh rate (with a pause for remote connections), and desktop notifications.
+- **Monitoring:** the stats polling interval, which stats to collect, how much history the Performance graphs keep, and thumbnail refresh rate (with a pause for remote connections).
 
 ![Preferences, General](mockups/13-preferences-general.png)
 ![Preferences, Console](mockups/13b-preferences-console.png)
@@ -339,6 +365,18 @@ Opened from the main menu or Ctrl+,. It's a dialog (`AdwPreferencesDialog`) with
 A tab with what the user did, what followed from it and what went wrong, opened from the main menu. Error dialogs show the steps before the error, and Save Report writes a file for a bug report. See [07 · Logging](07-logging.md), sections 5 and 6.
 
 ![Logs](mockups/14-logs.png)
+
+### 3.14 Credits
+
+Credits everything by others that the project uses. A dialog, opened with **Credits** in the main menu, just above About. It's a dialog of our own, because `AdwAboutDialog` has no search and shows all license texts on one long page.
+
+![Credits](mockups/15-credits.png)
+
+- **Groups:** Libraries (GTK, libadwaita, libvirt, …), Rust crates, Programs (what the app runs or talks to, such as QEMU and `xmllint`), Artwork (Dashboard Icons, Adwaita icons, …) and Build tools (Meson, Blueprint, …).
+- **Each row** has the name, what the app uses it for, and its license. It opens a page with the version if it is known, the copyright notice, the full license text and a link to the project's site.
+- **Search** covers names and licenses.
+- **OS logos:** a note under Artwork says that the logos are trademarks of their owners, only identify each OS, and don't mean that anyone endorses the app.
+- **It works offline.** All texts are part of the app.
 
 ---
 
@@ -362,7 +400,7 @@ Drag an `.ova` onto the window → Import wizard → check the hardware mapping 
 ### 4.6 VM context menu (right-click / "⋮")
 The "⋮" menu leaves out Open in New Tab and the power actions, because the header has them already.
 
-Open in New Tab · Open in New Window (P2) · Start / Shut Down / … · Take Snapshot · Settings · Change Icon… · Clone… · Export… · Move to Folder · Rename · Copy XML (P3) · Show Logs · Delete…
+Open in New Tab · Open in New Window (P2) · Power (submenu: Start / Shut Down / …) · Take Snapshot · Settings · Change Icon… · Clone… · Export… · Move to Folder · Rename · Copy XML (P3) · Show Logs · Delete…
 
 ---
 
@@ -371,7 +409,7 @@ Open in New Tab · Open in New Window (P2) · Start / Shut Down / … · Take Sn
 | Situation | Pattern |
 |---|---|
 | Action finished quickly (VM started, snapshot taken) | `AdwToast` with Undo where possible (for example "Snapshot deleted · Undo" within 5 s before it's really deleted). |
-| Long operation (clone, export, block copy, backup) | Job in the sidebar Jobs card, desktop notification when done if the window isn't focused. |
+| Long operation (clone, export, block copy, backup) | Job in the sidebar Jobs card, desktop notification when done if the window isn't focused, unless the user turned system notifications off. |
 | Any error | `AdwAlertDialog` that says in plain words what is wrong and what to do about it, with a button that leads there ("Fix…" or "Open Settings"). The text of libvirt or QEMU is in a "Details" section that is closed at first, and "Copy Details" copies it. From M5.5 on, that section also has the last steps before the error. For example: "The display listens on 192.0.2.77, but this computer no longer has that address. Choose the interface again, or another address." |
 | Change that needs a restart | Amber banner in the editor, "Pending changes" pill on the VM. |
 | Destructive action | `AdwAlertDialog` with a destructive button whose label names the action ("Delete VM and 2 Disks"), never just "OK". |

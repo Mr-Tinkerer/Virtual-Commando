@@ -8,16 +8,14 @@ use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
 use virtual_commando_xml::{
-    Audio, AudioKind, Channel, CharDevice, CharKind, DeviceRef, DiscardMode, DiskDevice,
-    DiskSource, DomainDef, Element, Filesystem, FilesystemDriver, Graphics, HostDevice, Input,
-    InputBus, InputKind, Rng, RngBackend, SerialModel, Sound, SoundModel, Tpm, TpmBackend,
-    TpmModel, TpmVersion, UsbDevice, Video, VideoModel, Watchdog, WatchdogAction, WatchdogModel,
-    random_serial,
+    Audio, AudioKind, Channel, CharDevice, CharKind, DeviceRef, DiskDevice, DomainDef, Element,
+    Filesystem, FilesystemDriver, Graphics, HostDevice, Input, InputBus, InputKind, Rng,
+    RngBackend, SerialModel, Sound, SoundModel, Tpm, TpmBackend, TpmModel, TpmVersion, UsbDevice,
+    Video, VideoModel, Watchdog, WatchdogAction, WatchdogModel, random_serial,
 };
 
 use super::{VcHardwareEditor, network, storage};
-use crate::errors;
-use crate::logging::steps::{self, N_, Step};
+use crate::logging::steps::{N_, Step};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -302,7 +300,7 @@ pub fn open(editor: &VcHardwareEditor) {
                     dialog.close();
                     let step = Step::new("vm.add-device", N_("Add a device"));
                     let step = step.vm(editor.vm()).target(format!("{kind:?}"));
-                    step.run(|| steps::spawn(async move { add(&editor, kind).await }));
+                    step.run(|| add(&editor, kind));
                 }
             ));
             category.add_row(&row);
@@ -313,24 +311,7 @@ pub fn open(editor: &VcHardwareEditor) {
     dialog.present(Some(editor));
 }
 
-pub async fn add(editor: &VcHardwareEditor, kind: Kind) {
-    let mut volume = None;
-    if kind == Kind::HardDisk {
-        match storage::new_disk(editor).await {
-            Ok(new) => volume = new,
-            Err(error) => {
-                errors::show(editor, &error);
-                return;
-            }
-        }
-    }
-    let is_on_ssd = match &volume {
-        Some(new) => {
-            let source = DiskSource::File(new.path.clone());
-            editor.is_on_ssd(&source).await
-        }
-        None => false,
-    };
+pub fn add(editor: &VcHardwareEditor, kind: Kind) {
     let device = new_device(editor, kind);
     let mut place = None;
     editor.change(|edit| {
@@ -342,21 +323,12 @@ pub async fn add(editor: &VcHardwareEditor, kind: Kind) {
                     // The guest can tell its disks apart by it.
                     disk.set_serial(Some(&random_serial()));
                 }
-                if let Some(volume) = &volume {
-                    disk.set_source(Some(&DiskSource::File(volume.path.clone())));
-                    if is_on_ssd {
-                        disk.set_discard(Some(DiscardMode::Unmap));
-                    }
-                }
                 domain.add_disk(disk)
             }
             (_, device) => domain.add_device(device),
         });
         if kind == Kind::SharedFolder {
             share_memory(domain, place.as_ref());
-        }
-        if let Some(volume) = volume {
-            edit.create_volume(volume);
         }
     });
     if let Some(place) = place {

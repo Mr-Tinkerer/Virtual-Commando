@@ -163,6 +163,7 @@ pub trait Connection: Send + Sync {
     fn guest_addresses(&self, vm: &VmId) -> BoxFuture<'static, Result<Option<GuestAddresses>, VcError>>;
     fn console_source(&self, vm: &VmId, kind: ConsoleKind) -> BoxFuture<'static, Result<ConsoleSource, VcError>>;
     fn device_activity(&self, vm: &VmId) -> BoxFuture<'static, Result<DeviceActivity, VcError>>;
+    fn save_progress(&self, vm: &VmId) -> BoxFuture<'static, Result<Option<f64>, VcError>>;
     fn as_any(&self) -> &dyn Any;
 
     // Added by the milestone that first needs them:
@@ -362,6 +363,10 @@ glib::spawn_future_local(async move {
 
 **Pending changes come for free.** libvirt already stores "changes after shutdown" as the inactive definition. If `GetXMLDesc(INACTIVE)` differs from the live XML on anything except runtime-only parts (`pending_changes` in `vc-xml` has the list) and what only describes the VM (title, description and `<metadata>`), the VM has pending changes, and the diff is exactly what the "Pending changes" sheet (mockup 06d) shows.
 
+**Changes made outside.** The same comparison also finds what another program changed only in the running VM, which doesn't wait for anything. libvirt doesn't tell the two apart, so the sync thread compares with the state from before (`outside.rs`): if the stored definition changed, the difference waits. If only the running VM did, it goes to `DomainState::outside`. That survives suspending to disk, but not a new start. To know this after the app was closed too, it keeps the last definitions of each VM, and what waited, in `~/.local/state/virtual-commando/vms` (`past.rs`). They have no passwords, only the user can read them, and they go away with the VM. If the VM started again meanwhile, comparing with them is still right, because nothing waits after a start. Only when the app sees a running VM for the very first time, it can't know, so just cables and the discs in drives count as outside. `DomainEdit` shows these changes and leaves them out when it stores the rest. Changes such as `virsh domif-setlink` have no event, so the settings read the VM again when they open and when their window gets the focus.
+
+**Changes to the stored definition by others.** The sync thread also keeps, for each VM, the stored definition without what another program changed there and the user has not seen yet (`DomainState::known`, in the same files). What differs from the stored one is marked. The app's own changes run on a worker, which reads the stored definition right before and after them and sends both to the sync thread, and that merges the difference into the known one. Until then `known` is `None`, so that no change of the app is marked for a moment. When the user has looked at a page, the settings report its changes with `LibvirtConnection::saw_outside`. The first time that the app sees a VM, and when it starts, everything is known.
+
 ### 4.5 Connections, auth and reconnect
 
 - **Local:** `qemu:///system` and `qemu:///session` open at startup on a worker. If access is denied, the error is mapped to the "not in the libvirt group" message from doc 02 with its fix-it link. Polkit prompts appear through the desktop's own agent.
@@ -382,7 +387,7 @@ Two layers, with a strict one-way flow.
 
 ### 5.1 Core state (in the provider crates, plain Rust)
 
-Each provider connection keeps its own cache and sends generic `VmSummary` updates. For libvirt the cache holds `DomainState { uuid, name, title, run_state, reason, persistent, autostart, has_managed_save, live: DomainDef, inactive: DomainDef, pending, agent_connected, … }`, and the same for networks, pools, volumes, snapshots. It emits `ModelUpdate::{Added, Changed, Removed, Rebooted}` messages. `Rebooted` is for a VM that restarted without turning off, which its state doesn't show. Snapshot trees are read on demand (when the Snapshots tab opens) and refreshed on snapshot-related events.
+Each provider connection keeps its own cache and sends generic `VmSummary` updates. For libvirt the cache holds `DomainState { uuid, name, title, run_state, reason, persistent, autostart, has_managed_save, live: DomainDef, inactive: DomainDef, pending, outside, agent_connected, … }`, and the same for networks, pools, volumes, snapshots. It emits `ModelUpdate::{Added, Changed, Removed, Rebooted}` messages. `Rebooted` is for a VM that restarted without turning off, which its state doesn't show. Snapshot trees are read on demand (when the Snapshots tab opens) and refreshed on snapshot-related events.
 
 ### 5.2 View-models (in the app, GObjects)
 
@@ -407,6 +412,7 @@ Each provider connection keeps its own cache and sends generic `VmSummary` updat
 | Per-VM: icon, folder, favourite, notes, pending rename (and whether it includes all files), console backend override | libvirt: the domain's `<metadata>` under our namespace `https://github.com/Mr-Tinkerer/virtual-commando/xmlns/1` (one `<vc:app>` element), written with `virDomainSetMetadata` | Follows the VM between machines, survives reinstalling the app, and other instances see changes through metadata-change events. Other providers store it where they can, or locally (3.3). |
 | App preferences | GSettings schema `io.github.Mr_Tinkerer.VirtualCommando` | GSettings is part of GLib, not the GNOME desktop, so it works on KDE, Xfce, tiling WMs and so on. It stores values through dconf, so our packages depend on the dconf backend (Fedora `dconf`, Debian/Ubuntu `dconf-gsettings-backend`, Arch `dconf`). Without dconf, GLib falls back to a key file (`~/.config/glib-2.0/settings/keyfile`), which still keeps settings (checked in M1 with GLib 2.88). If GLib ends up on its in-memory store, settings are lost on exit, so the app checks for that at startup and warns. |
 | Saved connections | GSettings | Same. |
+| OS logos that the user downloaded (doc 03 §2.1) | `$XDG_DATA_HOME/virtual-commando/os-logos/` | Not a cache: they are only fetched when the user clicks, so they must not disappear by themselves. A VM's metadata names the OS and never contains the logo, so an exported VM doesn't pass it on. |
 | Caches (virtio-win ISO, thumbnails, OS images) | `$XDG_CACHE_HOME/virtual-commando/` | Can be deleted safely. |
 | VM templates (P3) | `$XDG_DATA_HOME/virtual-commando/templates/` | User data. |
 
@@ -544,6 +550,7 @@ The app reads `features` to show or hide menu items. That is how "USB redirectio
 - **The password is remembered in memory, by the `VcVm`,** until the app closes or the display refuses it. So a restart of the VM, a Reconnect and a new tab don't ask again. It never goes to the disk or into the log.
 - **Fullscreen uses the same widget.** The window hides everything around it, so there is no second connection.
 - **What the status bar and the USB menu show comes from the `ProviderUi`** (`status_devices`, `quick_action`, `usb_devices`, `set_usb`), because only the provider can read its own configuration. For libvirt they go through the same `apply_changes` as the hardware editor.
+- **The progress of Suspend to Disk** comes from `Connection::save_progress`, which the console asks every 250 ms while the app saves the VM (`Work::Saving`). It reads `virDomainGetJobInfo`: 1 minus the remaining memory divided by all of it, like `virsh managedsave --verbose`. At the start and while QEMU finishes the file, libvirt has no numbers (checked with libvirt 12.0 and software emulation). While it restores a VM, it blocks such calls until that is done, so the app does not ask, and shows a spinner.
 - **Activity icons** ask `Connection::device_activity` for byte counts every second while the console shows, and light up when a count changes.
 - **Popovers get their keys.** While a menu or dialog is open, the window doesn't hand keys to the console.
 

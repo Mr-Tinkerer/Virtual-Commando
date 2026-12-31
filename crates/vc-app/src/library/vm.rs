@@ -20,6 +20,11 @@ pub enum Work {
     /// The host changes the VM's state, such as saving it to the disk. A reset
     /// would have to wait for that, but turning it off does not.
     Changing,
+    /// The same, while its memory goes to the disk. The console shows how far
+    /// that is.
+    Saving,
+    /// The same, while its memory comes back from there.
+    Restoring,
     /// The guest was asked to shut down or to restart, and may not listen.
     Asking,
     /// The same, and the app starts the VM again after that.
@@ -30,7 +35,7 @@ impl Work {
     fn allows(self, action: PowerAction) -> bool {
         match self {
             Self::Exclusive => false,
-            Self::Changing => action == PowerAction::ForceOff,
+            Self::Changing | Self::Saving | Self::Restoring => action == PowerAction::ForceOff,
             Self::Asking | Self::Restarting => {
                 matches!(action, PowerAction::ForceOff | PowerAction::ForceReset)
             }
@@ -74,6 +79,8 @@ mod imp {
                 vec![
                     glib::subclass::Signal::builder("changed").build(),
                     glib::subclass::Signal::builder("removed").build(),
+                    // The user has looked at what another program changed.
+                    glib::subclass::Signal::builder("outside-seen").build(),
                 ]
             })
         }
@@ -159,10 +166,15 @@ impl VcVm {
         busy.iter().all(|(_, work, _)| work.allows(action))
     }
 
+    /// Whether `work` is one of the things that the app is doing with it.
+    pub fn is_doing(&self, work: Work) -> bool {
+        let busy = self.imp().busy.borrow();
+        busy.iter().any(|(_, other, _)| *other == work)
+    }
+
     /// Whether the app starts it again as soon as it is off.
     pub fn is_restarting(&self) -> bool {
-        let busy = self.imp().busy.borrow();
-        busy.iter().any(|(_, work, _)| *work == Work::Restarting)
+        self.is_doing(Work::Restarting)
     }
 
     /// Shows a spinner on it until the result is dropped. Nothing can be done

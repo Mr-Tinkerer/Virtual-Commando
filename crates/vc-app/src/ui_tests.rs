@@ -1048,6 +1048,16 @@ fn dialogs_open() {
 }
 
 #[gtk::test]
+fn system_notifications_can_be_turned_off() {
+    set_up();
+    let is_on = || settings::app().boolean("notifications");
+    assert!(is_on());
+    let preferences = VcPreferences::default();
+    preferences.imp().notifications.set_active(false);
+    assert!(!is_on());
+}
+
+#[gtk::test]
 fn dialogs_stay_inside_the_window_with_any_title_bar() {
     set_up();
     let app = App::new(FakeProvider::full_capabilities());

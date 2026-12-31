@@ -32,6 +32,10 @@ impl ProviderUi for LibvirtUi {
         definition(vm)?.firmware().map(devices::firmware_name)
     }
 
+    fn has_outside_changes(&self, vm: &VmSummary) -> bool {
+        editor::has_outside_changes(vm)
+    }
+
     fn edit_settings(&self, parent: &gtk::Widget, vm: &VcVm, page: Option<&str>) {
         editor::open(parent, vm, page);
     }

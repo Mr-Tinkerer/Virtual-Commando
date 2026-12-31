@@ -27,6 +27,8 @@ mod imp {
         #[template_child]
         pub auto_connect: TemplateChild<adw::SwitchRow>,
         #[template_child]
+        pub notifications: TemplateChild<adw::SwitchRow>,
+        #[template_child]
         pub ask_force_off: TemplateChild<adw::SwitchRow>,
         #[template_child]
         pub ask_revert: TemplateChild<adw::SwitchRow>,
@@ -84,6 +86,7 @@ mod imp {
                 ("recent-tabs-first", &self.recent_tabs_first),
                 ("reopen-tabs", &self.reopen_tabs),
                 ("auto-connect", &self.auto_connect),
+                ("notifications", &self.notifications),
                 ("ask-force-off", &self.ask_force_off),
                 ("ask-revert-snapshot", &self.ask_revert),
                 ("ask-discard-saved-state", &self.ask_discard),

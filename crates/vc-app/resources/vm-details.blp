@@ -102,15 +102,36 @@ template $VcVmDetails: Adw.Bin {
             title: _("Hardware");
             valign: start;
 
-            header-suffix: Button {
-              label: _("_Edit…");
-              use-underline: true;
-              tooltip-text: _("Change the settings of this virtual machine");
-              action-name: "win.vm-settings";
+            header-suffix: Box {
+              spacing: 6;
 
-              styles [
-                "flat",
-              ]
+              Box outside_dot {
+                halign: center;
+                valign: center;
+                visible: false;
+                tooltip-text: _("Another program changed the settings");
+                accessible-role: img;
+
+                accessibility {
+                  label: _("Another program changed the settings");
+                }
+
+                styles [
+                  "status-dot",
+                  "outside",
+                ]
+              }
+
+              Button {
+                label: _("_Edit…");
+                use-underline: true;
+                tooltip-text: _("Change the settings of this virtual machine");
+                action-name: "win.vm-settings";
+
+                styles [
+                  "flat",
+                ]
+              }
             };
           }
         };

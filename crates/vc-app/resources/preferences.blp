@@ -64,6 +64,15 @@ template $VcPreferences: Adw.PreferencesDialog {
     }
 
     Adw.PreferencesGroup {
+      title: _("Notifications");
+
+      Adw.SwitchRow notifications {
+        title: _("Show system notifications");
+        subtitle: _("When a job ends or fails while you are in another window");
+      }
+    }
+
+    Adw.PreferencesGroup {
       title: _("Ask Before");
       description: _("Deleting a VM or storage always asks.");
 
