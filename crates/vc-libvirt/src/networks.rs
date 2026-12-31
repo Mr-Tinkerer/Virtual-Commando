@@ -11,7 +11,9 @@ use virt::error::{Error, ErrorNumber};
 use virt::network::Network;
 use virt::sys;
 use virtual_commando_core::{BoxFuture, ErrorKind, VcError};
-use virtual_commando_xml::{DhcpHost, Element, ForwardMode, NetworkAddress, NetworkDef};
+use virtual_commando_xml::{
+    AddressFamily, DhcpHost, Element, ForwardMode, NetworkAddress, NetworkDef,
+};
 
 use crate::call::Call;
 use crate::connection::LibvirtConnection;
@@ -329,6 +331,41 @@ pub fn new_network(name: &str, mode: Option<&ForwardMode>, subnet: Subnet) -> Ne
     definition
 }
 
+/// A new network with the settings of `definition`. What can only be there once
+/// is different: each subnet moves to one that `next_subnet` gives for its
+/// family, and libvirt chooses the rest.
+pub fn clone_network(
+    definition: &NetworkDef,
+    name: &str,
+    mut next_subnet: impl FnMut(&AddressFamily) -> Option<Subnet>,
+) -> NetworkDef {
+    let mut new = without_state(definition);
+    new.set_name(Some(name));
+    new.set_uuid(None);
+    new.set_mac(None);
+    let mode = new.forward_mode();
+    // The other modes use a device of the host.
+    if matches!(
+        mode,
+        None | Some(ForwardMode::Nat | ForwardMode::Route | ForwardMode::Open)
+    ) {
+        new.set_bridge(None);
+    }
+    for mut address in new.addresses_mut() {
+        let Some(subnet) = next_subnet(&address.family_or_default()) else {
+            continue;
+        };
+        // A smaller subnet can have no place for some of the static leases.
+        while let Err(lease) = move_subnet(&mut address, subnet) {
+            let hosts = address.dhcp_hosts();
+            let hosts = hosts.filter(|host| host.ip() != Some(&*lease));
+            let hosts = hosts.map(|host| DhcpHost(host.element().clone())).collect();
+            address.set_dhcp_hosts(hosts);
+        }
+    }
+    new
+}
+
 /// Adds a subnet with DHCP for all of it.
 pub fn add_subnet(definition: &mut NetworkDef, subnet: Subnet) {
     let host = subnet.host_address().to_string();
@@ -487,6 +524,34 @@ impl LibvirtConnection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clone_has_its_own_addresses() {
+        let network = "<network connections='1'><name>a</name><uuid>1</uuid><forward mode='nat'/>\
+             <bridge name='virbr0' stp='on'/><mac address='52:54:00:00:00:01'/>\
+             <domain name='lan'/><ip address='10.0.0.1' prefix='16'><dhcp>\
+             <range start='10.0.0.2' end='10.0.0.99'/>\
+             <host mac='52:54:00:00:00:02' ip='10.0.0.7'/>\
+             <host mac='52:54:00:00:00:03' ip='10.0.9.7'/></dhcp></ip></network>";
+        let network = parse(network.into()).unwrap();
+        let subnet = Subnet::parse("192.168.100.0/24");
+        let new = clone_network(&network, "b", |_| subnet);
+        assert_eq!((new.name(), new.uuid(), new.mac()), (Some("b"), None, None));
+        assert_eq!((new.bridge(), new.domain()), (None, Some("lan")));
+        assert_eq!(new.element().attribute("connections"), None);
+        let address = new.addresses().next().unwrap();
+        assert_eq!(address.address(), Some("192.168.100.1"));
+        assert_eq!(address.dhcp_ranges(), [("192.168.100.2", "192.168.100.99")]);
+        let hosts: Vec<_> = address.dhcp_hosts().collect();
+        // The other one has no place there.
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].ip(), Some("192.168.100.7"));
+
+        let bridged =
+            "<network><name>a</name><forward mode='bridge'/><bridge name='br0'/></network>";
+        let bridged = parse(bridged.into()).unwrap();
+        assert_eq!(clone_network(&bridged, "b", |_| None).bridge(), Some("br0"));
+    }
 
     #[test]
     fn what_libvirt_adds_is_no_change() {

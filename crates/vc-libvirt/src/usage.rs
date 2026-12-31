@@ -223,6 +223,15 @@ impl Usage {
         names
     }
 
+    /// Whether `volume` is directly based on `base`.
+    pub fn is_base(&self, base: &VolumeDef, volume: &VolumeDef) -> bool {
+        let Some((base, path)) = base.path().zip(volume.path()) else {
+            return false;
+        };
+        let found = self.bases.get(&self.normal(path));
+        found.is_some_and(|found| *found == self.normal(base))
+    }
+
     /// Whether it can change at any time, because a VM is running with it.
     pub fn is_written(&self, volume: &VolumeDef) -> bool {
         let path = volume.path().unwrap_or_default();
@@ -359,5 +368,9 @@ mod tests {
         assert_eq!(usage.vms(&volume), [vm]);
         assert_eq!(usage.role(&volume), VolumeRole::BaseImage);
         assert_eq!(usage.overlays(&volume), ["b"]);
+        let mut base = VolumeDef::new("a", 1, &DiskFormat::Qcow2);
+        base.set_path(Some("/a"));
+        assert!(usage.is_base(&base, &volume));
+        assert!(!usage.is_base(&volume, &base));
     }
 }

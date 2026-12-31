@@ -57,6 +57,8 @@ pub struct VolumeState {
     pub vms: Vec<VmId>,
     /// The names of the images that are based on it.
     pub overlays: Vec<String>,
+    /// The name of the volume in the same pool that it is based on.
+    pub base: Option<String>,
 }
 
 impl VolumeState {
@@ -148,9 +150,21 @@ fn volumes(connect: &Connect, uuid: &str) -> Result<Vec<VolumeState>, VcError> {
             role: usage.role(&definition),
             vms: usage.vms(&definition),
             overlays: usage.overlays(&definition),
+            base: None,
             definition,
         })
         .collect();
+    let bases: Vec<_> = found
+        .iter()
+        .map(|volume| {
+            let mut others = found.iter();
+            let base = others.find(|other| usage.is_base(&other.definition, &volume.definition));
+            base.map(|base| base.name().to_owned())
+        })
+        .collect();
+    for (volume, base) in found.iter_mut().zip(bases) {
+        volume.base = base;
+    }
     found.sort_by_key(|volume| volume.name().to_lowercase());
     Ok(found)
 }

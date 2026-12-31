@@ -3113,6 +3113,17 @@ fn new_volumes_can_be_based_on_others_or_full() {
     let found = found.unwrap();
     assert_eq!(found.backing_path(), Some(path("full.img").as_str()));
     assert_eq!(found.backing_format(), Some(DiskFormat::Raw));
+    let volumes = block_on(libvirt.pool_volumes(&uuid)).unwrap();
+    let bases: Vec<_> = volumes
+        .iter()
+        .map(|it| (it.name(), it.base.as_deref()))
+        .collect();
+    let expected = [
+        ("full.img", None),
+        ("full.qcow2", None),
+        ("overlay.qcow2", Some("full.img")),
+    ];
+    assert_eq!(bases, expected);
     assert!(
         block_on(libvirt.volume_at(&path("none")))
             .unwrap()

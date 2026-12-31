@@ -45,7 +45,8 @@ pub use connection::LibvirtConnection;
 pub use domain::DomainState;
 pub use error::{FIX_JOIN_GROUP, FIX_SETTINGS, FIX_START_SERVICE};
 pub use networks::{
-    Lease, NetworkState, add_subnet, is_same_network, is_static, move_subnet, new_network,
+    Lease, NetworkState, add_subnet, clone_network, is_same_network, is_static, move_subnet,
+    new_network,
 };
 pub use options::{DiskSize, HostAddress, HostOptions, NetworkOption, PoolOption, pulse_socket};
 pub use private_names::is_usual_channel;
