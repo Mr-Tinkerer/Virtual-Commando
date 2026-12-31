@@ -90,7 +90,7 @@ The app is called **Virtual Commando** (decided). The crate is `virtual-commando
     | FreeBSD | The [FreeBSD Foundation's logo page](https://freebsdfoundation.org/about/project/), which has PNGs and a ZIP archive |
     | NetBSD | `https://www.netbsd.org/images/NetBSD-tb.png`, from its [logo page](https://www.netbsd.org/gallery/logos.html) |
     | OpenBSD | Its [artwork page](https://www.openbsd.org/artwork.html). The file still has to be picked. |
-    | Pop!_OS | Its product page has no logo. Look in the project's own repositories, such as [pop-os/icon-theme](https://github.com/pop-os/icon-theme). |
+    | Pop!_OS | [`Pop!_OS_Icon.svg` on Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Pop!_OS_Icon.svg), because its product page has no logo. By Commons' naming scheme, the file is at `https://upload.wikimedia.org/wikipedia/commons/4/46/Pop!_OS_Icon.svg`. Not opened yet: check the address, the license and how it looks at 16 px. |
     | Any other | Its project's site. Letter tile until it is on the list. |
 
   - **Trademark policies don't decide which logos are on the list** (decided 2026-12-31). The logos are trademarks of their owners, and Dashboard Icons' license doesn't cover that. Canonical, OffSec, Fedora and Microsoft ask for permission for many uses. The app shows each logo unmodified, only to say which system a VM runs, and Credits (section 3.14) says so. The list is a single file, so that a logo can be taken out easily.
