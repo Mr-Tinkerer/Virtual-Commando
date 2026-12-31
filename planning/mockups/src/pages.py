@@ -670,7 +670,7 @@ def firstrun(dark=False):
               row("Permission to manage system VMs", "Your user isn't in the “libvirt” group, so every action will ask for your password.", ic("dialog-warning",20,"",'color:var(--warning)'), btn("Fix…", cls="small suggested")),
               row("Nested virtualization", "Off · only needed to run hypervisors inside VMs", ic("dialog-information",20,"dim"), btn("Learn More", cls="small flat")),
               row("Optional tools", "virt-v2v not found · needed to convert VMware and VirtualBox VMs", ic("dialog-information",20,"dim"), btn("Install…", cls="small")),
-              row("OS logos", "Show each distro’s real logo on its VMs. Downloaded from each project’s own site.", ic("insert-image",20,"dim"), btn("Download", cls="small suggested"))]
+              row("OS logos", "Show each distro’s real logo on its VMs. Downloaded from the Dashboard Icons collection.", ic("insert-image",20,"dim"), btn("Download", cls="small suggested"))]
     body = f'''<div style="flex:1;display:flex;flex-direction:column;align-items:center;padding:40px 0;background:var(--window-bg)">
       <div style="width:128px;height:128px;border-radius:28px;background:linear-gradient(160deg,#62a0ea,#1a5fb4);display:flex;align-items:center;justify-content:center;color:#fff;box-shadow:0 6px 20px rgba(26,95,180,.35)">{ic("computer",72)}</div>
       <div class="title-1" style="margin-top:24px">Welcome to {APP}</div>

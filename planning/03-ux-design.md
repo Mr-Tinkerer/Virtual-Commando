@@ -69,21 +69,35 @@ The app is called **Virtual Commando** (decided). The crate is `virtual-commando
 
 - **VM icons** use the guest OS's real logo (Fedora, Ubuntu, Debian, Arch, Kali, Alpine, …) once the user has downloaded the logos, picked from the OS that libosinfo or the guest agent detected. Windows VMs always get a neutral window tile. If the logos aren't downloaded or the OS can't be detected, the icon is a colored rounded tile with the first letter of the VM name (see `legacy-app` in the mockups). Users can replace any VM's icon (section 3.4).
   - **No OS logo ships with the app** (decided 2026-12-31). That covers the packages and the app data in the repository and the release tarball, and also logos whose license would allow it, such as Debian's. The app has only the addresses of the logos. The letter tile, the window tile and the generic icons are our own artwork and do ship.
-  - **Where the logos come from** (policies checked 2026-12-31, not legal advice):
+  - **All logos come from [Dashboard Icons](https://github.com/homarr-labs/dashboard-icons)** (decided 2026-12-31), a community collection under Apache-2.0. The address is `https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/svg/<name>.svg`, the CDN that its README recommends. One place has every logo as a square SVG, including Fedora and Alpine, which have no public address of their own that we could confirm.
 
-    | Logo | Rule | Source |
-    |---|---|---|
-    | Debian (open use logo) | LGPL-3+ or CC-BY-SA 3.0 | `https://www.debian.org/logos/openlogo-nd.svg` |
-    | Arch Linux | No permission needed for non-commercial open source use that refers to Arch and doesn't imply endorsement. Keep the ™ and the proportions. | `https://archlinux.org/static/logos/`, from [archlinux.org/art](https://archlinux.org/art/) |
-    | Ubuntu | Canonical's policy asks for written permission to use its trademarks | `https://assets.ubuntu.com/`, from [design.ubuntu.com/brand](https://design.ubuntu.com/brand). The SVG found there is the 2022 Ubuntu logo. Check that it is readable at 16 px. |
-    | Kali Linux | Uses outside the policy need written permission from OffSec. Don't modify the logo. | `Kali/Logomark/` in the [press pack](https://gitlab.com/kalilinux/documentation/press-pack) that the [policy](https://www.kali.org/docs/policy/trademark/) names |
-    | Fedora | The project's wiki gives out logo files and permission by email. The trademark guidelines couldn't be read, because their site blocks automated access. | No public address confirmed yet. Letter tile until there is one. |
-    | Alpine | No policy found | No address confirmed yet. Letter tile until there is one. |
-    | Windows | Microsoft says its logos can never be used as an app icon without a license | Never downloaded. Windows VMs get a neutral blue "window" tile drawn by us. |
+    | OS | Name in the collection |
+    |---|---|
+    | Fedora | `fedora` |
+    | Ubuntu | `ubuntu-linux` |
+    | Debian | `debian-linux` |
+    | Arch Linux | `arch-linux` |
+    | Kali Linux | `kali-linux` |
+    | Alpine | `alpine-linux` |
+    | openSUSE, Linux Mint, Rocky Linux, AlmaLinux, NixOS, CentOS, Void Linux | `opensuse`, `linux-mint`, `rocky-linux`, `alma-linux`, `nixos`, `centos`, `void-linux` |
+    | Any other | Letter tile. Manjaro, Gentoo, FreeBSD, EndeavourOS, Zorin OS and Pop!_OS were not found under their plain names on 2026-12-31. |
+    | Windows | Never downloaded. Microsoft says its logos can never be used as an app icon without a license, so Windows VMs get a neutral blue "window" tile drawn by us. |
 
-    Downloading means that we don't redistribute a logo. It doesn't settle whether the app may show it, so M9 checks each policy again before it adds an address.
-  - **The first-run page asks for it** (section 3.11, mockup 11). The "OS logos" row has a **Download** button. One click fetches all logos in the table straight from each project's official site, with no dialog and no list to choose from. While it runs, the button is a spinner. Afterwards the row says "Downloaded" with the names, and every VM icon changes at once.
-  - **It is never automatic.** The app doesn't contact any of these sites before the click. Continue without a download is fine, and those VMs keep the letter tile. The app doesn't ask again.
+    All names were checked on 2026-12-31. The logos are readable at 16 px, but Debian's and Alpine's are dark on the dark style, so check their contrast there.
+  - **The collection doesn't give permission to use the logos.** Its license covers the collection, and its README says that the trademarks belong to their owners. So each project's own policy still applies (checked 2026-12-31, not legal advice):
+
+    | Logo | Rule |
+    |---|---|
+    | Debian (open use logo) | LGPL-3+ or CC-BY-SA 3.0 |
+    | Arch Linux | No permission needed for non-commercial open source use that refers to Arch and doesn't imply endorsement. Keep the ™ and the proportions. |
+    | Ubuntu | Canonical's policy asks for written permission to use its trademarks |
+    | Kali Linux | Uses outside the policy need written permission from OffSec. Don't modify the logo. |
+    | Fedora | The project's wiki gives out logo files and permission by email. The trademark guidelines couldn't be read, because their site blocks automated access. |
+    | Alpine | No policy found |
+    | The others | Not checked yet |
+
+  - **The first-run page asks for it** (section 3.11, mockup 11). The "OS logos" row has a **Download** button. One click fetches all logos in the table, with no dialog and no list to choose from. While it runs, the button is a spinner. Afterwards the row says "Downloaded" with the names, and every VM icon changes at once.
+  - **It is never automatic.** The app doesn't contact the CDN before the click. Continue without a download is fine, and those VMs keep the letter tile. The app doesn't ask again.
   - **Users who finished the first run in an older version** see the page once more, because they were never asked.
   - **If a logo fails,** the others are kept. The row names the missing ones in plain words, and the button becomes **Try Again**, which fetches only those.
   - **Preferences › General** has the same row, for later: Download, or Check for Updates and Remove once there are logos. Remove deletes the files, and the letter tiles come back.

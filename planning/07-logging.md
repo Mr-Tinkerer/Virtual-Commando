@@ -61,7 +61,7 @@ A step is one deliberate action of the user. It gets the next number of this run
 | Delete | The VM, and each file |
 | A changed preference that does more than one thing | Each of them, such as saving the setting and switching the style |
 | Force Off with "Don't ask again" | Saving the setting, forcing off |
-| Download of the OS logos | Each logo, with the site it comes from and its result |
+| Download of the OS logos | Each logo, with its address and result |
 | Rename and other jobs with a plan | Each step of the plan |
 
 - A side step logs its own result if it has one. When one fails, it is clear which part it was, and the step counts as failed.

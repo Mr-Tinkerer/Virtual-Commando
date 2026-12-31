@@ -81,10 +81,10 @@ Pick **GPL-2.0-or-later** instead if you specifically want the same license as v
 The GPL covers our code. Artwork and trademarks are separate:
 
 - **OS logos (Ubuntu, Fedora, Debian, Arch, Kali, Alpine, and so on).** These are **trademarks**, whatever their file license. Showing a distro's logo to identify that OS is generally accepted (virt-manager, GNOME Boxes and VMware do it), but each project has its own trademark policy, and some file licenses don't fit GPL. Plan:
-  - **Ship none of them** (decided 2026-12-31), not in the repository's app data, the packages or the release tarball, whatever their license. The user downloads them with one click from each project's own site (doc 03 §2.1), so we never redistribute one.
+  - **Ship none of them** (decided 2026-12-31), not in the repository's app data, the packages or the release tarball, whatever their license. The user downloads them with one click from [Dashboard Icons](https://github.com/homarr-labs/dashboard-icons) (doc 03 §2.1), so we never redistribute one. The collection is Apache-2.0, which covers its files and not the trademarks.
   - Use each logo only to identify its OS, unmodified, and never in our own branding.
   - Until the download, and for every OS without an address, show our own letter tile. Windows always gets our own window tile, because Microsoft doesn't allow its logo.
-  - Not redistributing a logo doesn't settle whether the app may show it. Check each project's trademark guidelines before its address goes into the app, and again before the first public release.
+  - Not redistributing a logo doesn't settle whether the app may show it. Check each project's trademark guidelines before its logo goes on the app's list, and again before the first public release.
   - The SVGs in `planning/mockups/src/logos/` are for mockups only and never go into a package.
 - **Our own icons and artwork** (app icon, device icons): **CC-BY-SA-4.0**, which can be used in GPLv3 projects. Or simply GPL-3.0-or-later.
 - **Icon themes from GNOME** (Adwaita symbolic icons): LGPL-3.0 or CC-BY-SA-3.0. Fine with GPL-3.0-or-later.
