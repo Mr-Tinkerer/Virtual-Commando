@@ -25,7 +25,7 @@ This document turns the **P1 (Phase 1)** rows of doc 02 into an ordered list of 
 | **M7** ✓ | Hardware editor and XML editor | `vc-xml`, `vc-libvirt`, `vc-app` | XL | Every P1 device editable, live vs. pending shown |
 | **M8** | Storage pools and virtual networks | `vc-xml`, `vc-libvirt`, `vc-app` | L | Networks and Storage tabs |
 | **M9** | Create VM wizard, OS logos and credits | `libosinfo`, `vc-xml`, `vc-libvirt`, `vc-app` | L | ISO to running VM in under a minute (flow 4.1), real OS logos after one click |
-| **M10** | Snapshots | `vc-libvirt`, `vc-app` | L | Tree view, revert, branching (flow 4.2) |
+| **M10** | Snapshots and Home thumbnails | `vc-core`, `vc-libvirt`, `vc-app` | L | Tree view, revert, branching (flow 4.2), VM screens on Home |
 | **M11** | Clone, import and export | `vc-libvirt`, `vc-app` | L | Full clone, native bundle, disk and XML import/export |
 | **M12** | Performance graphs and libmks (Beta) | `vc-libvirt`, `vc-console`, `libmks`, `vc-app` | M | Live graphs, opt-in libmks (Beta) console |
 | **M13** | P1 hardening and packages | all | M | Tagged P1 build, packages for Fedora, Debian/Ubuntu, Arch |
@@ -175,7 +175,7 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 - The event consumer: the single reader of each connection's `updates()`, writing the view-models `VcConnection` and `VcVm` (doc 04 §5.2).
 - Sidebar: `GtkTreeListModel` over connections, folders (from `<vc:app>`), VMs, then Networks and Storage rows; two-line VM rows with state dot and text; connection status dot, spinner and Reconnect button; `FilterListModel` search with `state:` and `tag:` filters, Ctrl+F.
 - Auto-connect `qemu:///system` and `qemu:///session` ("User VMs") at startup; reconnect with 1 s to 30 s backoff and full resync; "Reconnect" banner on that connection's tabs.
-- Home: VM grid with state pills and OS icon or letter tile (see §3, item 1 on thumbnails), grid/list toggle, Host card (display only), Recent Activity fed from an in-memory list of the last events, and the empty state with its tiles (mockup 01b).
+- Home: VM grid with state pills and OS icon or letter tile (thumbnails come in M10, see §3, item 1), grid/list toggle, Host card (display only), Recent Activity fed from an in-memory list of the last events, and the empty state with its tiles (mockup 01b).
 - Connection view (mockups 01c, 01d), grouped by folder.
 - VM tab with the Console / Details / Snapshots switcher (Ctrl+1/2/3). Details is read-only for now: identity column (name, OS, IP placeholder, "Managed by: libvirt · QEMU/KVM" row per doc 04 §3.6), hardware summary, Notes.
 - First-run page (mockup 11): KVM available, `virtqemud`/`libvirtd` socket running, user in `libvirt` group, nested virt. Fix-its via polkit (`usermod`, `systemctl enable --now virtqemud.socket`). Re-shown when a required check fails.
@@ -338,9 +338,9 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 
 **Exit:** flow 4.1 in under a minute from Home to a booting installer, for each test ISO, with UEFI and TPM where recommended. One click on the first-run page gives the VMs their logos, and the packages contain none. Credits names everything the app links, runs or shows from others.
 
-### M10 · Snapshots
+### M10 · Snapshots and Home thumbnails
 
-**Builds:** the Snapshots view (doc 03 §3.5) and `SnapshotOps` in `vc-libvirt`. Mockups: 07, 07-dark.
+**Builds:** the Snapshots view (doc 03 §3.5), `SnapshotOps` in `vc-libvirt`, and the thumbnails on the VM cards of Home and the connection view (doc 03 §3.1, §3.1b). Mockups: 07, 07-dark, 01, 01-dark, 01c.
 
 - `SnapshotOps`: list with parent links, create internal snapshots (qcow2, with memory when running), revert, delete, delete with children, current snapshot. Snapshot events refresh the tree.
 - Take Snapshot (Ctrl+M) dialog with name and description; Revert to Current in the header.
@@ -352,10 +352,16 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 - "Snapshot deleted · Undo" toast: the delete is deferred 5 s (doc 03 §5).
 - XML view for snapshots (doc 02 §17).
 - Details identity column: current snapshot row with Manage.
+- **Home thumbnails:** the VM cards of Home and the connection view show the guest's screen instead of the OS icon or letter tile, with the state pill on top. They use the same `virDomainScreenshot` call as the snapshot thumbnails, on a worker thread and scaled down before they reach the UI.
+  - **Running:** a new frame every few seconds, only for cards that are on screen, and never two requests at once for one VM. The interval is fixed until M12 adds the refresh rate to Preferences › Monitoring.
+  - **Paused:** one frame when the VM is paused, or when the app starts and finds it paused. Then no more requests until it resumes, because the screen can't change.
+  - **Suspended:** the last frame. libvirt can't take a screenshot of a saved VM, so the app takes one right before its own Suspend. If another program suspended the VM, the card shows the last frame the app has. The PNGs in `$XDG_STATE_HOME/virtual-commando/screens/` (`library/pictures.rs`) already keep the picture of a suspended VM over a restart of the app, but today only if its console was open. They still go away when the VM starts, when its saved state is discarded and when it is deleted.
+  - **Off:** the last frame. The console drops its picture when a VM is off (`Status::has_picture`), so the card's frame is stored separately, under `$XDG_CACHE_HOME/virtual-commando/`. Only the user can read these files, like the ones of suspended VMs, and deleting a VM deletes its frame.
+  - **No frame** (no graphics card, never seen running, or the screenshot failed): the OS icon or letter tile, as before. A failed screenshot is logged but shows no error.
 
-**Tests:** tree layout unit tests on synthetic trees; snapshot operations on `test:///`; memory snapshots and revert on the KVM suite.
+**Tests:** tree layout unit tests on synthetic trees; snapshot operations on `test:///`; which frame a card shows in each state, and when it asks for a new one; memory snapshots, revert, and thumbnails of running, paused and suspended VMs on the KVM suite.
 
-**Exit:** flow 4.2, including two branches from one older snapshot, both kept intact in the tree.
+**Exit:** flow 4.2, including two branches from one older snapshot, both kept intact in the tree. Home shows the screen of a running, a paused and a suspended VM without their consoles ever being opened, and the suspended one is still there after the app restarts.
 
 ### M11 · Clone, import and export
 
@@ -381,7 +387,7 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 
 - **Stats sampler** per connection (`virConnectGetAllDomainStats` for running VMs at the Preferences interval), sleeping when nothing on screen shows stats; ring buffer per VM in the view-model.
 - Performance column in Details: CPU, memory, disk I/O, network I/O for the last 60 s, current value large. "Last run" info and storage for shut-off VMs. The bigger graph with time range is P2.
-- Preferences › Monitoring page.
+- Preferences › Monitoring page, including the refresh rate of the Home thumbnails (M10) and their pause for remote connections.
 - **libmks (Beta)**: re-check for a libmks 1.0 tag first (doc 01). Pin a known-good commit as a Meson subproject, generate `libmks` / `libmks-sys` with `gir`, write `MksConsole` as the second `ConsoleView` subclass (`ConsoleSource::Fd` → `gio::DBusConnection` → libmks). Preferences › Console default backend and VM Settings › Display › Console type become live: turning it on adds `<graphics type='dbus' p2p='yes'/>` and shows "Applies after the VM restarts" with Restart the first time, greys out for remote, and falls back to SPICE for a local VM without a D-Bus display. Every label reads "libmks (Beta)". Features libmks lacks (USB redirection, drag-and-drop, smartcard) offer "Switch this VM to SPICE" using the `capabilities` flags. M0 showed both graphics devices can coexist, so the D-Bus device is added next to SPICE and later switches are instant.
 
 **Tests:** sampler on `test:///`; the console KVM checks from M6 repeated with libmks (Beta).
@@ -408,7 +414,7 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 
 Places where docs 02 and 03 don't line up exactly for P1. The roadmap follows the choice listed here; any of them can be changed.
 
-1. **Home thumbnails.** Doc 03's Home mockups show live screenshots, but doc 02 §2 has them as P2. In P1, Home shows OS icons or letter tiles. `virDomainScreenshot` is already used for snapshot thumbnails in M10, so pulling Home thumbnails into P1 would be cheap.
+1. **Home thumbnails.** Doc 02 §2 first had them as P2. They are now P1 and part of M10, because the snapshot thumbnails there use the same `virDomainScreenshot` call. Until then, Home shows OS icons or letter tiles.
 2. **Unattended install.** The Operating system page in mockups 04b/04d holds unattended-install fields, which are P3. In P1 that page only confirms the OS, and the section is hidden (not greyed out, to avoid promising it).
 3. **Jobs card and popover.** Doc 03 §9 lists the Jobs popover as P2, but P1 rename, Apply & Reboot, clone, import and export all run as jobs. The roadmap builds a minimal Jobs card and popover in M5.
 4. **Recent Activity and the Host card on Home.** The event log and Host tab are P2. P1 keeps an in-memory recent list and a display-only Host card. The Logs page (M5.5) is for finding out why something failed, and doesn't replace the event log.
@@ -432,6 +438,7 @@ Every P1 row in doc 02 and the milestone that delivers it.
 | §2 | Sidebar tree with networks and storage | M4 |
 | §2 | Search and filter | M4 |
 | §2 | Home page tiles (empty state) | M4 |
+| §2 | Thumbnail of the guest screen on the home page | M10 |
 | §2 | Import existing VM | M11 |
 | §2 | Live status updates from events | M2, M4 |
 | §3 | Start, shut down, reboot, force off, force reset | M5 |

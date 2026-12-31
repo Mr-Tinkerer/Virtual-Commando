@@ -57,7 +57,7 @@ To track this we'll keep a coverage checklist generated from libvirt's RelaxNG s
 | Sidebar tree: Connections → VMs, plus networks and storage | P1 | WS | Live state icons (running, paused, off, saved). |
 | Folders / groups and favourites | P2 | WS | Stored in libvirt domain `<metadata>` under our own namespace so they follow the VM. |
 | Search and filter (name, state, OS, tag) | P1 | WS | |
-| Thumbnail of the guest screen on the home page | P2 | WS/VIRT | `virDomainScreenshot` while running, last frame when off. |
+| Thumbnail of the guest screen on the home page | P1 | WS/VIRT | `virDomainScreenshot` while running, last frame when paused, suspended or off. |
 | VM descriptions, titles, notes, tags | P2 | LV | `<title>`, `<description>`, custom `<metadata>`. |
 | Home page with "Create VM", "Open existing disk", "Connect to host" tiles | P1 | WS | |
 | Import existing VM (from disk image, libvirt XML, or any format in section 9) | P1 | VIRT/WS | |
