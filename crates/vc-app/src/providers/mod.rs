@@ -92,6 +92,9 @@ pub trait ProviderUi {
     /// The devices of a running VM that the status bar of its console shows.
     fn status_devices(&self, vm: &VmSummary) -> Vec<StatusDevice>;
 
+    /// Reads them again, because nothing may have told about a change.
+    fn refresh_devices(&self, vm: &VcVm);
+
     /// If it does not work, the VM stays as it was.
     fn quick_action(&self, vm: &VcVm, device: &StatusDevice, action: QuickAction) -> Work<()>;
 

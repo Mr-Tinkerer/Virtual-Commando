@@ -4,7 +4,7 @@
 //! The Console view of a VM: its screen, what covers that while there is
 //! nothing to see, the status bar, and the toolbar in fullscreen.
 
-mod devices;
+pub mod devices;
 mod login;
 mod recorder;
 mod send_keys;

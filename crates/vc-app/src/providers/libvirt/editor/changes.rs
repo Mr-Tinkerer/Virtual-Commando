@@ -8,9 +8,9 @@ use gettextrs::{gettext, ngettext};
 use gtk::glib;
 use virtual_commando_libvirt::is_usual_channel;
 use virtual_commando_xml::{
-    Audio, Change, CharDevice, Controller, Disk, DomainDef, Element, Filesystem, Graphics,
-    HostDevice, Input, Interface, Item, MemoryBalloon, PCR_BANKS, Rng, Sound, Tpm, TpmBackend,
-    TpmStorage, Video, Watchdog,
+    Audio, Change, CharDevice, Controller, DeviceRef, Disk, DomainDef, Element, Filesystem,
+    Graphics, GraphicsType, HostDevice, Input, Interface, Item, MemoryBalloon, PCR_BANKS, Rng,
+    Sound, Tpm, TpmBackend, TpmStorage, Video, Watchdog, pending_changes,
 };
 
 use super::super::devices;
@@ -293,6 +293,13 @@ pub fn groups(running: &DomainDef, wanted: &DomainDef, changes: &[Change]) -> Ve
                     has.then(|| (change.clone(), Some(vec!["topology".into()])))
                 }));
             }
+            if page == Page::Memory {
+                // libvirt only looks at the cell.
+                undo.extend(changes.iter().filter_map(|change| {
+                    let paths = only_cell_memory(running, wanted, change);
+                    (!paths.is_empty()).then(|| (change.clone(), Some(paths)))
+                }));
+            }
             let line = Line {
                 label,
                 old,
@@ -304,7 +311,15 @@ pub fn groups(running: &DomainDef, wanted: &DomainDef, changes: &[Change]) -> Ve
         }
     }
 
+    let came_along = changes_with_displays(running, wanted, changes);
     for change in changes {
+        let is_with_display = |(_, parts): &(DeviceRef, Vec<Part>)| {
+            let mut parts = parts.iter();
+            parts.any(|(other, paths)| other.item == change.item && paths.is_none())
+        };
+        if came_along.iter().any(is_with_display) {
+            continue;
+        }
         match &change.item {
             Item::Setting(name) => match name.as_str() {
                 name if summed.contains(&name) => {}
@@ -342,6 +357,12 @@ pub fn groups(running: &DomainDef, wanted: &DomainDef, changes: &[Change]) -> Ve
                         wanted.element().find(name),
                         name,
                     );
+                    // Its line is the one with the size.
+                    if summed.contains(&"memory") {
+                        let cell = only_cell_memory(running, wanted, change);
+                        lines
+                            .retain(|line| !cell.iter().any(|path| line.is_only_about(name, path)));
+                    }
                     // Its line is the one with the vCPUs.
                     let has_count = summed.contains(&"vcpu");
                     if name == "cpu" && has_count {
@@ -368,6 +389,7 @@ pub fn groups(running: &DomainDef, wanted: &DomainDef, changes: &[Change]) -> Ve
                 add(gettext("Overview"), Some(Page::Overview), vec![line]);
             }
             Item::Device { old, new } => {
+                let display = old.as_ref().or(new.as_ref()).cloned();
                 let old = old.as_ref().and_then(|old| running.device(old));
                 let new_device = new.as_ref().and_then(|new| wanted.device(new));
                 let Some(device) = new_device.or(old) else {
@@ -393,6 +415,16 @@ pub fn groups(running: &DomainDef, wanted: &DomainDef, changes: &[Change]) -> Ve
                     undo: Undo::Values(vec![(change.clone(), None)]),
                 };
                 let mut lines = match (old, new_device) {
+                    // Nothing of the old one stays with another type.
+                    (Some(old), Some(new)) if is_other_display(old, new) => {
+                        let name = |device| {
+                            let kind = Graphics(device).kind();
+                            kind.map_or_else(String::new, |kind| devices::graphics_name(&kind))
+                        };
+                        let names = Vec::new();
+                        let line = whole(gettext("Console type"), name(old), name(new));
+                        vec![Line { names, ..line }]
+                    }
                     (Some(_), Some(_)) => {
                         let rules = device_rules(device);
                         lines(change, &rules, old, new_device, "")
@@ -400,6 +432,23 @@ pub fn groups(running: &DomainDef, wanted: &DomainDef, changes: &[Change]) -> Ve
                     (None, _) => vec![whole(gettext("Added"), String::new(), summary)],
                     (_, None) => vec![whole(gettext("Removed"), summary, String::new())],
                 };
+                let with_this = came_along
+                    .iter()
+                    .find(|(place, _)| Some(place) == display.as_ref());
+                if let Some((_, parts)) = with_this {
+                    for line in &mut lines {
+                        if let Undo::Values(undo) = &mut line.undo {
+                            undo.extend(parts.iter().cloned());
+                        }
+                    }
+                }
+                lines.retain(|line| {
+                    let Undo::Values(undo) = &line.undo else {
+                        return true;
+                    };
+                    let mut all = came_along.iter().flat_map(|(_, parts)| parts);
+                    !all.any(|part| undo.as_slice() == std::slice::from_ref(part))
+                });
                 if Controller(device).is_usb() {
                     let parts = usb_parts(running, wanted, changes, Controller(device).index());
                     for line in &mut lines {
@@ -437,6 +486,128 @@ pub fn groups(running: &DomainDef, wanted: &DomainDef, changes: &[Change]) -> Ve
         }
     }
     groups
+}
+
+/// The values in `change` about the memory of the only NUMA cell, which
+/// `set_memory` changes together with the size.
+fn only_cell_memory(running: &DomainDef, wanted: &DomainDef, change: &Change) -> Vec<String> {
+    let has_one = |domain: &DomainDef| domain.numa_cells().count() == 1;
+    if change.item != Item::Setting("cpu".into()) || !has_one(running) || !has_one(wanted) {
+        return Vec::new();
+    }
+    let values = change.values.iter();
+    let values = values.filter(|value| {
+        value.is_under("numa/cell")
+            && (value.path.ends_with("]@memory") || value.path.ends_with("]@unit"))
+    });
+    values.map(|value| value.path.clone()).collect()
+}
+
+type Part = (Change, Option<Vec<String>>);
+
+fn is_other_display(old: &Element, new: &Element) -> bool {
+    old.name() == "graphics" && old.attribute("type") != new.attribute("type")
+}
+
+/// What had to change together with a display, because a VM does not start
+/// without the right one. Each display has its place in `running`, or in
+/// `wanted` if it is new. This also has what a running VM can get right away,
+/// so that all of it goes back together.
+fn changes_with_displays(
+    running: &DomainDef,
+    wanted: &DomainDef,
+    changes: &[Change],
+) -> Vec<(DeviceRef, Vec<Part>)> {
+    let sides = |change: &Change| {
+        let Item::Device { old, new } = &change.item else {
+            return None;
+        };
+        let old = old.as_ref().and_then(|old| running.device(old));
+        let new = new.as_ref().and_then(|new| wanted.device(new));
+        Some((old, new))
+    };
+    let kind = |device: Option<&Element>| {
+        let kind = device.and_then(|device| device.attribute("type"));
+        kind.unwrap_or_default().to_owned()
+    };
+    let has_gl = |device: Option<&Element>| {
+        device.map(Graphics).is_some_and(|graphics| {
+            graphics.gl() == Some(true) || graphics.kind() == Some(GraphicsType::EglHeadless)
+        })
+    };
+    let displays: Vec<_> = changes
+        .iter()
+        .filter(|change| change.device_tag() == Some("graphics"))
+        .filter_map(|change| {
+            let (old, new) = sides(change)?;
+            let Item::Device { old: from, new: to } = &change.item else {
+                return None;
+            };
+            let place = from.clone().or_else(|| to.clone())?;
+            (kind(old) != kind(new)).then(|| {
+                let gl = has_gl(old) != has_gl(new);
+                (place, kind(old), kind(new), gl)
+            })
+        })
+        .collect();
+    if displays.is_empty() {
+        return Vec::new();
+    }
+    // The kind of display that a device needs.
+    let needs = |device: Option<&Element>| {
+        let device = device?;
+        match (device.name(), device.attribute("type")?) {
+            ("audio", kind @ ("spice" | "dbus")) => Some(kind.to_owned()),
+            ("channel" | "redirdev" | "smartcard", "spicevmc" | "spiceport") => {
+                Some("spice".to_owned())
+            }
+            _ => None,
+        }
+    };
+    let has = |domain: &DomainDef, kind: &str| domain.graphics_types().contains(&kind);
+    let mut result: Vec<(DeviceRef, Vec<Part>)> = Vec::new();
+    for change in pending_changes(running, wanted) {
+        let Some((old, new)) = sides(&change) else {
+            continue;
+        };
+        let device = new.or(old).map(Element::name);
+        let accel = "model/acceleration";
+        let is_accel = device == Some("video")
+            && running.has_gl() != wanted.has_gl()
+            && change.values.iter().any(|value| value.is_under(accel))
+            // The line of the model has it already.
+            && !change.values.iter().any(|value| value.path == "model@type");
+        // Another choice for the sound is the user's own.
+        let is_own = device == Some("audio")
+            && !matches!(
+                new.and_then(|new| new.attribute("type")),
+                None | Some("spice" | "dbus" | "none")
+            );
+        let lost = needs(old).filter(|kind| !is_own && !has(wanted, kind));
+        let gained = needs(new).filter(|kind| !has(running, kind));
+        let causes = displays.iter().filter(|(_, from, to, gl)| {
+            (is_accel && *gl) || lost.as_ref() == Some(from) || gained.as_ref() == Some(to)
+        });
+        let paths = is_accel.then(|| vec![format!("{accel}@accel3d")]);
+        for (place, ..) in causes {
+            let part = (change.clone(), paths.clone());
+            match result.iter_mut().find(|(other, _)| other == place) {
+                Some((_, parts)) => parts.push(part),
+                None => result.push((place.clone(), vec![part])),
+            }
+        }
+    }
+    // A new device goes to the end and a removed one moves those behind it.
+    for (_, parts) in &mut result {
+        parts.sort_by_key(|(change, _)| match &change.item {
+            Item::Device { old: None, new } => {
+                (2, std::cmp::Reverse(new.as_ref().map(|new| new.index)))
+            }
+            Item::Device { new: None, .. } => (1, std::cmp::Reverse(None)),
+            _ => (0, std::cmp::Reverse(None)),
+        });
+    }
+    result
 }
 
 /// The changes to the parts of a USB 2 controller.
@@ -804,10 +975,6 @@ fn device_rules(device: &Element) -> Vec<Rule> {
             }),
         ],
         "graphics" => vec![
-            rule(gettext("Console type"), &["@type"], |graphics| {
-                let kind = Graphics(graphics).kind();
-                kind.map_or_else(String::new, |kind| devices::graphics_name(&kind))
-            }),
             // Never the password itself.
             rule(
                 gettext("Password"),
@@ -1264,8 +1431,7 @@ impl Line {
 #[cfg(test)]
 mod tests {
     use virtual_commando_xml::{
-        AccessMode, CpuModel, DeviceRef, FilesystemDriver, NicSource, UserBackend, diff,
-        pending_changes, undo,
+        AccessMode, CpuModel, FilesystemDriver, NicSource, UserBackend, diff, undo,
     };
 
     use super::*;
@@ -1591,6 +1757,95 @@ mod tests {
             }
             assert_eq!(pending_changes(&old, &new), []);
         }
+    }
+
+    #[test]
+    fn the_only_numa_cell_goes_back_with_the_memory() {
+        let old = DomainDef::parse(
+            "<domain><memory unit='KiB'>2097152</memory>\
+             <currentMemory unit='KiB'>2097152</currentMemory><vcpu>1</vcpu>\
+             <cpu mode='host-model'><numa><cell id='0' cpus='0' memory='2' unit='GiB'/></numa></cpu>\
+             <devices/></domain>",
+        )
+        .unwrap();
+        let mut new = old.clone();
+        new.set_memory(1 << 30, 1 << 30);
+        new.set_cpu(&CpuModel::Maximum);
+        let groups = groups(&old, &new, &diff(&old, &new));
+        let lines: Vec<_> = groups.into_iter().flat_map(|group| group.lines).collect();
+        let labels: Vec<_> = lines.iter().map(|line| line.label.as_str()).collect();
+        assert_eq!(labels, ["Size", "Model"]);
+        let Undo::Values(parts) = &lines[0].undo else {
+            panic!("{lines:#?}");
+        };
+        for (change, paths) in parts {
+            let paths = paths.as_ref();
+            let paths = paths.map(|it| it.iter().map(String::as_str).collect::<Vec<_>>());
+            undo(&old, &mut new, change, paths.as_deref());
+        }
+        // The other change of the processor stays.
+        let mut expected = old.clone();
+        expected.set_cpu(&CpuModel::Maximum);
+        assert_eq!(diff(&expected, &new), []);
+    }
+
+    #[test]
+    fn everything_goes_back_with_the_console_type() {
+        use GraphicsType::{DBus, Spice, Vnc};
+        let place = DeviceRef::new("graphics", 0);
+        let vm = "<domain><devices>\
+             <channel type='unix'><target type='virtio' name='org.a'/></channel>\
+             <channel type='spicevmc'><target type='virtio' name='com.redhat.spice.0'/></channel>\
+             <redirdev bus='usb' type='spicevmc'/><redirdev bus='usb' type='spicevmc'/>\
+             <graphics type='spice' port='5907' autoport='no' passwd='x'>\
+             <listen type='address' address='127.0.0.1'/></graphics>\
+             <sound model='ich9'><audio id='1'/></sound><audio id='1' type='spice'/>\
+             <video><model type='virtio'/></video></devices></domain>";
+        let gl = vm
+            .replace(" port='5907' autoport='no' passwd='x'", "")
+            .replace(
+                "<listen type='address' address='127.0.0.1'/>",
+                "<listen type='none'/><gl enable='yes'/>",
+            )
+            .replace(
+                "<model type='virtio'/>",
+                "<model type='virtio'><acceleration accel3d='yes'/></model>",
+            );
+        for (xml, kind) in [(vm, DBus), (vm, Vnc), (&gl, DBus), (&gl, Vnc)] {
+            let old = DomainDef::parse(xml).unwrap();
+            let mut new = old.clone();
+            new.set_graphics_kind(&place, &kind);
+            let lines: Vec<_> = groups(&old, &new, &pending_changes(&old, &new))
+                .into_iter()
+                .flat_map(|group| group.lines)
+                .collect();
+            let [line] = lines.as_slice() else {
+                panic!("{lines:#?}");
+            };
+            let name = |kind| devices::graphics_name(&kind);
+            assert_eq!(
+                [&line.label, &line.old, &line.new],
+                ["Console type", &name(Spice), &name(kind)]
+            );
+            let Undo::Values(parts) = &line.undo else {
+                panic!("{line:#?}");
+            };
+            for (change, paths) in parts {
+                let paths = paths.as_ref();
+                let paths = paths.map(|it| it.iter().map(String::as_str).collect::<Vec<_>>());
+                undo(&old, &mut new, change, paths.as_deref());
+            }
+            assert_eq!(diff(&old, &new), []);
+        }
+
+        // Another output is the user's own choice, and stays.
+        let old = DomainDef::parse(vm).unwrap();
+        let mut new = old.clone();
+        new.set_graphics_kind(&place, &DBus);
+        let audio = new.device_mut(&DeviceRef::new("audio", 0)).unwrap();
+        audio.set("@type", Some("pipewire"));
+        let groups = groups(&old, &new, &pending_changes(&old, &new));
+        assert_eq!(groups.len(), 2, "{groups:#?}");
     }
 
     /// So that undoing it brings back everything.

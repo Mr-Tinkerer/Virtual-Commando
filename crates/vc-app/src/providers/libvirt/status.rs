@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use gettextrs::gettext;
 use virtual_commando_core::{Connection, ErrorKind, VcError, VmId};
-use virtual_commando_libvirt::{DomainEdit, LibvirtConnection, Outcome};
+use virtual_commando_libvirt::LibvirtConnection;
 use virtual_commando_xml::{
     DeviceRef, Disk, DiskDevice, DomainDef, Element, HostDevice, HostUsbDevice, Interface,
     UsbDevice,
@@ -84,26 +84,48 @@ pub async fn quick_action(
     id: String,
     action: QuickAction,
 ) -> Result<(), VcError> {
-    change(&vm, move |definition| {
-        let place = definition
-            .device_refs()
-            .find(|(_, device)| identify(device) == Some((kind, id.clone())))
-            .map(|(place, _)| place)
-            .ok_or_else(gone)?;
-        if action == QuickAction::Remove {
-            definition.remove_device(&place);
-            return Ok(());
-        }
-        let device = definition.device_mut(&place).ok_or_else(gone)?;
-        match action {
-            QuickAction::Eject => Disk(device).set_source(None),
-            QuickAction::PlugIn => Interface(device).set_link_up(true),
-            QuickAction::Unplug => Interface(device).set_link_up(false),
-            QuickAction::Remove => {}
-        }
-        Ok(())
+    change(&vm, move |definition, running| {
+        run_action(definition, running, kind, &id, action)
     })
     .await
+}
+
+/// With `running`, `definition` is the stored one, and `running` is what the
+/// VM had before.
+fn run_action(
+    definition: &mut DomainDef,
+    running: Option<&DomainDef>,
+    kind: DeviceKind,
+    id: &str,
+    action: QuickAction,
+) -> Result<(), VcError> {
+    let find = |definition: &DomainDef| {
+        let mut devices = definition.device_refs();
+        let device = devices.find(|(_, it)| identify(it) == Some((kind, id.to_owned())));
+        device.map(|(place, _)| place)
+    };
+    let place = find(definition).ok_or_else(gone)?;
+    if action == QuickAction::Remove {
+        definition.remove_device(&place);
+        return Ok(());
+    }
+    let device = definition.device_mut(&place).ok_or_else(gone)?;
+    if action == QuickAction::Eject
+        && let Some(running) = running
+    {
+        // Another disc that waits for the next start stays.
+        let ejected = find(running).and_then(|place| running.device(&place));
+        if ejected.and_then(|it| Disk(it).source()) != Disk(&*device).source() {
+            return Ok(());
+        }
+    }
+    match action {
+        QuickAction::Eject => Disk(device).set_source(None),
+        QuickAction::PlugIn => Interface(device).set_link_up(true),
+        QuickAction::Unplug => Interface(device).set_link_up(false),
+        QuickAction::Remove => {}
+    }
+    Ok(())
 }
 
 fn gone() -> VcError {
@@ -170,7 +192,7 @@ pub async fn set_usb(vm: VcVm, choice: UsbChoice, is_connected: bool) -> Result<
     let Some(usb) = choice.data.get::<UsbDevice>().cloned() else {
         return Err(VcError::unsupported());
     };
-    change(&vm, move |definition| {
+    change(&vm, move |definition, _| {
         let place = definition
             .device_refs()
             .find(|(_, device)| usb_of(device).as_ref() == Some(&usb))
@@ -192,48 +214,20 @@ pub async fn set_usb(vm: VcVm, choice: UsbChoice, is_connected: bool) -> Result<
     .await
 }
 
-/// Changes a running VM now. If that does not work, nothing stays changed.
+/// Changes the running VM, and the stored definition as far as it has the
+/// same device. The menus show what runs, and both can be different.
 async fn change(
     vm: &VcVm,
-    change: impl FnOnce(&mut DomainDef) -> Result<(), VcError>,
+    change: impl Fn(&mut DomainDef, Option<&DomainDef>) -> Result<(), VcError> + Send + 'static,
 ) -> Result<(), VcError> {
-    let mut edit = with_libvirt(vm, LibvirtConnection::edit)?.await?;
-    // Settings that were wrong before are not the fault of this change.
-    edit.validate = false;
-    let before = edit.definition.clone();
-    change(&mut edit.definition)?;
-    if !edit.is_changed() {
-        return Ok(());
-    }
-    let report = apply(vm, edit)?.await?;
-    let error = report
-        .changes
-        .into_iter()
-        .find_map(|(_, outcome)| match outcome {
-            Outcome::NextStart(Some(error)) | Outcome::Failed(error) => Some(error),
-            _ => None,
-        });
-    let Some(error) = error else { return Ok(()) };
-    let mut undo = with_libvirt(vm, LibvirtConnection::edit)?.await?;
-    undo.validate = false;
-    undo.definition = before;
-    if let Err(error) = apply(vm, undo)?.await {
-        tracing::warn!("Could not take the change back: {error}");
-    }
-    Err(error)
+    with_libvirt(vm, |libvirt, id| libvirt.change_now(id, change))?.await
 }
 
-fn apply(
-    vm: &VcVm,
-    edit: DomainEdit,
-) -> Result<
-    virtual_commando_core::BoxFuture<
-        'static,
-        Result<virtual_commando_libvirt::ApplyReport, VcError>,
-    >,
-    VcError,
-> {
-    with_libvirt(vm, move |libvirt, id| libvirt.apply_changes(id, edit))
+/// The status bar asks for this when a menu opens.
+pub fn refresh(vm: &VcVm) {
+    if let Err(error) = with_libvirt(vm, LibvirtConnection::refresh) {
+        tracing::debug!("Could not read the devices again: {error}");
+    }
 }
 
 fn with_libvirt<T>(
@@ -285,6 +279,23 @@ mod tests {
             found,
             expected.map(|(id, is_on, action)| (id.to_owned(), is_on, action))
         );
+    }
+
+    #[test]
+    fn a_disc_that_waits_for_the_next_start_is_not_ejected() {
+        let running = DomainDef::parse(XML).unwrap();
+        let disc = |definition: &DomainDef| definition.disks().nth(1).unwrap().source();
+        let eject = |stored: &mut DomainDef| {
+            let kind = DeviceKind::Removable;
+            run_action(stored, Some(&running), kind, "sda", QuickAction::Eject).unwrap();
+        };
+        let mut same = running.clone();
+        eject(&mut same);
+        assert_eq!(disc(&same), None);
+        let mut other = DomainDef::parse(XML.replace("/a.iso", "/b.iso")).unwrap();
+        let before = other.clone();
+        eject(&mut other);
+        assert_eq!(other, before);
     }
 
     #[test]

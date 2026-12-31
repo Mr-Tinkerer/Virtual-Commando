@@ -259,7 +259,7 @@ impl VcVm {
 
     fn save_picture(&self) {
         if let (Some(connection), Some(picture)) = (self.connection(), self.last_picture()) {
-            pictures::save(connection.uri(), &self.id(), picture);
+            pictures::save(connection.uri(), &self.id(), &picture);
         }
     }
 

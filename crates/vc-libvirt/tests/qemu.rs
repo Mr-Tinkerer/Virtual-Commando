@@ -25,7 +25,7 @@ use virtual_commando_core::test_support::{
 };
 use virtual_commando_core::{
     AppMetadata, AuthBroker, Connection, ConsoleKind, ConsoleSource, ErrorKind, KeepReason,
-    ModelUpdate, NewName, PowerAction, Provider, Uri, VmFileKind, VmId, VmState,
+    ModelUpdate, NewName, PowerAction, Provider, Uri, VcError, VmFileKind, VmId, VmState,
 };
 use virtual_commando_libvirt::{
     ApplyReport, DomainEdit, DomainState, LibvirtConnection, LibvirtProvider, Outcome,
@@ -768,6 +768,131 @@ fn settings_change_while_the_vm_runs() {
     );
 }
 
+/// The running VM and the stored definition can be different before.
+#[test]
+#[ignore = "needs QEMU"]
+fn a_device_changes_right_away() {
+    let images = Images::new();
+    let vm = TestVm::define();
+    let id = vm.id();
+    let (connection, _model) = connect();
+    let settings = Settings {
+        vm: &vm,
+        connection,
+    };
+    let (first, waiting) = (images.file("a.iso"), images.file("b.iso"));
+    settings.edit_now(|vm| {
+        vm.add_disk(Disk::new(DiskDevice::CdRom, DiskBus::Sata, DiskFormat::Raw));
+        for _ in 0..2 {
+            let nic = Interface::new(&NicSource::User(UserBackend::Slirp), NicModel::Virtio);
+            vm.add_device(nic.0);
+        }
+    });
+    vm.0.create().unwrap();
+    let saved = || block_on(settings.libvirt().edit(&id)).unwrap().definition;
+    let device = |tag, index| DeviceRef::new(tag, index);
+    let source = |vm: &DomainDef| Disk(vm.device(&device("disk", 0)).unwrap()).source();
+    let link = |vm: &DomainDef| Interface(vm.device(&device("interface", 0)).unwrap()).link_up();
+    // What `virsh` does without options.
+    let update = |change: &dyn Fn(&mut DomainDef) -> Element| {
+        let xml = change(&mut settings.live()).to_string();
+        let flags = sys::VIR_DOMAIN_AFFECT_LIVE;
+        vm.0.update_device_flags(&xml, flags).unwrap();
+    };
+    let insert = |disc: &DiskSource| {
+        update(&|vm| {
+            let disk = vm.device_mut(&device("disk", 0)).unwrap();
+            Disk(&mut *disk).set_source(Some(disc));
+            disk.clone()
+        });
+    };
+    let gone = || VcError::new(ErrorKind::NotFound, "gone");
+    let now = |change: fn(&mut DomainDef) -> Option<()>| {
+        let change = move |vm: &mut DomainDef, _: Option<&DomainDef>| change(vm).ok_or_else(gone);
+        block_on(settings.libvirt().change_now(&id, change))
+    };
+
+    update(&|vm| {
+        let nic = vm.device_mut(&device("interface", 0)).unwrap();
+        Interface(&mut *nic).set_link_up(false);
+        nic.clone()
+    });
+    assert_eq!((link(&settings.live()), link(&saved())), (false, true));
+    now(|vm| {
+        vm.interfaces_mut().next()?.set_link_up(true);
+        Some(())
+    })
+    .unwrap();
+    assert!(link(&settings.live()) && link(&saved()));
+
+    let eject = || {
+        now(|vm| {
+            vm.disks_mut().next()?.set_source(None);
+            Some(())
+        })
+    };
+    insert(&first);
+    assert_eq!(
+        (source(&settings.live()), source(&saved())),
+        (Some(first), None)
+    );
+    eject().unwrap();
+    assert_eq!(source(&settings.live()), None);
+
+    // Only the stored definition lacks the device.
+    insert(&waiting);
+    let mut without = saved();
+    without.remove_device(&device("disk", 0));
+    let connect_directly = vm.0.connect().unwrap();
+    connect_directly.define_domain_xml(&without.xml()).unwrap();
+    eject().unwrap();
+    assert_eq!(
+        (source(&settings.live()), saved().disks().count()),
+        (None, 0)
+    );
+
+    // A device that the running VM does not have.
+    let change = |vm: &mut DomainDef| vm.interfaces_mut().nth(2).map(drop);
+    assert_eq!(now(change).unwrap_err().kind(), ErrorKind::NotFound);
+}
+
+/// Two of the models only know the first unit of each target.
+#[test]
+#[ignore = "needs QEMU"]
+fn a_vm_starts_with_every_scsi_controller() {
+    let images = Images::new();
+    let vm = TestVm::define();
+    let (connection, _model) = connect();
+    let settings = Settings {
+        vm: &vm,
+        connection,
+    };
+    settings.edit_now(|vm| {
+        vm.add_disk(images.disk("a.iso", DiskDevice::CdRom, DiskBus::Sata));
+        vm.add_disk(images.disk("one", DiskDevice::Disk, DiskBus::Scsi));
+        vm.add_disk(images.disk("two", DiskDevice::Disk, DiskBus::Scsi));
+    });
+    for model in [
+        "vmpvscsi",
+        "lsilogic",
+        "lsisas1068",
+        "am53c974",
+        "lsisas1078",
+        "virtio-scsi",
+    ] {
+        settings.edit_now(|vm| {
+            let is_scsi = |device: &Element| device.get("@type") == Some("scsi");
+            let mut places = vm.device_refs().filter(|(_, device)| is_scsi(device));
+            let place = places.next().unwrap().0;
+            drop(places);
+            vm.set_controller_model(&place, Some(model));
+        });
+        vm.0.create()
+            .unwrap_or_else(|error| panic!("{model}: {error}"));
+        vm.0.destroy().unwrap();
+    }
+}
+
 /// Such as an ISA port that keeps the PCI address of the model before.
 #[test]
 #[ignore = "needs QEMU"]
@@ -1190,6 +1315,34 @@ fn memory_modules_are_not_added_to_the_new_size() {
         assert_eq!(definition.memory(), Some(size * MIB));
         assert_eq!(definition.max_memory(), Some(size * MIB));
     }
+}
+
+/// libvirt picks the address of the module, and says how large it is now.
+#[test]
+#[ignore = "needs QEMU"]
+fn a_new_memory_module_is_no_change() {
+    let vm = TestVm::define();
+    let id = vm.id();
+    let xml = vm.0.xml_desc(sys::VIR_DOMAIN_XML_INACTIVE).unwrap();
+    let xml = xml
+        .replace(
+            "<memory ",
+            "<maxMemory slots='4' unit='GiB'>4</maxMemory><memory ",
+        )
+        .replace(
+            "<devices>",
+            "<cpu><numa><cell id='0' cpus='0' memory='64' unit='MiB'/></numa></cpu><devices>\
+             <memory model='virtio-mem'><target><size unit='MiB'>128</size><node>0</node>\
+             <block unit='MiB'>2</block><requested unit='MiB'>64</requested></target></memory>",
+        );
+    let connect_directly = Connect::open(Some(uri().as_str())).unwrap();
+    connect_directly.define_domain_xml(&xml).unwrap();
+    let (connection, mut model) = connect();
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    let live = vm.0.xml_desc(0).unwrap();
+    assert!(live.contains("<address base="), "{live}");
+    assert_eq!(pending(&model, &id), [""; 0]);
 }
 
 #[test]
@@ -2286,6 +2439,46 @@ fn firmware_settings_stay_for_the_other_vm() {
     assert!(!exists());
 }
 
+/// libvirt also takes the file as a `<source>`.
+#[test]
+#[ignore = "needs QEMU"]
+fn firmware_settings_in_a_source_go_with_the_vm() {
+    let images = Images::new();
+    let file = |name: &str| images.0.join(format!("{name}_VARS.fd"));
+    let connect_directly = Connect::open(Some(uri().as_str())).unwrap();
+    let old = format!("{NAME}-source");
+    let xml = format!(
+        "<domain type='qemu'><name>{old}</name><memory unit='MiB'>64</memory>\
+         <os firmware='efi'><type machine='q35'>hvm</type>\
+         <nvram type='file'><source file='{}'/></nvram></os><features><acpi/></features></domain>",
+        file(&old).display()
+    );
+    let vm = TestVm(connect_directly.define_domain_xml(&xml).unwrap());
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    // This creates the file.
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    block_on(connection.power(&id, PowerAction::ForceOff)).unwrap();
+    model.wait_for_state(&id, VmState::Off);
+    assert!(file(&old).exists());
+
+    let new = format!("{NAME}-new");
+    block_on(connection.rename(&id, &new, Some(NewName::new(&new)))).unwrap();
+    model.wait_for("the pending name", |model, _| {
+        model.vms[&id].pending_rename.is_some()
+    });
+    conformance::finish(&connection.finish_rename(&model.vms[&id])).unwrap();
+    model.wait_for("the new name", |model, _| model.vms[&id].name == new);
+    assert!(file(&new).exists() && !file(&old).exists());
+
+    let plan = block_on(connection.delete_plan(&id)).unwrap();
+    assert_eq!(plan.files[0].path, file(&new).to_str().unwrap());
+    let summary = model.vms[&id].clone();
+    conformance::finish(&connection.delete(&summary, plan.files)).unwrap();
+    assert!(!file(&new).exists());
+}
+
 /// libvirt cannot rename a VM with a saved state.
 #[test]
 #[ignore = "needs QEMU"]
@@ -2535,4 +2728,82 @@ fn files_get_new_names_with_their_vm() {
     }
     drop(vm);
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// libvirt keeps a file that has the usual name, whatever is in it.
+#[test]
+#[ignore = "needs QEMU"]
+fn new_firmware_never_gets_old_settings() {
+    let vm = TestVm::define();
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    let settings = Settings {
+        vm: &vm,
+        connection: Arc::clone(&connection),
+    };
+    let nvram = || {
+        let edit = block_on(settings.libvirt().edit(&id)).unwrap();
+        std::path::PathBuf::from(edit.definition.nvram().expect("a file"))
+    };
+    let mut files = Vec::new();
+    let mut run = || {
+        block_on(connection.power(&id, PowerAction::Start)).unwrap();
+        model.wait_for_state(&id, VmState::Running);
+        block_on(connection.power(&id, PowerAction::ForceOff)).unwrap();
+        model.wait_for_state(&id, VmState::Off);
+        let file = nvram();
+        assert!(!files.contains(&file), "{files:?} {file:?}");
+        let content = std::fs::read(&file).unwrap();
+        assert!(!content.starts_with(b"old"), "{file:?}");
+        // The next one must not find this.
+        std::fs::write(&file, b"old").unwrap();
+        files.push(file);
+    };
+    let plain = Firmware::Uefi { secure_boot: false };
+    let set = |firmware| settings.edit_now(|vm| vm.set_firmware(firmware));
+    set(plain);
+    run();
+    for firmware in [plain, Firmware::UefiWithoutKeys] {
+        set(Firmware::Bios);
+        set(firmware);
+        run();
+    }
+    settings.edit_now(|vm| assert!(vm.reset_nvram()));
+    run();
+    for file in files {
+        let _ = std::fs::remove_file(file);
+    }
+}
+
+#[test]
+#[ignore = "needs QEMU"]
+fn only_the_image_in_use_grows() {
+    let images = Images::new();
+    let vm = TestVm::define();
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    let settings = Settings {
+        vm: &vm,
+        connection: Arc::clone(&connection),
+    };
+    settings.edit_now(|vm| {
+        vm.add_disk(images.disk("old", DiskDevice::Disk, DiskBus::Virtio));
+    });
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    let old = settings.live().disks().next().unwrap().source();
+    let new = images.file("new");
+    settings.edit(|edit| {
+        let mut disks = edit.definition.disks_mut();
+        disks.next().unwrap().set_source(Some(&new));
+    });
+
+    let sizes = block_on(settings.libvirt().disk_sizes(&id)).unwrap();
+    assert_eq!(sizes[0].source, old);
+    let report = settings.edit(|edit| edit.grow_disk("vda", 32 << 20));
+    let Outcome::Failed(error) = &report.disks[0].1 else {
+        panic!("{report:#?}");
+    };
+    assert_eq!(error.kind(), ErrorKind::InvalidState);
+    assert_eq!(vm.0.block_info("vda", 0).unwrap().capacity, 16 << 20);
 }

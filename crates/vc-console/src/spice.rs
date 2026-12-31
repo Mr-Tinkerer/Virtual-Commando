@@ -149,6 +149,8 @@ mod imp {
             {
                 self.obj().take_scanout(&display);
             }
+            // The guest may not have been asked for the size meanwhile.
+            self.layout_changed();
         }
 
         fn unmap(&self) {
@@ -333,15 +335,33 @@ mod imp {
                     && view.capture_settings().system_shortcuts
                     && view.holds_window_key()
             };
-            let needed = if view.is_mouse_locked() && !self.is_absolute.get() {
-                Some(LockKind::Locked)
+            // The hold starts when the pointer comes in, and only ends with the
+            // capture or when the compositor ends it.
+            let is_held = self
+                .lock
+                .borrow()
+                .as_ref()
+                .is_some_and(|(_, lock)| lock.is_held());
+            let is_away =
+                !view.has_pointer() && !is_held && PointerLock::needs_pointer(view.upcast_ref());
+            let needed = if is_away {
+                None
+            } else if view.is_mouse_locked() && !self.is_absolute.get() {
+                view.visible_area().map(LockKind::Locked)
             } else if view.is_mouse_locked() || takes_drags() {
                 view.visible_area().map(LockKind::Confined)
             } else {
                 None
             };
-            let current = self.lock.borrow().as_ref().map(|(kind, _)| *kind);
-            if needed == current {
+            let is_right = match (needed, &*self.lock.borrow()) {
+                (Some(LockKind::Locked(_)), Some((LockKind::Locked(_), lock)))
+                    if lock.follows_view() =>
+                {
+                    true
+                }
+                (needed, current) => needed == current.as_ref().map(|(kind, _)| *kind),
+            };
+            if is_right {
                 return;
             }
             // A window can only have one at a time.
@@ -355,8 +375,13 @@ mod imp {
                         self,
                         move |x, y| imp.send_motion(x, y)
                     ),
+                    glib::clone!(
+                        #[weak(rename_to = imp)]
+                        self,
+                        move || imp.update_lock()
+                    ),
                 );
-                if lock.is_none() && kind == LockKind::Locked {
+                if lock.is_none() && matches!(kind, LockKind::Locked(_)) {
                     tracing::warn!("This display cannot lock the pointer");
                 }
                 self.lock.replace(lock.map(|lock| (kind, lock)));
@@ -489,6 +514,10 @@ mod imp {
             if !view.is_grabbed() && !view.is_mouse_locked() {
                 self.release_buttons();
             }
+            self.update_lock();
+        }
+
+        fn pointer_crossed(&self) {
             self.update_lock();
         }
 
@@ -1216,4 +1245,38 @@ fn log_first(layout: &Layout) {
         spice_gtk = spice::version().as_deref(),
         "The guest draws with OpenGL"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The size may have been wanted while nobody saw the console.
+    #[gtk::test]
+    fn the_guest_is_asked_for_the_size_when_the_console_comes_back() {
+        let console = SpiceConsole::default();
+        let stack = gtk::Stack::new();
+        stack.add_named(&console, Some("console"));
+        stack.add_named(&gtk::Label::new(None), Some("other"));
+        let window = gtk::Window::builder().child(&stack).build();
+        window.present();
+        let context = glib::MainContext::default();
+        let wait_until = |done: &dyn Fn() -> bool| {
+            for _ in 0..200 {
+                if done() {
+                    return;
+                }
+                context.block_on(glib::timeout_future(Duration::from_millis(20)));
+            }
+            panic!("it takes too long");
+        };
+        let is_waiting = || console.imp().resize.borrow().is_some();
+        wait_until(&|| console.is_mapped() && !is_waiting());
+        stack.set_visible_child_name("other");
+        wait_until(&|| !console.is_mapped() && !is_waiting());
+        // GTK does not give it a new size.
+        stack.set_visible_child_name("console");
+        assert!(console.is_mapped() && is_waiting());
+        window.destroy();
+    }
 }

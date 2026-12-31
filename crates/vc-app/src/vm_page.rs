@@ -13,7 +13,7 @@ use crate::console::VcConsolePage;
 use crate::library::{VcConnection, VcVm, watch};
 use crate::logging::steps::{N_, Step};
 use crate::vm_details::VcVmDetails;
-use crate::widgets::PowerButtons;
+use crate::widgets::{PowerButtons, VcNotesGroup};
 
 mod imp {
     use super::*;
@@ -149,6 +149,10 @@ impl VcVmPage {
     /// The buttons of the console.
     pub fn end_widget(&self) -> Option<gtk::Widget> {
         self.imp().console.header_widget()
+    }
+
+    pub fn notes(&self) -> VcNotesGroup {
+        self.imp().details.imp().notes.get()
     }
 
     pub fn console(&self) -> &VcConsolePage {

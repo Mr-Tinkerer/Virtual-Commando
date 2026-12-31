@@ -11,8 +11,8 @@ use virt::error::Error;
 use virt::sys;
 use virtual_commando_core::{VcError, VmId};
 use virtual_commando_xml::{
-    DomainCapabilities, Element, ForwardMode, HostGraphicsCard, HostUsbDevice, NetworkDef, PoolDef,
-    PoolType, VolumeDef,
+    DiskSource, DomainCapabilities, Element, ForwardMode, HostGraphicsCard, HostUsbDevice,
+    NetworkDef, PoolDef, PoolType, VolumeDef,
 };
 
 use crate::domain::{definition, lookup};
@@ -93,6 +93,9 @@ impl PoolOption {
 pub struct DiskSize {
     /// The disk's name in the VM, such as `vda`.
     pub target: String,
+    /// The image that was measured. A running VM keeps its old one until it
+    /// shuts down.
+    pub source: Option<DiskSource>,
     /// What the guest sees.
     pub capacity: u64,
     /// What it takes up on the host.
@@ -284,6 +287,7 @@ pub fn disk_sizes(connect: &Connect, id: &VmId) -> Result<Vec<DiskSize>, VcError
             let info = domain.block_info(&target, 0).ok()?;
             Some(DiskSize {
                 target,
+                source: disk.source(),
                 capacity: info.capacity,
                 allocation: info.physical.min(info.allocation),
             })

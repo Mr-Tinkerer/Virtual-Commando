@@ -9,7 +9,9 @@ use virtual_commando_core::{ConsoleKind, PowerAction, VmSummary};
 
 use super::*;
 use crate::console::VcConsolePage;
+use crate::console::devices::DeviceIcons;
 use crate::library::{Status, VcVm, Work};
+use crate::providers::{DeviceKind, QuickAction, StatusDevice};
 
 fn open_vm(state: VmState) -> (App, VcVm, VmId) {
     set_up();
@@ -316,6 +318,51 @@ fn the_sysrq_entries_explain_themselves() {
     let popover = button.popover().expect("the menu");
     assert_eq!(explained(popover.upcast_ref()), 6);
     button.popdown();
+}
+
+/// A menu reads its devices again when it opens, which can change them.
+#[gtk::test]
+fn a_device_menu_stays_open_when_its_devices_change() {
+    let (_app, vm, _) = open_vm(VmState::Running);
+    let place = gtk::Box::default();
+    let window = gtk::Window::builder().child(&place).build();
+    window.present();
+    let icons = DeviceIcons::default();
+    let show = |is_on: bool| {
+        let device = |kind, id: &str, is_on, action| StatusDevice {
+            kind,
+            id: id.into(),
+            title: id.into(),
+            summary: String::new(),
+            is_on,
+            activity: None,
+            page: String::new(),
+            action,
+        };
+        let action = if is_on {
+            QuickAction::Unplug
+        } else {
+            QuickAction::PlugIn
+        };
+        let devices = vec![
+            device(DeviceKind::Disk, "vda", true, None),
+            device(DeviceKind::Network, "card", is_on, Some(action)),
+        ];
+        icons.update(&place, &vm, devices);
+        settle();
+        let button = place.last_child().and_downcast::<gtk::MenuButton>();
+        button.expect("the network")
+    };
+    let is_open = |button: &gtk::MenuButton| button.popover().unwrap().is_visible();
+    assert!(!is_open(&show(true)));
+    assert!(!is_open(&show(false)));
+    let button = show(true);
+    button.popup();
+    wait_until(|| is_open(&button));
+    let button = show(false);
+    wait_until(|| is_open(&button));
+    assert!(texts(&button.popover().unwrap()).contains(&"Connect".to_owned()));
+    window.destroy();
 }
 
 #[gtk::test]

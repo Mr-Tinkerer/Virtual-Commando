@@ -1,3 +1,9 @@
+virtual-commando (0.1.1-1) unstable; urgency=medium
+
+  * Fix 18 bugs of the first alpha release.
+
+ -- Virtual Commando contributors <noreply@github.com>  Thu, 31 Dec 2026 12:00:00 +0000
+
 virtual-commando (0.1.0-1) unstable; urgency=medium
 
   * First alpha release.

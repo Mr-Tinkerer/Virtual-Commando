@@ -406,17 +406,15 @@ fn new_image(form: &Rc<Form>, editor: &VcHardwareEditor, volume: NewVolume) {
 
 fn current_size(editor: &VcHardwareEditor, place: &DeviceRef) -> Option<DiskSize> {
     // Its name in the saved settings, because the sizes come from there.
-    let target = editor.read(|edit| {
+    let (target, source) = editor.read(|edit| {
         let place = super::follow(place, &edit.definition, edit.original())?;
-        let old = edit.original().device(&place)?;
-        let same = Disk(old).source()
-            == edit
-                .definition
-                .device(&place)
-                .and_then(|d| Disk(d).source());
-        same.then(|| Disk(old).target().map(str::to_owned))?
-    });
-    editor.disk_size(&target??)
+        let old = Disk(edit.original().device(&place)?);
+        Some((old.target()?.to_owned(), old.source()?))
+    })??;
+    let now = editor.read(|edit| Disk(edit.definition.device(place)?).source());
+    (now?? == source)
+        .then(|| editor.disk_size(&target, &source))
+        .flatten()
 }
 
 fn size(form: &Rc<Form>, place: &DeviceRef) {

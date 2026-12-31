@@ -15,7 +15,7 @@ use gettextrs::gettext;
 use gtk::{gdk, gio, glib};
 
 use crate::library::{VcVm, items};
-use crate::logging::steps::{N_, Step};
+use crate::logging::steps::{self, N_, Step};
 use crate::main_view::VcMainView;
 use crate::tab::VcTab;
 use crate::{vm_actions, window};
@@ -166,7 +166,35 @@ impl VcMainView {
     /// changes that are not applied, such as in the VM settings. Then their
     /// dialog asks about them. For a single window, libadwaita does that.
     pub fn asks_about_changes(&self) -> bool {
-        self.views().iter().any(Self::asks_about_own_changes)
+        let views = self.views();
+        views.iter().any(Self::asks_about_own_changes)
+            || views
+                .iter()
+                .any(|view| view.asks_about_notes(self.window()))
+    }
+
+    /// Whether a tab here has notes that are not saved. Asks about them, and
+    /// closes `window` after that.
+    pub fn asks_about_notes(&self, window: Option<gtk::Window>) -> bool {
+        let tabs = self.tabs();
+        let mut unsaved = tabs
+            .iter()
+            .filter_map(|(page, tab)| Some((page, tab.unsaved_notes()?)));
+        let Some((page, notes)) = unsaved.next() else {
+            return false;
+        };
+        tracing::info!("the window stays open, because of notes that are not saved");
+        self.imp().tab_view.set_selected_page(page);
+        self.present();
+        let window = window.map(|window| window.downgrade());
+        steps::spawn(async move {
+            if notes.may_leave().await
+                && let Some(window) = window.and_then(|window| window.upgrade())
+            {
+                window.close();
+            }
+        });
+        true
     }
 
     fn asks_about_own_changes(&self) -> bool {

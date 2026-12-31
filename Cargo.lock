@@ -1445,7 +1445,7 @@ dependencies = [
 
 [[package]]
 name = "virtual-commando"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-channel",
  "gettext-rs",
@@ -1468,7 +1468,7 @@ dependencies = [
 
 [[package]]
 name = "virtual-commando-console"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "gbm",
  "gdk4-wayland",
@@ -1487,7 +1487,7 @@ dependencies = [
 
 [[package]]
 name = "virtual-commando-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-channel",
  "futures",
@@ -1498,7 +1498,7 @@ dependencies = [
 
 [[package]]
 name = "virtual-commando-libvirt"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-channel",
  "gettext-rs",
@@ -1512,7 +1512,7 @@ dependencies = [
 
 [[package]]
 name = "virtual-commando-xml"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "proptest",
  "quick-xml 0.43.0",

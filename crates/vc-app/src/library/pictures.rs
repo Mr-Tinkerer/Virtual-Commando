@@ -58,16 +58,24 @@ fn file_name(vm: &VmId) -> String {
     format!("{}.png", name_of(vm.as_str()))
 }
 
-pub(super) fn save(uri: &str, vm: &VmId, picture: gdk::Texture) {
+pub(super) fn save(uri: &str, vm: &VmId, picture: &gdk::Texture) {
     let (folder, name) = (folder(uri), file_name(vm));
-    run(
-        move || match write(&folder, &name, &picture.save_to_png_bytes()) {
+    // The picture can be on the graphics card. If the other thread was the last
+    // one to have it, GTK's OpenGL context would move there and stay.
+    let format = gdk::MemoryFormat::R8g8b8a8;
+    let (width, height) = (picture.width(), picture.height());
+    let mut downloader = gdk::TextureDownloader::new(picture);
+    downloader.set_format(format);
+    let (pixels, stride) = downloader.download_bytes();
+    run(move || {
+        let picture = gdk::MemoryTexture::new(width, height, format, &pixels, stride);
+        match write(&folder, &name, &picture.save_to_png_bytes()) {
             Ok(()) => tracing::info!("saved the last picture of a suspended VM"),
             Err(error) => {
                 tracing::warn!("could not save the last picture of a suspended VM: {error}");
             }
-        },
-    );
+        }
+    });
 }
 
 fn write(folder: &Path, name: &str, data: &[u8]) -> io::Result<()> {
@@ -157,7 +165,11 @@ mod tests {
         };
         assert_eq!(has(&ids[0]), None);
         for id in &ids {
-            save(uri, id, picture());
+            let picture = picture();
+            save(uri, id, &picture);
+            let left = picture.downgrade();
+            drop(picture);
+            assert!(left.upgrade().is_none(), "another thread may free it");
             assert_eq!(has(id), Some((4, 3)));
         }
         let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
