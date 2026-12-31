@@ -91,7 +91,7 @@ The app is called **Virtual Commando** (decided). The crate is `virtual-commando
 There are three kinds of tabs:
 
 1. **Home** (pinned): overview of all connections.
-2. **VM tabs**: one per open VM, with the OS logo, name, state dot and close button. Closing a VM tab never stops the VM. Right-clicking the tab gives a **Power** submenu with everything that the power buttons of the header offer, **Settings** and **Snapshots**, above Detach Tab and Close Tab. They act on the VM of that tab, even if another tab is in front.
+2. **VM tabs**: one per open VM, with the OS logo, name, state dot and close button. Closing a VM tab never stops the VM. Right-clicking the tab gives a **Power** submenu with everything that the power buttons of the header offer, **Settings** and **Snapshots**, above Detach Tab, Close Tab, Close Others and Close All. Home always stays. Tabs with notes that are not saved ask one after the other, and Cancel keeps the rest of them. The entries for a VM act on the VM of that tab, even if another tab is in front.
 3. **Object tabs**: Networks, Storage and Host for a connection. One tab per kind per connection, reused if already open.
 
 ---

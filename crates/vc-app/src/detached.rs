@@ -27,6 +27,7 @@ const DROP_TIME: Duration = Duration::from_secs(1);
 
 /// Where to talk to the user about something that takes a while. The window that
 /// it was started in can be gone by then, and this does not keep its view.
+#[derive(Clone)]
 pub struct Place {
     view: glib::WeakRef<VcMainView>,
     main: glib::WeakRef<VcMainView>,
@@ -274,10 +275,12 @@ impl VcMainView {
         menu.append_section(None, &windows);
         let close = gio::Menu::new();
         close.append(Some(&gettext("_Close Tab")), Some("tab.close"));
+        close.append(Some(&gettext("Close _Others")), Some("tab.close-others"));
+        close.append(Some(&gettext("Close _All")), Some("tab.close-all"));
         menu.append_section(None, &close);
         imp.tab_view.set_menu_model(Some(&menu));
 
-        let actions = gio::SimpleActionGroup::new();
+        let actions = imp.tab_actions.clone();
         let add = |name: &str, react: fn(&Self, &adw::TabPage)| {
             let action = gio::SimpleAction::new(name, None);
             action.connect_activate(glib::clone!(
@@ -295,6 +298,8 @@ impl VcMainView {
         let attach = add("attach", Self::attach);
         let detach = add("detach", Self::detach);
         let close = add("close", Self::close_tab);
+        let close_others = add("close-others", |view, page| view.close_tabs(Some(page)));
+        let close_all = add("close-all", |view, _| view.close_tabs(None));
         self.insert_action_group("tab", Some(&actions));
         imp.tab_view.connect_setup_menu(glib::clone!(
             #[weak(rename_to = view)]
@@ -320,6 +325,9 @@ impl VcMainView {
                 attach.set_enabled(can_move);
                 detach.set_enabled(can_move && !is_alone);
                 close.set_enabled(can_move);
+                let count = view.closable_tabs().len();
+                close_others.set_enabled(count > usize::from(can_move));
+                close_all.set_enabled(count > 0);
             }
         ));
     }

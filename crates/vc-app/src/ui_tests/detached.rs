@@ -66,7 +66,15 @@ fn the_menu_of_a_tab_is_about_its_vm() {
         tab_view.emit_by_name::<()>("setup-menu", &[&None::<adw::TabPage>]);
         labels
     };
-    let of_vm = ["Power", "Settings", "Snapshots", "Detach Tab", "Close Tab"];
+    let of_vm = [
+        "Power",
+        "Settings",
+        "Snapshots",
+        "Detach Tab",
+        "Close Tab",
+        "Close Others",
+        "Close All",
+    ];
     assert_eq!(labels("web"), of_vm);
     let vm = app.connection.vm(&web).unwrap();
     let menu = gio::Menu::new();
@@ -92,6 +100,52 @@ fn the_menu_of_a_tab_is_about_its_vm() {
     app.view.open_vm_at(&vm, "console");
     assert_eq!(app.tabs(), ["Home", "web*", "mail"]);
     assert_eq!(vm_page.visible_view().as_deref(), Some("console"));
+}
+
+#[gtk::test]
+fn the_other_tabs_or_all_close_at_once() {
+    let (app, web, mail) = app_with_vms();
+    app.view.open(Node::Logs, true);
+    let is_enabled = |title: &str, action: &str| {
+        let page = page(&app.view, title);
+        let tab_view = app.view.imp().tab_view.get();
+        tab_view.emit_by_name::<()>("setup-menu", &[&Some(&page)]);
+        app.view.imp().tab_actions.is_action_enabled(action)
+    };
+    // Home always stays.
+    choose(&app.view, "web", "tab.close-others");
+    assert_eq!(app.tabs(), ["Home", "web*"]);
+    assert!(!is_enabled("web", "close-others") && is_enabled("web", "close-all"));
+    assert!(is_enabled("Home", "close-others") && !is_enabled("Home", "close"));
+    choose(&app.view, "Home", "tab.close-all");
+    assert_eq!(app.tabs(), ["Home*"]);
+    assert!(!is_enabled("Home", "close-others") && !is_enabled("Home", "close-all"));
+
+    // Notes that are not saved still ask, one after the other.
+    let mut notes = Vec::new();
+    for id in [&web, &mail] {
+        app.view.open(app.vm(id), true);
+        app.run("win.show-details");
+        let group = app.view.current_tab().unwrap().vm_page().unwrap().notes();
+        group.imp().edit.emit_clicked();
+        group.imp().text.buffer().set_text("My own");
+        notes.push(group);
+    }
+    app.view.open(Node::Logs, true);
+    choose(&app.view, "Home", "tab.close-all");
+    assert_eq!(app.tabs(), ["Home", "web*", "mail"]);
+    let answer = |answer: &str| {
+        let dialog = app.dialog().and_downcast::<adw::AlertDialog>();
+        let dialog = dialog.expect("a question");
+        dialog.emit_by_name::<()>("response", &[&answer]);
+        dialog.force_close();
+        settle();
+    };
+    answer("discard");
+    assert_eq!(app.tabs(), ["Home", "mail*"]);
+    answer("cancel");
+    assert_eq!(app.tabs(), ["Home", "mail*"]);
+    assert!(notes[1].has_changes() && app.dialog().is_none());
 }
 
 #[gtk::test]

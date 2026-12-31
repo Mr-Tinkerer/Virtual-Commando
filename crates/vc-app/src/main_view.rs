@@ -107,6 +107,8 @@ mod imp {
         pub has_dragging_pointer: Cell<bool>,
         /// The page of the tab whose menu is open.
         pub menu_page: glib::WeakRef<adw::TabPage>,
+        /// What that menu does with the tab.
+        pub tab_actions: gio::SimpleActionGroup,
     }
 
     #[glib::object_subclass]
@@ -934,6 +936,55 @@ impl VcMainView {
     pub fn close_tab(&self, page: &adw::TabPage) {
         let step = Step::new("app.close-tab", N_("Close a tab"));
         step.run(|| self.imp().tab_view.close_page(page));
+    }
+
+    /// All tabs of this window but Home, which stays.
+    pub fn closable_tabs(&self) -> Vec<(adw::TabPage, VcTab)> {
+        let mut tabs = self.tabs();
+        tabs.retain(|(page, _)| !page.is_pinned());
+        tabs
+    }
+
+    /// Closes all tabs but `keep`. Those with notes that are not saved ask one
+    /// after the other, and Cancel keeps the rest of them.
+    pub fn close_tabs(&self, keep: Option<&adw::TabPage>) {
+        let mut tabs = self.closable_tabs();
+        tabs.retain(|(page, _)| Some(page) != keep);
+        let step = match keep {
+            Some(_) => Step::new("app.close-other-tabs", N_("Close the other tabs")),
+            None => Step::new("app.close-all-tabs", N_("Close all tabs")),
+        };
+        step.run(|| {
+            let tab_view = &self.imp().tab_view;
+            if let Some(keep) = keep {
+                tab_view.set_selected_page(keep);
+            }
+            let (asking, others): (Vec<_>, Vec<_>) = tabs
+                .into_iter()
+                .partition(|(_, tab)| tab.unsaved_notes().is_some());
+            for (page, _) in others {
+                tab_view.close_page(&page);
+            }
+            steps::spawn(async move {
+                for (_, tab) in asking {
+                    // It can close or move while another one asks.
+                    let Some(view) = Self::of_tab(&tab) else {
+                        continue;
+                    };
+                    let tab_view = &view.imp().tab_view;
+                    tab_view.set_selected_page(&tab_view.page(&tab));
+                    if let Some(notes) = tab.unsaved_notes()
+                        && !notes.may_leave().await
+                    {
+                        return;
+                    }
+                    if let Some(view) = Self::of_tab(&tab) {
+                        let tab_view = &view.imp().tab_view;
+                        tab_view.close_page(&tab_view.page(&tab));
+                    }
+                }
+            });
+        });
     }
 
     pub fn add_actions_to(&self, window: &impl IsA<gio::ActionMap>) {

@@ -6,7 +6,7 @@ Every release of Virtual Commando, newest first.
 
 ### Tabs and settings
 
-- **Menu of a tab:** Right-click the tab of a VM for its power options, settings and snapshots.
+- **Menu of a tab:** Right-click the tab of a VM for its power options, settings and snapshots, and to close the other tabs or all of them.
 - **Menu of a VM:** The power options in the right-click menu of a VM are in a submenu.
 - **New disks:** A new disk starts empty. Choose an image that you have, or Create New Disk at the top of the list. The page says that Apply creates it, and it never gets the name of a file that another disk of the VM uses.
 - **Suspend to Disk:** The console shows how much of the VM is saved. While a VM is restored, it shows a spinner.
