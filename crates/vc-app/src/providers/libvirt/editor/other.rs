@@ -18,7 +18,7 @@ use virtual_commando_xml::{
 use super::super::devices;
 use super::form::{self, Form, Key, get, or_default, set, set_to};
 use super::help;
-use super::{Page, VcHardwareEditor, controller};
+use super::{VcHardwareEditor, controller};
 use crate::logging::steps;
 
 pub fn device(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
@@ -57,19 +57,9 @@ fn usb_controller(form: &Rc<Form>, place: &DeviceRef) {
             Controller(controller).model().map(str::to_owned)
         }),
         {
-            let (place, editor) = (place.clone(), form.editor());
+            let place = place.clone();
             move |edit, model| {
-                let new = edit.definition.set_usb_model(&place, model.as_deref());
-                if new == place {
-                    return;
-                }
-                // Not now, because the settings are in use.
-                let editor = editor.clone();
-                glib::idle_add_local_once(move || {
-                    if let Some(editor) = editor.upgrade() {
-                        editor.show_page(Page::Device(new));
-                    }
-                });
+                edit.definition.set_usb_model(&place, model.as_deref());
             }
         },
     );

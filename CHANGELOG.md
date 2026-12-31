@@ -10,6 +10,34 @@ Every release of Virtual Commando, newest first.
 - **Storage pools:** Use folders as storage pools, and see how full they are, what each volume is and which VMs use it.
 - **Volumes:** Create, resize, clone, wipe and delete disk images. The app doesn't wipe or delete a volume that a VM or another image needs.
 
+## 0.1.1 (alpha) - 2026-12-31
+
+This release fixes 18 bugs of the first alpha and adds nothing new. The [known limits of 0.1.0](https://github.com/Mr-Tinkerer/virtual-commando/releases/tag/v0.1.0) still apply.
+
+### Library and notes
+
+- **Notes:** The app asks before a click on another VM throws away notes that you haven't saved. ([#138](https://github.com/Mr-Tinkerer/virtual-commando/issues/138))
+- **Search:** "No Results" goes away when a VM that fits the search appears. ([#179](https://github.com/Mr-Tinkerer/virtual-commando/issues/179))
+- **Delete:** VMs whose UEFI settings are written as a source element can be deleted. ([#171](https://github.com/Mr-Tinkerer/virtual-commando/issues/171))
+
+### Console
+
+- **Input capture on Wayland:** Ctrl+Alt with the pointer outside the console no longer holds it there, where clicks pressed the app's buttons. ([#133](https://github.com/Mr-Tinkerer/virtual-commando/issues/133))
+- **Eject and Connect:** The buttons below the console also work if another program changed only the running VM, such as `virsh`. ([#153](https://github.com/Mr-Tinkerer/virtual-commando/issues/153))
+- **Resize Guest to Window:** Also works for a VM whose tab was in the background. ([#132](https://github.com/Mr-Tinkerer/virtual-commando/issues/132))
+- **Suspend to disk:** The log no longer fills with OpenGL warnings after it. ([#147](https://github.com/Mr-Tinkerer/virtual-commando/issues/147))
+
+### Hardware settings
+
+- **Going back to an old choice:** Trying another choice and going back before Apply keeps all settings, such as the serial number of a disk. ([#162](https://github.com/Mr-Tinkerer/virtual-commando/issues/162))
+- **Console type:** Going back to the old type keeps USB redirection, the address, the password and muted sound ([#154](https://github.com/Mr-Tinkerer/virtual-commando/issues/154)). Undoing only the type gives settings that can be applied ([#155](https://github.com/Mr-Tinkerer/virtual-commando/issues/155)).
+- **Disks:** "Grow by" can no longer make the old image larger while a new one waits for the next start. ([#178](https://github.com/Mr-Tinkerer/virtual-commando/issues/178))
+- **SCSI controllers:** VMs with the "VMware PVSCSI" or "LSI SAS 1068" controller start with any number of disks. ([#158](https://github.com/Mr-Tinkerer/virtual-commando/issues/158))
+- **UEFI settings:** New settings always start with a new file. ([#165](https://github.com/Mr-Tinkerer/virtual-commando/issues/165))
+- **Graphics cards:** The main graphics card stays the main one when you change its model. ([#130](https://github.com/Mr-Tinkerer/virtual-commando/issues/130))
+- **Undoing a memory change:** Brings back a valid limit ([#77](https://github.com/Mr-Tinkerer/virtual-commando/issues/77)), and the old size of a VM with a NUMA cell ([#182](https://github.com/Mr-Tinkerer/virtual-commando/issues/182)).
+- **Waiting changes:** Nothing is listed by mistake any more for virtio-mem and virtio-pmem memory ([#87](https://github.com/Mr-Tinkerer/virtual-commando/issues/87)), or for network cards in a virtual network on a bridge ([#175](https://github.com/Mr-Tinkerer/virtual-commando/issues/175)).
+
 ## 0.1.0 (alpha) - 2026-12-27
 
 The first alpha release. It shows, starts and changes the virtual machines that you already have, but can't create new ones yet. Expect bugs, and back up any VM that you can't afford to lose.

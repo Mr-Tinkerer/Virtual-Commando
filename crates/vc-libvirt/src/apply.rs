@@ -17,7 +17,7 @@ use virt::sys;
 use virtual_commando_core::{ErrorKind, FixIt, VcError, VmId};
 use virtual_commando_xml::{
     AppData, Change, Conflict, DeviceRef, DiskSource, DomainDef, Element, Firmware, Item,
-    VolumeDef, diff, match_devices, merge, pending_changes, undo_all,
+    VolumeDef, diff, match_devices, merge, new_nvram_file, pending_changes, undo_all,
 };
 
 use crate::domain::{DomainState, definition, has_managed_save, lookup, pending};
@@ -161,6 +161,22 @@ impl DomainEdit {
             .retain(|(target, source, _)| source_of(definition, target) == *source);
     }
 
+    /// Uses `definition` instead, which can have other names for the same
+    /// disks. Their new sizes stay.
+    pub fn replace_definition(&mut self, definition: DomainDef) {
+        for (target, source, _) in &mut self.disk_sizes {
+            if source_of(&definition, target) == *source {
+                continue;
+            }
+            let mut disks = definition.disks();
+            let same = disks.find(|disk| source.is_some() && disk.source() == *source);
+            if let Some(name) = same.and_then(|disk| disk.target().map(str::to_owned)) {
+                *target = name;
+            }
+        }
+        self.definition = definition;
+    }
+
     /// What `grow_disk` set.
     pub fn new_disk_size(&self, target: &str) -> Option<u64> {
         let mut sizes = self.disk_sizes.iter();
@@ -213,6 +229,8 @@ impl DomainEdit {
             undo_all(running, &mut definition, |definition| {
                 self.waiting_in(definition, state)
             });
+            // Places of disks don't count as changes.
+            definition.fit_scsi_addresses();
             self.definition = definition;
         }
     }
@@ -391,6 +409,72 @@ pub fn apply(connect: &Connect, id: &VmId, edit: &DomainEdit) -> Result<ApplyRep
     })
 }
 
+/// Changes the devices of a running VM right away, and its stored definition
+/// with them, so that both can be different before and the rest of it stays.
+/// If the running VM can't do it, nothing changes.
+///
+/// `change` gets each of the two, and for the stored one also what the VM ran
+/// with. An error of the kind `NotFound` means that a device is not there,
+/// which is fine if only the stored definition lacks it.
+pub fn change_now(
+    connect: &Connect,
+    id: &VmId,
+    change: impl Fn(&mut DomainDef, Option<&DomainDef>) -> Result<(), VcError>,
+) -> Result<(), VcError> {
+    let virt = |error: Error| from_virt(&error);
+    let domain = lookup(connect, id).map_err(virt)?;
+    if !domain.is_active().map_err(virt)? {
+        return Err(VcError::new(
+            ErrorKind::InvalidState,
+            gettext("The virtual machine is not running"),
+        ));
+    }
+    let before = definition(&domain, sys::VIR_DOMAIN_XML_SECURE)?;
+    let mut after = before.clone();
+    change(&mut after, None)?;
+    change_live(&domain, &before, &after)?;
+    if !domain.is_persistent().map_err(virt)? {
+        return Ok(());
+    }
+
+    let current = read_for_edit(connect, id)?;
+    let mut wanted = current.clone();
+    match change(&mut wanted, Some(&before)) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        result => result?,
+    }
+    let changes = diff(&current, &wanted);
+    if changes.is_empty() {
+        return Ok(());
+    }
+    // Settings that were wrong before are not the fault of this change.
+    let result = store(connect, &domain, &current, &wanted, &changes, false);
+    if result.is_err()
+        && let Err(error) = change_live(&domain, &after, &before)
+    {
+        tracing::warn!("Could not take the change back: {error}");
+    }
+    result
+}
+
+fn change_live(domain: &Domain, before: &DomainDef, after: &DomainDef) -> Result<(), VcError> {
+    let live = Live {
+        domain,
+        before,
+        wanted: after,
+        stored: after,
+        keep: &[],
+    };
+    for outcome in live.apply(&diff(before, after)) {
+        match outcome {
+            Outcome::Applied | Outcome::Requested => {}
+            Outcome::NextStart(reason) => return Err(reason.unwrap_or_else(VcError::unsupported)),
+            Outcome::Failed(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 /// All or none of them.
 fn create_volumes(connect: &Connect, edit: &DomainEdit) -> Result<Vec<StorageVol>, VcError> {
     let mut created = Vec::new();
@@ -498,9 +582,8 @@ fn store(
     } else {
         0
     };
-    connect
+    let stored = connect
         .define_domain_xml_flags(&wanted.xml(), flags)
-        .map(drop)
         .map_err(|error| {
             use ErrorNumber as E;
             match error.code().known() {
@@ -522,7 +605,54 @@ fn store(
                     .map_or_else(|| from_virt(&error), |new| new.with_detail(detail(&error))),
                 _ => from_virt(&error),
             }
-        })
+        })?;
+    let result = use_new_nvram(connect, &stored, current, wanted);
+    if result.is_err() {
+        // All or nothing. It worked with these before.
+        let _ = connect.define_domain_xml_flags(&current.xml(), 0);
+    }
+    result
+}
+
+/// Without a name for the file with the UEFI settings, libvirt takes its usual
+/// one. It does not touch a file that is there from an earlier time, which can
+/// be without the keys for Secure Boot. So new firmware gets another name then.
+fn use_new_nvram(
+    connect: &Connect,
+    stored: &Domain,
+    current: &DomainDef,
+    wanted: &DomainDef,
+) -> Result<(), VcError> {
+    let has_name = |definition: &DomainDef| {
+        let nvram = definition.element().find("os/nvram");
+        nvram.is_some_and(|it| !it.text().trim().is_empty() || it.find("source").is_some())
+    };
+    let was_chosen = wanted.firmware() != current.firmware() || has_name(current);
+    if has_name(wanted) || !was_chosen {
+        return Ok(());
+    }
+    let flags = sys::VIR_DOMAIN_XML_INACTIVE | sys::VIR_DOMAIN_XML_SECURE;
+    let mut definition = definition(stored, flags)?;
+    let Some(path) = definition.nvram().map(str::to_owned) else {
+        return Ok(());
+    };
+    let is_local = connect.uri().is_ok_and(|uri| uri.contains(":///"));
+    let is_free = is_local
+        && std::fs::symlink_metadata(&path)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+    // Without an answer, the file may be there.
+    if is_free {
+        return Ok(());
+    }
+    let Some(new) = new_nvram_file(&path) else {
+        return Ok(());
+    };
+    tracing::info!("the usual file for the UEFI settings may be an old one, so it gets a new name");
+    definition.set_nvram(&new);
+    connect
+        .define_domain_xml_flags(&definition.xml(), 0)
+        .map(drop)
+        .map_err(|error| from_virt(&error))
 }
 
 /// Why libvirt could not find a firmware image. It has no error code of its
@@ -902,6 +1032,16 @@ fn grow_disk(
         ))
     };
     if active {
+        // libvirt only knows the name, which can still have another image.
+        let running = source_of(&crate::domain::definition(domain, 0)?, target);
+        if running.is_some() && running != source_of(definition, target) {
+            return Err(VcError::new(
+                ErrorKind::InvalidState,
+                gettext(
+                    "The running virtual machine still uses another image for this disk. It can grow after the virtual machine shuts down.",
+                ),
+            ));
+        }
         check(domain.block_info(target, 0).map_err(virt)?.capacity)?;
         return domain
             .block_resize(target, bytes, sys::VIR_DOMAIN_BLOCK_RESIZE_BYTES)

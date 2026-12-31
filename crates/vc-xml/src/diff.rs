@@ -165,8 +165,8 @@ pub fn pending_changes(live: &DomainDef, inactive: &DomainDef) -> Vec<Change> {
 }
 
 /// Takes out of a running VM what comes from the settings of the host or of a
-/// virtual network: the address that a display listens on, and the VLAN and
-/// port profile of a network card. The values do not tell whether the user
+/// virtual network: the address that a display listens on, and the connection,
+/// VLAN and port profile of a network card. The values do not tell whether the user
 /// chose them, but `original` does, which is the form for migration.
 pub fn forget_host_choices(live: &mut DomainDef, original: &DomainDef) {
     for pair in match_devices(live, original) {
@@ -187,6 +187,15 @@ pub fn forget_host_choices(live: &mut DomainDef, original: &DomainDef) {
                 }
             }
             "interface" if original.attribute("type") == Some("network") => {
+                // With a bridge or a card of the host behind it, libvirt gives
+                // it the type of that connection.
+                if device.attribute("type") != Some("network") {
+                    device.set("@type", Some("network"));
+                    device.remove("source");
+                    if let Some(own) = original.find("source") {
+                        device.push(own.clone());
+                    }
+                }
                 for name in ["vlan", "virtualport"] {
                     device.remove(name);
                     if let Some(own) = original.find(name) {
@@ -281,6 +290,9 @@ fn is_runtime_value(live: &Element, value: &ValueChange) -> bool {
         }
         "channel" => &["target@state"],
         "tpm" => &["backend/profile@name"],
+        // What virtio-mem and virtio-pmem have right now, and where. An address
+        // of the user is in the definition too.
+        "memory" => &["target/current", "target/address"],
         // Without the IDs, the address is what the user has chosen.
         "hostdev"
             if live.attribute("type") == Some("usb") && live.get("source/vendor@id").is_some() =>
@@ -505,6 +517,114 @@ pub fn undo(old: &DomainDef, current: &mut DomainDef, change: &Change, paths: Op
     }
 }
 
+/// For going back to an old choice. `old` is from before another choice was
+/// made, and `after` from right after that. The result is `old` with what
+/// changed from `after` to `now`, as far as it still fits to the old choice:
+/// `plain` is `now` with the old choice, but without what the other one lost.
+pub fn go_back(
+    old: &DomainDef,
+    after: &DomainDef,
+    now: &DomainDef,
+    plain: &DomainDef,
+) -> DomainDef {
+    let mut result = old.clone();
+    let ours = diff(after, now);
+    if ours.is_empty() {
+        return result;
+    }
+    let (in_result, in_plain) = (places(after, old), places(now, plain));
+    let mut removed = Vec::new();
+    let mut added = Vec::new();
+    for change in &ours {
+        // Values that the old choice cannot have are not in `plain`.
+        let fits = |values: &Values| -> Vec<ValueChange> {
+            let find = |path: &str| values.iter().find(|(other, _)| other == path);
+            change
+                .values
+                .iter()
+                .filter(|value| find(&value.path).map(|(_, value)| value) == value.new.as_ref())
+                // `undo` looks from the other side.
+                .map(|value| ValueChange {
+                    path: value.path.clone(),
+                    old: value.new.clone(),
+                    new: value.old.clone(),
+                })
+                .collect()
+        };
+        let (item, values) = match &change.item {
+            Item::Setting(name) => (change.item.clone(), fits(&setting_values(plain, name))),
+            Item::Metadata(_) => (change.item.clone(), change.values.clone()),
+            Item::Device {
+                old: Some(before),
+                new: None,
+            } => {
+                removed.extend(in_result.get(before).cloned());
+                continue;
+            }
+            Item::Device {
+                old: None,
+                new: Some(new),
+            } => {
+                let device = now.device(new).filter(|_| in_plain.contains_key(new));
+                added.extend(device.cloned());
+                continue;
+            }
+            Item::Device {
+                old: Some(before),
+                new: Some(new),
+            } => {
+                let (Some(place), Some(device)) = (
+                    in_result.get(before),
+                    in_plain.get(new).and_then(|place| plain.device(place)),
+                ) else {
+                    continue;
+                };
+                let item = Item::Device {
+                    old: Some(new.clone()),
+                    new: Some(place.clone()),
+                };
+                (item, fits(&flatten(device)))
+            }
+            Item::Device {
+                old: None,
+                new: None,
+            } => continue,
+        };
+        if values.is_empty() {
+            continue;
+        }
+        let paths: Vec<_> = values.iter().map(|value| value.path.clone()).collect();
+        let paths: Vec<_> = paths.iter().map(String::as_str).collect();
+        undo(now, &mut result, &Change { item, values }, Some(&paths));
+    }
+    // From the end, so that the other places stay right.
+    removed.sort_by_key(|device| std::cmp::Reverse(device.index));
+    for device in &removed {
+        result.remove_device(device);
+    }
+    for device in added {
+        result.add_device(device);
+    }
+    result.keep_what_others_need(plain);
+    result
+}
+
+/// Where the devices of `from` are in `to`, which is the same VM with another
+/// choice for one device. That one can look like another device.
+fn places(from: &DomainDef, to: &DomainDef) -> HashMap<DeviceRef, DeviceRef> {
+    let pairs = match_devices(from, to);
+    let is_new = |place: &DeviceRef| {
+        let mut pairs = pairs.iter();
+        pairs.any(|(old, new)| old.is_none() && new.as_ref() == Some(place))
+    };
+    let pairs = pairs.iter().filter_map(|(old, new)| {
+        let old = old.clone()?;
+        let new = new.clone().or_else(|| Some(old.clone()).filter(is_new))?;
+        Some((old, new))
+    });
+    pairs.collect()
+}
+
 /// Undoes everything that `changes` finds, which is called again after each
 /// step, because the places of the devices can move.
 pub fn undo_all(
@@ -564,7 +684,7 @@ fn put_back(old: &Element, current: &mut Element, value: &ValueChange) {
     // Elements that come in numbers or have no value go back as a whole.
     if path.contains('[') || (is_text && current.get(path).or(old.get(path)).is_none()) {
         put_back_child(old, current, path);
-    } else if matches!(old.name(), "memory" | "currentMemory") && path.is_empty() {
+    } else if matches!(old.name(), "memory" | "currentMemory" | "maxMemory") && path.is_empty() {
         // The text only makes sense with its unit.
         current.put(old.clone());
     } else {
@@ -650,7 +770,7 @@ fn without_runtime_parts(device: &Element) -> Element {
         if value.path.contains(['@', '[']) {
             result.set(&value.path[..end], None);
         } else {
-            result.remove(&value.path);
+            result.remove_options([value.path.as_str()]);
         }
     }
     for name in ["alias", "backingStore", "mirror"] {
@@ -1626,6 +1746,79 @@ mod tests {
     }
 
     #[test]
+    fn memory_modules_get_their_place_from_libvirt() {
+        let vm = |address: &str, current: &str| {
+            let xml = format!(
+                "<domain><devices><memory model='virtio-mem'><target><size unit='KiB'>131072</size>\
+                 <node>0</node><block unit='KiB'>2048</block><requested unit='KiB'>65536</requested>\
+                 {current}{address}</target></memory></devices></domain>"
+            );
+            DomainDef::parse(xml).unwrap()
+        };
+        let address = "<address base='0x140000000'/>";
+        let live = vm(address, "<current unit='KiB'>65536</current>");
+        let saved = vm("", "");
+        assert_eq!(describe(&pending_changes(&live, &saved)), [""; 0]);
+        assert_eq!(describe(&pending_changes(&live, &vm(address, ""))), [""; 0]);
+        let other = vm("<address base='0x180000000'/>", "");
+        assert_eq!(pending_changes(&live, &other).len(), 1);
+
+        let mut edited = saved.clone();
+        edited.remove_device(&DeviceRef::new("memory", 0));
+        undo_all(&live, &mut edited, |edited| pending_changes(&live, edited));
+        assert_eq!(describe(&diff(&saved, &edited)), [""; 0]);
+    }
+
+    #[test]
+    fn a_network_with_a_bridge_of_the_host_is_no_change() {
+        let vm = |nic: &str| {
+            format!(
+                "<domain><devices>{nic}<mac address='52:54:00:11:22:33'/>\
+                 <model type='virtio'/></interface></devices></domain>"
+            )
+        };
+        let saved = vm("<interface type='network'><source network='lab' portgroup='a'/>");
+        for live in [
+            "<interface type='bridge'><source network='lab' portgroup='a' portid='1' bridge='br0'/>",
+            "<interface type='direct'><source network='lab' portgroup='a' portid='1' dev='eth0' mode='bridge'/>",
+        ] {
+            let [live, saved] = running(&vm(live), &saved);
+            assert_eq!(describe(&pending_changes(&live, &saved)), [""; 0]);
+            let mut edited = saved.clone();
+            edited.remove_device(&DeviceRef::new("interface", 0));
+            undo_all(&live, &mut edited, |edited| pending_changes(&live, edited));
+            assert_eq!(describe(&diff(&saved, &edited)), [""; 0]);
+        }
+        // Another network still is one.
+        let live = "<interface type='bridge'><source network='lab' portid='1' bridge='br0'/>";
+        let mut live = DomainDef::parse(vm(live)).unwrap();
+        let started = "<interface type='network'><source network='lab'/>";
+        forget_host_choices(&mut live, &DomainDef::parse(vm(started)).unwrap());
+        let other = saved.replace("lab", "home").replace(" portgroup='a'", "");
+        let other = DomainDef::parse(other).unwrap();
+        assert_eq!(
+            describe(&pending_changes(&live, &other)),
+            ["interface 0: source@network lab → home"]
+        );
+    }
+
+    /// libvirt refuses a number with a unit in the text, such as "4194304 KiB".
+    #[test]
+    fn the_limit_for_memory_modules_comes_back() {
+        let old = DomainDef::parse(
+            "<domain><maxMemory slots='16' unit='KiB'>4194304</maxMemory>\
+             <memory unit='KiB'>2097152</memory>\
+             <currentMemory unit='KiB'>2097152</currentMemory></domain>",
+        )
+        .unwrap();
+        let mut new = old.clone();
+        new.set_memory(5 << 30, 5 << 30);
+        assert_eq!(diff(&old, &new).len(), 3);
+        undo_all(&old, &mut new, |new| diff(&old, new));
+        assert_eq!(new.xml(), old.xml());
+    }
+
+    #[test]
     fn a_removed_usb_device_comes_back_the_way_it_was_chosen() {
         let usb = |source: &str| {
             format!(
@@ -1781,5 +1974,44 @@ mod tests {
         let mut current = base.clone();
         current.disks_mut().next().unwrap().set_serial(Some("1"));
         assert!(merge(&base, &edited, &current).is_err());
+    }
+
+    #[test]
+    fn going_back_only_keeps_what_fits() {
+        use crate::{CpuModel, DomainDef, GraphicsType};
+
+        let vm = |inside: &str| DomainDef::parse(format!("<domain>{inside}</domain>")).unwrap();
+        let old = vm("<vcpu>4</vcpu><cpu mode='host-model' check='partial'>\
+             <topology sockets='4' cores='1' threads='1'/>\
+             <feature policy='disable' name='vmx'/></cpu>");
+        let mut now = old.clone();
+        now.set_cpu(&CpuModel::Maximum);
+        let after = now.clone();
+        now.set_vcpus(2, 2);
+        let mut plain = now.clone();
+        plain.set_cpu(&CpuModel::HostModel);
+        let result = go_back(&old, &after, &now, &plain);
+        assert_eq!(result.cpu(), CpuModel::HostModel);
+        assert_eq!(result.topology(), now.topology());
+        assert_eq!(result.max_vcpus(), 2);
+        let cpu = result.element().find("cpu").unwrap();
+        assert_eq!(cpu.get("feature@name"), Some("vmx"));
+        assert_eq!(cpu.attribute("check"), Some("partial"));
+
+        // What only the other choice can have goes away with it.
+        let place = DeviceRef::new("graphics", 0);
+        let old = vm("<devices><graphics type='dbus' p2p='yes'/></devices>");
+        let mut now = old.clone();
+        now.set_graphics_kind(&place, &GraphicsType::Spice);
+        let after = now.clone();
+        now.device_mut(&place).unwrap().set("@passwd", Some("x"));
+        now.add_device(Element::parse("<redirdev bus='usb' type='spicevmc'/>").unwrap());
+        now.add_device(Element::parse("<rng model='virtio'/>").unwrap());
+        let mut plain = now.clone();
+        plain.set_graphics_kind(&place, &GraphicsType::DBus);
+        let result = go_back(&old, &after, &now, &plain);
+        let left: Vec<_> = result.devices().map(Element::name).collect();
+        assert_eq!(left, ["graphics", "rng"]);
+        assert_eq!(result.device(&place), old.device(&place));
     }
 }

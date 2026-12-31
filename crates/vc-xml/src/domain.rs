@@ -7,8 +7,8 @@ use crate::app_data::AppData;
 use crate::character::{CharDevice, console_of};
 use crate::device::{
     Audio, Channel, Controller, ControllerType, DEVICE_ORDER, Disk, DiskBus, DiskDevice,
-    Filesystem, Graphics, GraphicsType, HostDevice, Interface, MemoryBalloon, Rng, Tpm,
-    VNC_PASSWORD, Video, Watchdog, WatchdogAction, random_serial,
+    Filesystem, FilesystemDriver, Graphics, GraphicsType, HostDevice, Interface, MemoryBalloon,
+    Rng, Tpm, VNC_PASSWORD, Video, Watchdog, WatchdogAction, random_serial,
 };
 use crate::fields::document;
 use crate::tree::{Element, XmlError};
@@ -118,6 +118,7 @@ document! {
     DomainDef root "domain"
         also "currentMemory" "vcpu" "vcpu@current" "metadata" "os@firmware"
              "os/firmware/feature@name" "os/firmware/feature@enabled"
+             "os/nvram" "os/nvram/source@file" "os/nvram/source@dev"
              "os/loader" "os/loader@type" "os/loader@secure" "os/boot@dev"
              "cpu@mode" "cpu@match" "cpu/model" "memoryBacking/source@type"
              "memoryBacking/access@mode" "devices";
@@ -135,8 +136,6 @@ document! {
     /// The firmware image. libvirt picks it when the firmware is UEFI.
     loader / set_loader: str "os/loader";
     loader_read_only / set_loader_read_only: yes_no "os/loader@readonly";
-    /// The file with the VM's UEFI settings.
-    nvram / set_nvram: str "os/nvram";
     /// What a new `nvram` file starts as.
     nvram_template / set_nvram_template: str "os/nvram@template";
     boot_menu / set_boot_menu: yes_no "os/bootmenu@enable";
@@ -269,7 +268,9 @@ impl DomainDef {
             disk.set_serial(None);
         }
         self.add_controller(&bus);
-        self.add_device(disk.0)
+        let place = self.add_device(disk.0);
+        self.fit_scsi_addresses();
+        place
     }
 
     /// Moves a disk to another bus, where it gets a new name and loses the
@@ -296,6 +297,101 @@ impl DomainDef {
             disk.set_serial(None);
         }
         self.add_controller(&bus);
+        self.fit_scsi_addresses();
+    }
+
+    /// Gives a controller for disks another model. For USB, there is
+    /// `set_usb_model`.
+    pub fn set_controller_model(&mut self, controller: &DeviceRef, model: Option<&str>) {
+        if let Some(element) = self.device_mut(controller) {
+            Controller(element).change_model(model);
+            self.fit_scsi_addresses();
+        }
+    }
+
+    /// Gives the disks on SCSI controllers a place that the model has. libvirt
+    /// only counts the units up, and refuses or passes on what does not work.
+    pub fn fit_scsi_addresses(&mut self) {
+        let controllers: Vec<_> = self
+            .controllers()
+            .filter(|controller| controller.kind() == Some(ControllerType::Scsi))
+            .filter_map(|controller| {
+                let has_targets = match controller.model() {
+                    Some("lsisas1068" | "vmpvscsi") => true,
+                    // The default can be this one.
+                    Some("lsilogic") | None => false,
+                    // They work with both.
+                    Some(_) => return None,
+                };
+                Some((controller.index().unwrap_or(0), has_targets))
+            })
+            .collect();
+        for (index, has_targets) in controllers {
+            self.fit_addresses_on(index, has_targets);
+        }
+    }
+
+    /// With `has_targets`, each disk gets a target of its own, and otherwise a
+    /// unit. The disks that are right already stay where they are.
+    fn fit_addresses_on(&mut self, index: u32, has_targets: bool) {
+        let number =
+            |device: &Element, path: &str| -> Option<u32> { device.get(path)?.parse().ok() };
+        let is_here = |device: &Element| number(device, "address@controller").unwrap_or(0) == index;
+        // The number that tells the devices apart, if the other one is 0.
+        let own_number = |device: &Element| {
+            let target = number(device, "address@target").unwrap_or(0);
+            let unit = number(device, "address@unit").unwrap_or(0);
+            match (has_targets, device.find("address")) {
+                (true, Some(_)) => (unit == 0).then_some(target),
+                (false, Some(_)) => (target == 0).then_some(unit),
+                (true, None) => None,
+                // libvirt takes the unit from the name.
+                (false, None) => Disk(device).target().and_then(|name| {
+                    (0..16).find(|unit| name == format!("sd{}", letters(*unit as usize)))
+                }),
+            }
+        };
+        let is_disk =
+            |device: &Element| device.name() == "disk" && Disk(device).bus() == Some(DiskBus::Scsi);
+        let mut taken: Vec<u32> = self
+            .devices()
+            .filter(|device| {
+                device.name() == "hostdev" && device.get("address@type") == Some("drive")
+            })
+            .filter(|device| is_here(device))
+            .filter_map(own_number)
+            .collect();
+        let mut wrong = Vec::new();
+        for (place, disk) in self.device_refs() {
+            if !is_disk(disk) || !is_here(disk) {
+                continue;
+            }
+            match own_number(disk) {
+                Some(number) if !taken.contains(&number) => taken.push(number),
+                // libvirt finds a place for it.
+                _ if !has_targets && disk.find("address").is_none() => {}
+                _ => wrong.push(place),
+            }
+        }
+        for place in wrong {
+            // The controller itself has the seventh one.
+            let free = (0..).find(|number| *number != 7 && !taken.contains(number));
+            let (Some(free), Some(disk)) = (free, self.device_mut(&place)) else {
+                continue;
+            };
+            taken.push(free);
+            let (target, unit) = if has_targets { (free, 0) } else { (0, free) };
+            disk.remove("address");
+            for (path, value) in [
+                ("address@type", "drive".to_owned()),
+                ("address@controller", index.to_string()),
+                ("address@bus", "0".to_owned()),
+                ("address@target", target.to_string()),
+                ("address@unit", unit.to_string()),
+            ] {
+                disk.set(path, Some(&value));
+            }
+        }
     }
 
     // USB
@@ -360,19 +456,31 @@ impl DomainDef {
         if *kind != GraphicsType::Vnc && new.listen_type() != Some("address") {
             new.set_gl(old.gl());
         }
+        // Without sound from a display, nobody chose that there is none.
+        let can_have_sound = matches!(old.kind(), Some(GraphicsType::Spice | GraphicsType::DBus));
+        let is_silent = self.audios().all(|audio| {
+            let kind = audio.element().attribute("type");
+            kind.is_none_or(|kind| kind == "none")
+        });
         self.replace_device(place, new.0);
-        self.fit_to_displays(true);
+        self.fit_to_displays(true, is_silent && !can_have_sound);
     }
 
     pub fn remove_graphics(&mut self, place: &DeviceRef) {
         self.remove_device(place);
-        self.fit_to_displays(false);
+        self.fit_displays();
+    }
+
+    /// Corrects what needs a kind of display that is not there.
+    pub fn fit_displays(&mut self) {
+        self.fit_to_displays(false, false);
     }
 
     /// A VM does not start if its clipboard, sound or USB redirection needs a
     /// kind of display that it does not have. With `is_new`, a display gets the
-    /// clipboard and the sound if nothing has them.
-    fn fit_to_displays(&mut self, is_new: bool) {
+    /// clipboard if nothing has it, and with `needs_sound` the outputs without
+    /// sound.
+    fn fit_to_displays(&mut self, is_new: bool, needs_sound: bool) {
         let has = |kind| self.graphics_types().contains(&kind);
         let (has_spice, has_dbus) = (has("spice"), has("dbus"));
         let (sound, agent) = match (has_spice, has_dbus) {
@@ -390,7 +498,7 @@ impl DomainDef {
                 let fits = match kind {
                     "spice" => has_spice,
                     "dbus" => has_dbus,
-                    "none" => !is_new,
+                    "none" => !needs_sound,
                     _ => true,
                 };
                 if !fits {
@@ -640,6 +748,22 @@ impl DomainDef {
         }
     }
 
+    /// Adds what devices need that got their own choice while `other` had it
+    /// for another device. See `go_back`.
+    pub(crate) fn keep_what_others_need(&mut self, other: &Self) {
+        let buses: Vec<_> = self.disks().filter_map(|disk| disk.bus()).collect();
+        for bus in buses {
+            self.add_controller(&bus);
+        }
+        let has_virtiofs = self
+            .filesystems()
+            .any(|folder| folder.driver() == FilesystemDriver::Virtiofs);
+        if has_virtiofs && other.shared_memory() && !self.shared_memory() {
+            self.set_shared_memory(true);
+        }
+        self.fit_scsi_addresses();
+    }
+
     /// The first name on `bus` that no disk has yet, such as `vdb`.
     pub fn free_target(&self, bus: &DiskBus) -> String {
         let name = |index| match bus {
@@ -685,13 +809,38 @@ impl DomainDef {
         }
     }
 
+    /// The file with the VM's UEFI settings.
+    pub fn nvram(&self) -> Option<&str> {
+        let nvram = self.element().find("os/nvram")?;
+        match nvram.find("source") {
+            Some(source) => source.attribute("file"),
+            None => nvram.get(""),
+        }
+    }
+
+    /// The disk or partition of the host that is there in place of a file.
+    pub fn nvram_device(&self) -> Option<&str> {
+        self.element().get("os/nvram/source@dev")
+    }
+
+    /// Keeps the way in which the file is written.
+    pub fn set_nvram(&mut self, path: &str) {
+        let nvram = self.element_mut().find_or_add("os/nvram");
+        let place = if nvram.find("source").is_some() {
+            "source@file"
+        } else {
+            ""
+        };
+        nvram.set(place, Some(path));
+    }
+
     /// Lets libvirt find the right firmware image. The VM gets new UEFI
     /// settings, because the old ones can have the wrong keys.
     pub fn set_firmware(&mut self, firmware: Firmware) {
         if self.firmware() == Some(firmware) {
             return;
         }
-        let new_nvram = self.nvram().and_then(next_file);
+        let new_nvram = self.nvram().and_then(new_nvram_file);
         let os = self.top_level("os");
         // libvirt stores the image it found here, and would keep using it.
         for name in ["firmware", "loader", "nvram"] {
@@ -722,9 +871,9 @@ impl DomainDef {
     /// Starts over with new UEFI settings, in a new file. The old file stays,
     /// because only the host can delete it. Returns whether there is one.
     pub fn reset_nvram(&mut self) -> bool {
-        let new = self.nvram().and_then(next_file);
+        let new = self.nvram().and_then(new_nvram_file);
         if let Some(path) = &new {
-            self.set_nvram(Some(path));
+            self.set_nvram(path);
         }
         new.is_some()
     }
@@ -1394,19 +1543,29 @@ fn boot_class(device: &Element) -> Option<BootClass> {
     }
 }
 
-/// `web_VARS.fd` → `web_VARS-2.fd` → `web_VARS-3.fd`.
-fn next_file(path: &str) -> Option<String> {
+/// `web_VARS.fd` → `web_VARS-1A2B3C4D.fd`, with another number each time. Only
+/// the host knows which files exist, and libvirt would use an old one as it is.
+/// `None` without a folder.
+pub fn new_nvram_file(path: &str) -> Option<String> {
     let name = path.rfind('/')? + 1;
     let (stem, extension) = match path[name..].rfind('.') {
         Some(dot) if dot > 0 => path.split_at(name + dot),
         _ => (path, ""),
     };
-    let (base, number) = stem
+    let is_number = |text: &str| {
+        let is_random = text.len() == 8
+            && text
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'A'..=b'F'));
+        // Older versions of this app counted.
+        is_random || text.parse::<u32>().is_ok_and(|number| number > 1)
+    };
+    let base = stem
         .rsplit_once('-')
-        .and_then(|(base, number)| Some((base, number.parse::<u32>().ok()?)))
-        .filter(|(base, number)| base.len() > name && *number > 1)
-        .unwrap_or((stem, 1));
-    Some(format!("{base}-{}{extension}", number.checked_add(1)?))
+        .filter(|(base, number)| base.len() > name && is_number(number))
+        .map_or(stem, |(base, _)| base);
+    let number = random_serial();
+    Some(format!("{base}-{}{extension}", &number[..8]))
 }
 
 fn bus_prefix(bus: &DiskBus) -> &'static str {
@@ -1449,7 +1608,7 @@ fn letters(mut index: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::device::{DiskFormat, DiskSource, NicModel, NicSource};
+    use crate::device::{DiskFormat, DiskSource, NicModel, NicSource, VideoModel};
 
     const XML: &str = r#"<domain type='kvm' id='1'>
   <name>fedora</name>
@@ -1467,27 +1626,52 @@ mod tests {
   </devices>
 </domain>"#;
 
+    /// The name without its random number.
+    fn stem(path: &str) -> &str {
+        let (stem, rest) = path.rsplit_once('-').unwrap();
+        assert_eq!(rest.trim_end_matches(".fd").len(), 8, "{path}");
+        stem
+    }
+
     #[test]
     fn new_uefi_settings_get_a_new_file() {
-        assert_eq!(next_file("/a/web_VARS.fd").unwrap(), "/a/web_VARS-2.fd");
-        assert_eq!(next_file("/a/web_VARS-2.fd").unwrap(), "/a/web_VARS-3.fd");
-        assert_eq!(next_file("/a.b/web-1").unwrap(), "/a.b/web-1-2");
-        assert_eq!(next_file("relative"), None);
+        for (old, new) in [
+            ("/a/web_VARS.fd", "/a/web_VARS"),
+            ("/a/web_VARS-2.fd", "/a/web_VARS"),
+            ("/a/web_VARS-0A1B2C3D.fd", "/a/web_VARS"),
+            ("/a.b/web-1", "/a.b/web-1"),
+        ] {
+            assert_eq!(stem(&new_nvram_file(old).unwrap()), new);
+        }
+        // An old file can have any number that was used before.
+        let new = || new_nvram_file("/a/web_VARS.fd");
+        assert_ne!(new(), new());
+        assert_eq!(new_nvram_file("relative"), None);
 
         let mut vm = domain(
             "<os firmware='efi'><type>hvm</type><loader>/x.fd</loader>\
              <nvram template='/t.fd'>/a/web_VARS.fd</nvram></os>",
         );
         assert!(vm.reset_nvram());
-        assert_eq!(vm.nvram(), Some("/a/web_VARS-2.fd"));
+        let first = vm.nvram().unwrap().to_owned();
+        assert_eq!(stem(&first), "/a/web_VARS");
         assert_eq!(vm.nvram_template(), Some("/t.fd"));
         // The new firmware can need another template.
         vm.set_firmware(Firmware::Uefi { secure_boot: true });
-        assert_eq!(vm.nvram(), Some("/a/web_VARS-3.fd"));
+        assert_eq!(stem(vm.nvram().unwrap()), "/a/web_VARS");
+        assert_ne!(vm.nvram(), Some(first.as_str()));
         assert_eq!((vm.nvram_template(), vm.loader()), (None, None));
         vm.set_firmware(Firmware::Bios);
         assert_eq!(vm.nvram(), None);
         assert!(!vm.reset_nvram());
+
+        // The other way to write it.
+        let mut vm = domain("<os><nvram type='file'><source file='/a/web_VARS.fd'/></nvram></os>");
+        assert!(vm.reset_nvram());
+        let new = vm.nvram().unwrap();
+        assert_eq!(stem(new), "/a/web_VARS");
+        assert_eq!(vm.element().get("os/nvram/source@file"), Some(new));
+        assert_eq!(vm.element().get("os/nvram"), None);
     }
 
     fn domain(inside: &str) -> DomainDef {
@@ -1880,6 +2064,35 @@ mod tests {
     }
 
     #[test]
+    fn a_muted_output_stays_silent() {
+        let place = DeviceRef::new("graphics", 0);
+        let sound = |domain: &DomainDef| -> Vec<String> {
+            let kinds = domain.audios().map(|audio| audio.0.get("@type"));
+            kinds.flatten().map(str::to_owned).collect()
+        };
+        let vm = |kind: &str, audio: &str| {
+            domain(&format!(
+                "<devices><graphics type='{kind}'/>{audio}</devices>"
+            ))
+        };
+        let muted = "<audio id='1' type='none'/>";
+        let mut spice = vm("spice", muted);
+        spice.set_graphics_kind(&place, &GraphicsType::DBus);
+        assert_eq!(sound(&spice), ["none"]);
+        let mut both = vm("spice", &format!("{muted}<audio id='2' type='spice'/>"));
+        both.set_graphics_kind(&place, &GraphicsType::DBus);
+        assert_eq!(sound(&both), ["none", "dbus"]);
+        // The other output has the sound already.
+        let mut host = vm("vnc", &format!("{muted}<audio id='2' type='pipewire'/>"));
+        host.set_graphics_kind(&place, &GraphicsType::Spice);
+        assert_eq!(sound(&host), ["none", "pipewire"]);
+        // VNC has no sound that anybody could turn off.
+        let mut vnc = vm("vnc", muted);
+        vnc.set_graphics_kind(&place, &GraphicsType::Spice);
+        assert_eq!(sound(&vnc), ["spice"]);
+    }
+
+    #[test]
     fn disks_get_free_names_and_the_right_controller() {
         let mut domain = domain("");
         let new = |bus| Disk::new(DiskDevice::Disk, bus, DiskFormat::Qcow2);
@@ -1908,6 +2121,70 @@ mod tests {
         domain.remove_device(&first);
         assert_eq!(domain.disks().next().unwrap().target(), Some("vdb"));
         assert_eq!(domain.free_target(&DiskBus::Virtio), "vda");
+    }
+
+    #[test]
+    fn the_main_graphics_card_stays_the_main_one() {
+        let mut vm = domain(
+            "<devices><video><model type='virtio'/></video>\
+             <video><model type='virtio' heads='2'/></video></devices>",
+        );
+        let set = |vm: &mut DomainDef, index, model| {
+            vm.videos_mut().nth(index).unwrap().set_model(&model);
+        };
+        let primary = |vm: &DomainDef| vm.videos().map(|it| it.primary()).collect::<Vec<_>>();
+        set(&mut vm, 0, VideoModel::Bochs);
+        assert_eq!(primary(&vm), [None, None], "nobody chose one");
+        vm.set_main_video(1);
+        for model in [VideoModel::Qxl, VideoModel::Vga] {
+            set(&mut vm, 1, model);
+            assert_eq!(primary(&vm), [None, Some(true)]);
+            assert_eq!(vm.main_video(), 1);
+        }
+    }
+
+    #[test]
+    fn scsi_disks_get_places_that_the_controller_has() {
+        let mut vm = domain("");
+        let new = |bus| Disk::new(DiskDevice::Disk, bus, DiskFormat::Qcow2);
+        vm.add_disk(new(DiskBus::Sata));
+        for _ in 0..2 {
+            vm.add_disk(new(DiskBus::Scsi));
+        }
+        let places = |vm: &DomainDef| -> Vec<_> {
+            let scsi = vm.disks().filter(|disk| disk.bus() == Some(DiskBus::Scsi));
+            let place = |disk: Disk<&Element>| {
+                let number = |name| disk.element().get(&format!("address@{name}"))?.parse().ok();
+                Some((number("target")?, number("unit")?))
+            };
+            scsi.map(place).collect::<Vec<Option<(u32, u32)>>>()
+        };
+        assert_eq!(places(&vm), [None, None], "libvirt picks them");
+        let mut controllers = vm.device_refs();
+        let is_scsi = |device: &Element| device.get("@type") == Some("scsi");
+        let controller = controllers.find(|(_, it)| is_scsi(it)).unwrap().0;
+        drop(controllers);
+
+        vm.set_controller_model(&controller, Some("vmpvscsi"));
+        assert_eq!(places(&vm), [Some((0, 0)), Some((1, 0))]);
+        // One that comes later.
+        vm.add_disk(new(DiskBus::Scsi));
+        let sata = DeviceRef::new("disk", 0);
+        vm.set_disk_bus(&sata, DiskBus::Scsi);
+        let targets = [3, 0, 1, 2].map(|target| Some((target, 0)));
+        assert_eq!(places(&vm), targets);
+        vm.set_controller_model(&controller, Some("lsisas1068"));
+        assert_eq!(places(&vm), targets, "they are right already");
+        vm.set_controller_model(&controller, Some("virtio-scsi"));
+        assert_eq!(places(&vm), targets, "it works with both");
+        // This one has no targets.
+        vm.set_controller_model(&controller, Some("lsilogic"));
+        let units = [1, 0, 2, 3].map(|unit| Some((0, unit)));
+        assert_eq!(places(&vm), units);
+
+        // As libvirt stores them.
+        vm.set_controller_model(&controller, Some("vmpvscsi"));
+        assert!(places(&vm).iter().flatten().all(|(_, unit)| *unit == 0));
     }
 
     #[test]
@@ -2054,11 +2331,11 @@ mod tests {
         assert_eq!(domain.firmware(), Some(uefi));
         assert_eq!(domain.loader(), None);
         // The old file has keys that turn Secure Boot on.
-        assert_eq!(domain.nvram(), Some("/a_VARS-2.fd"));
+        assert_eq!(stem(domain.nvram().unwrap()), "/a_VARS");
         assert_eq!(domain.nvram_template(), None);
         domain.set_firmware(Firmware::UefiWithoutKeys);
         assert_eq!(domain.firmware(), Some(Firmware::UefiWithoutKeys));
-        assert_eq!(domain.nvram(), Some("/a_VARS-3.fd"));
+        assert_eq!(stem(domain.nvram().unwrap()), "/a_VARS");
         domain.set_firmware(Firmware::Bios);
         assert_eq!(
             domain.element().find("os").unwrap().to_string(),

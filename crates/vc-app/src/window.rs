@@ -52,11 +52,22 @@ pub fn new_detached(
 ) -> gtk::Window {
     let window = around(app, view);
     window.set_default_size(width.max(640), height.max(480));
-    window.connect_close_request(|_| {
-        let step = Step::new("app.close-window", N_("Close the window of a tab"));
-        step.run(|| tracing::info!("window closed"));
-        glib::Propagation::Proceed
-    });
+    window.connect_close_request(glib::clone!(
+        #[weak]
+        view,
+        #[upgrade_or]
+        glib::Propagation::Proceed,
+        move |window| {
+            let step = Step::new("app.close-window", N_("Close the window of a tab"));
+            step.run(|| {
+                let asks = view.asks_about_notes(Some(window.clone().upcast()));
+                if !asks {
+                    tracing::info!("window closed");
+                }
+                asks.into()
+            })
+        }
+    ));
     window.upcast()
 }
 
