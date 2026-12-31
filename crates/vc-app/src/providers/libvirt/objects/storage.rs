@@ -31,7 +31,7 @@ use crate::{errors, format};
 const INTERVAL: Duration = Duration::from_secs(3);
 /// Reading a slow pool may take up at most one part in this many of the time.
 const SHARE: u32 = 10;
-const POOLS_WIDTH: i32 = 232;
+const POOLS_WIDTH: i32 = 184;
 
 /// A line of the table.
 #[derive(Clone, Debug, PartialEq)]
@@ -504,9 +504,15 @@ impl VcStoragePage {
     }
 
     fn new_table(&self) -> Table<Row> {
-        let table: Table<Row> = Table::new(&gettext("Volumes"), |row| row.volume.name());
+        // Images are below the one that they are based on.
+        let table: Table<Row> = Table::new_tree(
+            &gettext("Volumes"),
+            |row| row.volume.name(),
+            |row| row.volume.base.as_deref(),
+        );
         table.view.add_css_class("dense");
         let name = table.column(
+            "name",
             &gettext("Name"),
             |cell, row| {
                 let icon = gtk::Image::from_icon_name(role_icon(row.volume.role));
@@ -525,11 +531,13 @@ impl VcStoragePage {
         );
         name.set_expand(true);
         table.column(
+            "type",
             &gettext("Type"),
             |cell, row| cell.append(&short_text(&role_name(row.volume.role))),
             |a, b| role_name(a.volume.role).cmp(&role_name(b.volume.role)),
         );
         table.column(
+            "format",
             &gettext("Format"),
             |cell, row| {
                 let format = row.volume.definition.format();
@@ -547,6 +555,7 @@ impl VcStoragePage {
             label
         };
         table.column(
+            "capacity",
             &gettext("Capacity"),
             move |cell, row| cell.append(&size(row.volume.definition.capacity())),
             |a, b| {
@@ -555,6 +564,7 @@ impl VcStoragePage {
             },
         );
         table.column(
+            "on-disk",
             &gettext("On Disk"),
             move |cell, row| cell.append(&size(row.volume.definition.allocation())),
             |a, b| {
@@ -562,7 +572,7 @@ impl VcStoragePage {
                 allocation(a).cmp(&allocation(b))
             },
         );
-        table.column(&gettext("Used By"), fill_users, |a, b| {
+        table.column("used-by", &gettext("Used By"), fill_users, |a, b| {
             users_order(a).cmp(&users_order(b))
         });
         table.menu_column(
@@ -574,6 +584,7 @@ impl VcStoragePage {
                 move |row| page.volume_menu(&row.volume)
             ),
         );
+        table.keep_columns("volume-columns");
         table
     }
 

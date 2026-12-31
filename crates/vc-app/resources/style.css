@@ -84,6 +84,11 @@ row.read-only .suffixes {
 .object-table > listview > row > cell:first-child,
 .object-table > header > button:first-child { padding-left: 14px; }
 
+/* The lines that can be dragged. */
+.object-table > header > button:not(:last-child) {
+  border-right: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+}
+
 /* With many columns. */
 .object-table.dense label { font-size: 0.9em; }
 .object-table.dense > listview > row > cell:not(:first-child),

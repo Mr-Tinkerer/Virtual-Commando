@@ -21,7 +21,7 @@ use super::network_changes::{Section, Setting, address, addresses, restore};
 use super::network_editor::VcNetworkEditor;
 use super::networks::{mode_name, mode_text, subnets};
 use super::table::{Table, code, icon_button, short_text, text};
-use super::{CheckedRow, call, network_dialogs, read_only_row, vms_by_card, vms_on};
+use super::{CheckedRow, call, name_problem, network_dialogs, read_only_row, vms_by_card};
 use crate::library::VcVm;
 use crate::logging::steps;
 use crate::widgets::{VcOsTile, while_mapped};
@@ -92,6 +92,22 @@ impl Form {
     fn overview(&mut self, editor: &VcNetworkEditor) {
         let definition = editor.draft();
         let group = self.group("");
+        if editor.is_new() {
+            let row = CheckedRow::new(&gettext("Name"));
+            row.row.set_text(definition.name().unwrap_or_default());
+            connect_text(editor, &row);
+            group.add(&row.row);
+            let networks = editor.page().networks().into_iter();
+            let taken: Vec<String> = networks.map(|network| network.name).collect();
+            self.tries.push(Box::new(move |editor| {
+                let name = row.text();
+                let problem = name_problem(&name, &taken);
+                if problem.is_none() {
+                    editor.set_name(&name);
+                }
+                row.show_problem(problem.as_deref())
+            }));
+        }
         let mode = definition.forward_mode();
         if matches!(mode, None | Some(ForwardMode::Nat)) {
             let row = network_dialogs::mode_row();
@@ -131,31 +147,6 @@ impl Form {
             if let Some(value) = value {
                 group.add(&read_only_row(&title, value));
             }
-        }
-
-        let used_by = self.group(&gettext("Used By"));
-        let users = vms_on(editor.page().connection(), &editor.state().name);
-        for (vm, runs) in &users {
-            let tile = VcOsTile::default();
-            tile.set_vm(vm);
-            let row = adw::ActionRow::builder()
-                .use_markup(false)
-                .title(vm.display_name())
-                .subtitle(if *runs {
-                    gettext("Connected now")
-                } else {
-                    gettext("Not running")
-                })
-                .build();
-            row.add_prefix(&tile);
-            used_by.add(&row);
-        }
-        if users.is_empty() {
-            let row = adw::ActionRow::builder()
-                .title(gettext("No virtual machine uses this network"))
-                .css_classes(["dimmed"])
-                .build();
-            used_by.add(&row);
         }
     }
 
@@ -257,7 +248,9 @@ impl Form {
             let text = gettext("DHCP needs a subnet. Turn on IPv4 or IPv6 for this network first.");
             self.group("").add(&note(&text));
         }
-        self.page.add(&editor.leases().group);
+        if !editor.is_new() {
+            self.page.add(&editor.leases().group);
+        }
     }
 
     fn ranges(
@@ -430,10 +423,7 @@ fn use_family(editor: &VcNetworkEditor, family: &AddressFamily, is_on: bool) {
     } else if had_it {
         editor.change(|network| restore(&stored, network, &Setting::Subnet(family.clone())));
     } else if *family == AddressFamily::Ipv6 {
-        // Nobody else has the same one, if it is random.
-        let part = |max: i32| glib::random_int_range(0, max);
-        let (a, b, c) = (part(0x100), part(0x10000), part(0x10000));
-        let subnet = Subnet::parse(&format!("fd{a:02x}:{b:x}:{c:x}::/64"));
+        let subnet = network_dialogs::random_subnet();
         editor.change(|network| {
             if let Some(subnet) = subnet {
                 add_subnet(network, subnet);
@@ -626,6 +616,7 @@ impl Leases {
     pub fn new(editor: &VcNetworkEditor) -> Rc<Self> {
         let table: Table<LeaseRow> = Table::new(&gettext("Active leases"), |row| &row.key);
         let guest = table.column(
+            "guest",
             &gettext("Guest"),
             |cell, row| {
                 if let Some(vm) = &row.vm {
@@ -641,6 +632,7 @@ impl Leases {
         );
         guest.set_expand(true);
         table.column(
+            "address",
             &gettext("IP Address"),
             |cell, row| {
                 let address = code(&row.address.to_string());
@@ -650,6 +642,7 @@ impl Leases {
             |a, b| a.address.cmp(&b.address),
         );
         table.column(
+            "mac",
             "MAC",
             |cell, row| {
                 cell.append(&code(&row.mac));
@@ -657,6 +650,7 @@ impl Leases {
             |a, b| a.mac.to_lowercase().cmp(&b.mac.to_lowercase()),
         );
         table.column(
+            "expires",
             &gettext("Expires"),
             |cell, row| cell.append(&short_text(&row.expires)),
             |a, b| a.until.cmp(&b.until),

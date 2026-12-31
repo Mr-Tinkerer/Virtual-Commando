@@ -22,10 +22,12 @@ use super::{Frame, call, confirm, heading, names, network_dialogs, toast, vms_on
 use crate::errors;
 use crate::library::{VcConnection, VcVm, watch};
 use crate::logging::steps::{self, N_, Step};
-use crate::widgets::while_mapped;
+use crate::widgets::{VcOsTile, while_mapped};
 
 /// Everything but autostart has events.
 const INTERVAL: Duration = Duration::from_secs(10);
+/// The list of VMs at the bottom scrolls if it is higher.
+const USERS_HEIGHT: i32 = 200;
 
 /// A line of the table.
 #[derive(Clone, Debug, PartialEq)]
@@ -51,6 +53,12 @@ mod imp {
         pub read_again: Cell<bool>,
         /// The settings that are open.
         pub editor: glib::WeakRef<VcNetworkEditor>,
+        /// The UUID of a new network that gets selected when it is in the table.
+        pub wanted: RefCell<Option<String>>,
+        /// Who uses the selected network.
+        pub users_title: gtk::Label,
+        pub users: gtk::ListBox,
+        pub users_shown: RefCell<Option<Vec<(VcVm, bool)>>>,
     }
 
     #[glib::object_subclass]
@@ -131,9 +139,7 @@ impl VcNetworksPage {
         watch(connection, "changed", &page, Self::read);
         // Who uses a network can change.
         watch(connection, "vms-changed", &page, |page| {
-            if let Some(editor) = page.editor() {
-                editor.vms_changed();
-            }
+            page.show_users();
         });
         while_mapped(&page, INTERVAL, Self::read);
         page
@@ -206,6 +212,11 @@ impl VcNetworksPage {
             actions.add_action(&action);
         };
         add("settings", Self::open_settings);
+        add("clone", |page, network| {
+            let step = Step::new("network.open-clone", N_("Open Clone Network"));
+            step.target(&network.name)
+                .run(|| network_dialogs::clone(page, network));
+        });
         add("start", Self::start);
         add("stop", Self::stop);
         add("restart", Self::restart);
@@ -230,8 +241,13 @@ impl VcNetworksPage {
         content.append(&scrolled);
         let content = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
             .child(&content)
             .build();
+        let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        page.append(&content);
+        page.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        page.append(&self.new_users_part());
         let add = self.new_add_button();
         add.set_halign(gtk::Align::Center);
         add.set_css_classes(&["pill", "suggested-action"]);
@@ -243,14 +259,115 @@ impl VcNetworksPage {
             ))
             .child(&add)
             .build();
-        let frame = Frame::new(self.connection(), content.upcast_ref(), &empty);
+        let frame = Frame::new(self.connection(), page.upcast_ref(), &empty);
         self.set_child(Some(&frame.root));
         let _ = imp.frame.set(frame);
+    }
+
+    /// The VMs of the selected network, at the bottom of the page.
+    fn new_users_part(&self) -> gtk::Box {
+        let imp = self.imp();
+        let (title, list) = (&imp.users_title, &imp.users);
+        title.set_xalign(0.0);
+        title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        title.add_css_class("heading");
+        list.set_selection_mode(gtk::SelectionMode::None);
+        list.set_css_classes(&["boxed-list"]);
+        list.set_valign(gtk::Align::Start);
+        let label = gettext("Virtual machines that use the selected network");
+        list.update_property(&[gtk::accessible::Property::Label(&label)]);
+        // The shadow of the list needs some space.
+        let inner = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .margin_top(2)
+            .margin_bottom(18)
+            .margin_start(24)
+            .margin_end(24)
+            .build();
+        inner.append(list);
+        let scrolled = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .max_content_height(USERS_HEIGHT)
+            .child(&inner)
+            .build();
+        title.set_margin_top(12);
+        title.set_margin_start(24);
+        title.set_margin_end(24);
+        let part = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        part.append(title);
+        part.append(&scrolled);
+        part
+    }
+
+    fn show_users(&self) {
+        let imp = self.imp();
+        let Some(network) = self.table().selected().map(|row| row.network) else {
+            return;
+        };
+        let title = gettext("Virtual Machines on “{name}”").replace("{name}", &network.name);
+        imp.users_title.set_label(&title);
+        let users = vms_on(self.connection(), &network.name);
+        if imp.users_shown.borrow().as_ref() == Some(&users) {
+            return;
+        }
+        imp.users.remove_all();
+        for (vm, runs) in &users {
+            let tile = VcOsTile::default();
+            tile.set_vm(vm);
+            let name = text(&vm.display_name());
+            name.set_hexpand(true);
+            let state = short_text(&if *runs {
+                gettext("Connected now")
+            } else {
+                gettext("Not running")
+            });
+            state.add_css_class("dimmed");
+            let line = gtk::Box::builder()
+                .spacing(12)
+                .margin_top(8)
+                .margin_bottom(8)
+                .margin_start(12)
+                .margin_end(12)
+                .build();
+            line.append(&tile);
+            line.append(&name);
+            line.append(&state);
+            let row = gtk::ListBoxRow::builder()
+                .child(&line)
+                .activatable(false)
+                .build();
+            imp.users.append(&row);
+        }
+        if users.is_empty() {
+            let empty = gtk::Label::builder()
+                .label(gettext("No virtual machine uses this network"))
+                .xalign(0.0)
+                .margin_top(12)
+                .margin_bottom(12)
+                .margin_start(12)
+                .margin_end(12)
+                .css_classes(["dimmed"])
+                .build();
+            let row = gtk::ListBoxRow::builder()
+                .child(&empty)
+                .activatable(false)
+                .build();
+            imp.users.append(&row);
+        }
+        imp.users_shown.replace(Some(users));
+    }
+
+    /// Selects a new network as soon as the page knows it.
+    pub fn show_next(&self, uuid: String) {
+        self.imp().wanted.replace(Some(uuid));
+        self.read();
     }
 
     fn new_table(&self) -> Table<Row> {
         let table: Table<Row> = Table::new(&gettext("Virtual networks"), |row| &row.network.uuid);
         let name = table.column(
+            "name",
             &gettext("Name"),
             |cell, row| {
                 cell.append(&dot(row.network.active));
@@ -274,6 +391,7 @@ impl VcNetworksPage {
         );
         name.set_expand(true);
         table.column(
+            "mode",
             &gettext("Mode"),
             |cell, row| {
                 let mode = row.network.definition.forward_mode();
@@ -285,11 +403,13 @@ impl VcNetworksPage {
             },
         );
         table.column(
+            "device",
             &gettext("Device"),
             |cell, row| cell.append(&code(&device(&row.network.definition))),
             |a, b| device(&a.network.definition).cmp(&device(&b.network.definition)),
         );
         table.column(
+            "subnet",
             &gettext("Subnet"),
             |cell, row| {
                 let subnets = subnets(&row.network.definition);
@@ -307,6 +427,7 @@ impl VcNetworksPage {
             },
         );
         table.column(
+            "dhcp",
             &gettext("DHCP"),
             |cell, row| {
                 let label = if has_dhcp(&row.network.definition) {
@@ -322,6 +443,7 @@ impl VcNetworksPage {
             },
         );
         table.column(
+            "autostart",
             &gettext("Autostart"),
             glib::clone!(
                 #[weak(rename_to = page)]
@@ -343,6 +465,12 @@ impl VcNetworksPage {
             self,
             move |row| page.open_settings(&row.network)
         ));
+        table.connect_selected(glib::clone!(
+            #[weak(rename_to = page)]
+            self,
+            move || page.show_users()
+        ));
+        table.keep_columns("network-columns");
         table
     }
 
@@ -440,6 +568,12 @@ impl VcNetworksPage {
         });
     }
 
+    /// For a network that does not exist yet.
+    pub fn open_new(&self, network: NetworkState) {
+        let editor = VcNetworkEditor::open_new(self, network);
+        self.imp().editor.set(Some(&editor));
+    }
+
     /// Reads all networks again.
     pub fn read(&self) {
         let imp = self.imp();
@@ -495,6 +629,10 @@ impl VcNetworksPage {
         let running = gettext("{n} running").replace("{n}", &running.to_string());
         imp.summary.set_label(&format!("{all} · {running}"));
         self.table().update(&rows);
+        imp.wanted
+            .borrow_mut()
+            .take_if(|uuid| self.table().select(uuid));
+        self.show_users();
         if let Some(editor) = self.editor() {
             let networks = imp.networks.borrow();
             let uuid = editor.state().uuid;
@@ -680,7 +818,10 @@ fn menu(row: &Row) -> gio::Menu {
     let menu = gio::Menu::new();
     let (is_free, active) = (!row.is_busy, row.network.active);
     let sections = [
-        vec![(gettext("S_ettings…"), "network.settings", true)],
+        vec![
+            (gettext("S_ettings…"), "network.settings", true),
+            (gettext("_Clone…"), "network.clone", true),
+        ],
         vec![
             (gettext("_Start"), "network.start", is_free && !active),
             (gettext("S_top"), "network.stop", is_free && active),

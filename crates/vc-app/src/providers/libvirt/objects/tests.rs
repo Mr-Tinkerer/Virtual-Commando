@@ -12,6 +12,7 @@ use virtual_commando_xml::{DiskFormat, Element, ForwardMode, NetworkAddress};
 
 use super::network_changes::Section;
 use super::network_editor::VcNetworkEditor;
+use super::table::Table;
 use super::*;
 use crate::library::Library;
 use crate::ui_tests::{set_up, settle, texts, wait_until};
@@ -256,7 +257,7 @@ fn the_table_shows_every_network() {
     let editor = page.editor().unwrap();
     wait_until(|| editor.imp().list.is_mapped());
     assert_eq!(editor.state().name, "default");
-    for text in ["Any physical device", "web", "192.168.122.0/24"] {
+    for text in ["Any physical device", "192.168.122.0/24"] {
         wait_until(|| shows(&editor, text));
     }
 
@@ -268,8 +269,20 @@ fn the_table_shows_every_network() {
     editor.close();
     settle();
     assert!(host.window.visible_dialog().is_none());
-    let editor = open(&page, "lab");
-    wait_until(|| shows(&editor, "No virtual machine uses this network"));
+
+    // The users of the selected network are at the bottom.
+    let users = page.imp().users.clone();
+    wait_until(|| shows(&page, "Virtual Machines on “default”"));
+    wait_until(|| shows(&users, "web") && shows(&users, "Connected now"));
+    assert!(page.table().select(&network(&page, "lab").uuid));
+    settle();
+    wait_until(|| shows(&page, "Virtual Machines on “lab”"));
+    wait_until(|| shows(&users, "No virtual machine uses this network"));
+    // It stays selected when something changes.
+    click(&page, "Stop “lab”");
+    wait_until(|| !network(&page, "lab").active);
+    settle();
+    assert_eq!(page.table().selected().unwrap().network.name, "lab");
 }
 
 #[gtk::test]
@@ -565,6 +578,176 @@ fn the_networks_page_goes_away() {
     wait_until(|| weak.0.upgrade().is_none() && weak.1.upgrade().is_none());
 }
 
+#[gtk::test]
+fn a_network_can_be_cloned() {
+    let host = Host::new();
+    let page = host.networks();
+    let clone = |name: &str| {
+        let uuid = network(&page, name).uuid.to_variant();
+        page.activate_action("network.clone", Some(&uuid)).unwrap();
+        wait_until(|| page.editor().is_some_and(|editor| editor.is_mapped()));
+        settle();
+        page.editor().unwrap()
+    };
+    // Nothing is there until Create.
+    let editor = clone("default");
+    assert_eq!(editor.draft().name(), Some("default-2"));
+    assert!(editor.can_close());
+    editor.close();
+    settle();
+    drop(editor);
+    page.read();
+    settle();
+    assert_eq!(page.networks().len(), 2);
+    wait_until(|| page.editor().is_none());
+
+    let editor = clone("default");
+    let name: adw::EntryRow = row(&editor, "Name");
+    name.set_text("lab");
+    assert!(name.has_css_class("error"));
+    assert!(!button(&editor, "_Create").is_sensitive());
+    name.set_text("copy");
+    wait_until(|| shows(&editor, "copy"));
+    let subnet = networks::subnets(&editor.draft())[0];
+    let others = page.networks().into_iter();
+    let mut others = others.flat_map(|network| networks::subnets(&network.definition));
+    assert!(others.all(|other| !other.overlaps(&subnet)));
+    show_view(&editor, Some(Section::Dhcp));
+    show_view(&editor, None);
+    assert!(editor.imp().xml_view.text().contains("<name>copy</name>"));
+    // It asks, because the name would get lost.
+    editor.close();
+    wait_until(|| shows(&host.dialog(), "Create the Network?"));
+    host.accept("_Cancel");
+    click(&editor, "_Create");
+    let new = || page.networks().into_iter().find(|it| it.name == "copy");
+    wait_until(|| new().is_some());
+    settle();
+    let new = new().unwrap();
+    assert!(!new.active);
+    assert_ne!(new.uuid, network(&page, "default").uuid);
+    assert_eq!(networks::subnets(&new.definition), [subnet]);
+    assert_eq!(new.definition.forward_mode(), Some(ForwardMode::Nat));
+    assert_eq!(page.table().selected().unwrap().network.name, "copy");
+    wait_until(|| host.window.visible_dialog().is_none());
+}
+
+/// The names of the visible rows, with one dot for each level.
+fn tree(table: &Table<(&'static str, &'static str)>) -> Vec<String> {
+    let model = table.view.model().unwrap();
+    let rows = model.iter::<glib::Object>().map(Result::unwrap);
+    let rows = rows.map(|row| row.downcast::<gtk::TreeListRow>().unwrap());
+    let texts = rows.map(|row| {
+        let place = find(&table.view, &|it: &gtk::TreeExpander| {
+            it.list_row().as_ref() == Some(&row)
+        });
+        let name = place.map(|place| place.widget_name());
+        ".".repeat(row.depth() as usize) + &name.unwrap_or_default()
+    });
+    texts.collect()
+}
+
+#[gtk::test]
+fn rows_can_be_below_others() {
+    set_up();
+    let table: Table<(&str, &str)> = Table::new_tree(
+        "",
+        |row| row.0,
+        |row| Some(row.1).filter(|it| !it.is_empty()),
+    );
+    let fill = |cell: &gtk::Box, row: &(&str, &str)| cell.append(&table::text(row.0));
+    let name = table.column("name", "Name", fill, |a, b| a.0.cmp(b.0));
+    let window = gtk::Window::builder().child(&table.view).build();
+    window.present();
+    let mut rows = vec![("c", "b"), ("a", ""), ("b", "a"), ("d", "gone"), ("e", "a")];
+    // Two that are based on each other, and one on top of them.
+    rows.extend([("x", "y"), ("y", "x"), ("z", "x")]);
+    table.update(&rows);
+    settle();
+    let all = ["a", ".b", "..c", ".e", "d", "x", ".z", "y"];
+    wait_until(|| tree(&table) == all);
+
+    let model = table.view.model().unwrap();
+    let row = |index| {
+        let row = model.item(index);
+        row.and_downcast::<gtk::TreeListRow>().unwrap()
+    };
+    row(1).set_expanded(false);
+    settle();
+    let closed = ["a", ".b", ".e", "d", "x", ".z", "y"];
+    assert_eq!(tree(&table), closed);
+    // It stays like that when something changes, and also for a new row.
+    table.update(&rows);
+    settle();
+    assert_eq!(tree(&table), closed);
+    rows.push(("f", "b"));
+    table.update(&rows);
+    settle();
+    assert_eq!(tree(&table), closed);
+    table
+        .view
+        .sort_by_column(Some(&name), gtk::SortType::Descending);
+    settle();
+    assert_eq!(tree(&table), ["y", "x", ".z", "d", "a", ".e", ".b"]);
+    row(6).set_expanded(true);
+    settle();
+    assert_eq!(tree(&table)[6..], [".b", "..f", "..c"]);
+    // The base goes away.
+    rows.retain(|row| row.0 != "a");
+    table.update(&rows);
+    settle();
+    let left = ["y", "x", ".z", "e", "d", "b", ".f", ".c"];
+    assert_eq!(tree(&table), left);
+    table.update(&[]);
+    assert_eq!(model.n_items(), 0);
+    window.destroy();
+}
+
+#[gtk::test]
+fn columns_can_be_hidden_and_resized() {
+    let host = Host::new();
+    let page = host.networks();
+    let columns = |page: &VcNetworksPage| {
+        let columns = page.table().view.columns();
+        let columns = columns.iter::<gtk::ColumnViewColumn>();
+        columns.map(Result::unwrap).collect::<Vec<_>>()
+    };
+    let titles = |page: &VcNetworksPage| {
+        let visible = columns(page).into_iter().filter(|it| it.is_visible());
+        let titles = visible.map(|it| it.title().unwrap().to_string());
+        titles.collect::<Vec<_>>()
+    };
+    let all = ["Name", "Mode", "Device", "Subnet", "DHCP", "Autostart", ""];
+    assert_eq!(titles(&page), all);
+    let run = |page: &VcNetworksPage, name: &str| {
+        let action = format!("columns.{name}");
+        page.table().view.activate_action(&action, None).unwrap();
+        settle();
+    };
+    run(&page, "dhcp");
+    // One column has to stay.
+    run(&page, "name");
+    assert_eq!(titles(&page).len(), all.len() - 1);
+    assert!(columns(&page)[0].is_resizable() && columns(&page)[0].expands());
+    columns(&page)[0].set_fixed_width(300);
+    let settings = crate::settings::app();
+    let saved = || settings.value("network-columns").print(false);
+    wait_until(|| saved().contains("300") && saved().contains("dhcp"));
+
+    // The next page starts with that.
+    let next = host.networks();
+    assert_eq!(titles(&next), titles(&page));
+    assert_eq!(columns(&next)[0].fixed_width(), 300);
+    assert!(!columns(&next)[0].expands());
+    run(&next, "reset");
+    wait_until(|| saved() == "{}");
+    for page in [&page, &next] {
+        assert_eq!(titles(page), all);
+        assert_eq!(columns(page)[0].fixed_width(), -1);
+        assert!(columns(page)[0].expands());
+    }
+}
+
 fn all<T: IsA<gtk::Widget>>(widget: &impl IsA<gtk::Widget>, found: &mut Vec<T>) {
     let mut child = widget.first_child();
     while let Some(widget) = child {
@@ -787,6 +970,19 @@ fn new_volumes_have_more_options() {
     let new = new().unwrap().definition;
     assert_eq!(new.backing_path(), Some("/images/old.qcow2"));
     assert_eq!(new.backing_format(), Some(DiskFormat::Qcow2));
+    // It is below that one, which can hide it.
+    settle();
+    let expander = || {
+        find(&page, &|it: &gtk::TreeExpander| {
+            it.widget_name() == "disk.qcow2"
+        })
+    };
+    let parent = expander().unwrap().list_row().unwrap().parent().unwrap();
+    assert!(parent.is_expandable());
+    parent.set_expanded(false);
+    page.read_volumes();
+    settle();
+    assert!(expander().is_none() && shows(&page, "old.qcow2"));
 }
 
 #[gtk::test]

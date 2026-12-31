@@ -301,7 +301,7 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 
 **Done 2026-12-28,** except for the checks with real guests below. What later milestones need to know:
 
-- **The pages** are in `vc-app/src/providers/libvirt/objects/`. `ProviderUi::networks_page` and `storage_page` return an `ObjectPage`: the content and what goes into the header bar. `table.rs` is a table for things that are read again and again, and `FormDialog` is a small form with a check while typing.
+- **The pages** are in `vc-app/src/providers/libvirt/objects/`. `ProviderUi::networks_page` and `storage_page` return an `ObjectPage`: the content and what goes into the header bar. `table.rs` is a table for things that are read again and again, with rows below others and columns that the user can resize and hide, and `FormDialog` is a small form with a check while typing.
 - **For the wizard (M9),** `LibvirtConnection` has `networks()`, `storage_pools()`, `create_volume()` and `free_subnet()`.
 - **The settings of a network are a draft until Apply,** in a dialog like the one of a VM (`network_editor.rs`). libvirt only takes over DHCP ranges and static leases while a network runs. Everything else is listed as waiting for a restart, and can be undone. `review.rs` has the list for both dialogs.
 - **Moving a volume to another pool** (`move_volume.rs`) works like renaming the files of a VM, and changes the paths in all VMs, snapshots and overlays that use it.

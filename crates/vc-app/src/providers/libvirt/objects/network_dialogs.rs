@@ -10,7 +10,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
-use virtual_commando_libvirt::{Subnet, new_network};
+use virtual_commando_libvirt::{NetworkState, Subnet, clone_network, new_network};
 use virtual_commando_xml::{AddressFamily, DhcpHost, ForwardMode, NetworkAddress};
 
 use super::network_editor::VcNetworkEditor;
@@ -142,6 +142,51 @@ pub fn add(page: &VcNetworksPage) {
     };
     form.connect_accept(&gettext("Could Not Add the Network"), step, work);
     form.present(page, &name.row);
+}
+
+/// Opens the settings of a copy, which is only made when the user says so.
+pub fn clone(page: &VcNetworksPage, network: &NetworkState) {
+    let networks = page.networks();
+    let name = free_name(&network.name, |name| {
+        networks.iter().any(|other| other.name == name)
+    });
+    let mut taken: Vec<Subnet> = networks
+        .iter()
+        .flat_map(|network| subnets(&network.definition))
+        .collect();
+    let free = call(page.connection(), |libvirt| libvirt.free_subnet());
+    let (page, network) = (page.clone(), network.clone());
+    steps::spawn(async move {
+        // The host may use some of the subnets for something else.
+        let mut free = free.await.ok().flatten();
+        let next = |family: &AddressFamily| {
+            if *family == AddressFamily::Ipv6 {
+                return random_subnet();
+            }
+            let next = free.take().or_else(|| Subnet::next_free(&taken));
+            taken.extend(next);
+            next
+        };
+        let definition = clone_network(&network.definition, &name, next);
+        page.open_new(NetworkState {
+            // It gets one from libvirt.
+            uuid: String::new(),
+            name,
+            active: false,
+            persistent: true,
+            autostart: false,
+            definition,
+            live: None,
+            needs_restart: false,
+        });
+    });
+}
+
+/// For IPv6. Nobody else has the same one, because it is random.
+pub fn random_subnet() -> Option<Subnet> {
+    let part = |max: i32| glib::random_int_range(0, max);
+    let (a, b, c) = (part(0x100), part(0x10000), part(0x10000));
+    Subnet::parse(&format!("fd{a:02x}:{b:x}:{c:x}::/64"))
 }
 
 /// The first address that no static lease has, or the one that the guest with

@@ -21,12 +21,12 @@ use virtual_commando_xml::{AddressFamily, Element, NetworkAddress, NetworkDef};
 use super::super::devices::Description;
 use super::super::editor::{Mark, fill_list_row, list_row};
 use super::super::review;
-use super::call;
 use super::network_changes::{
     self, Change, Section, Setting, changes, restore, subnet_text, waiting,
 };
 use super::network_form::{Form, Leases};
 use super::networks::{VcNetworksPage, mode_name};
+use super::{call, toast};
 use crate::errors;
 use crate::logging::steps::{self, N_, Step};
 use crate::widgets::{VcXmlView, XmlStatus, check_schema};
@@ -98,6 +98,8 @@ mod imp {
         /// Counts up, so that an old answer about the schema is ignored.
         pub xml_check: Cell<u32>,
         pub is_applying: Cell<bool>,
+        /// The network does not exist yet.
+        pub is_new: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -161,8 +163,21 @@ fn summary(section: Section, network: &NetworkDef) -> String {
 #[gtk::template_callbacks]
 impl VcNetworkEditor {
     pub fn open(page: &VcNetworksPage, network: &NetworkState) -> Self {
+        Self::show(page, network, false)
+    }
+
+    /// For a network that only exists after Create.
+    pub fn open_new(page: &VcNetworksPage, network: NetworkState) -> Self {
+        Self::show(page, &network, true)
+    }
+
+    fn show(page: &VcNetworksPage, network: &NetworkState, is_new: bool) -> Self {
         let editor: Self = glib::Object::new();
         let imp = editor.imp();
+        imp.is_new.set(is_new);
+        if is_new {
+            imp.apply_button.set_label(&gettext("_Create"));
+        }
         let _ = imp.page.set(page.clone());
         let provider = page.connection().provider_name();
         imp.network_title.set_title(&network.name);
@@ -195,7 +210,9 @@ impl VcNetworkEditor {
             let step = step.target(&editor.state().name);
             step.count(editor.imp().unsaved.borrow().len()).run(|| {
                 editor.spawn(|editor| async move {
-                    editor.apply().await;
+                    if editor.apply().await && editor.is_new() {
+                        editor.force_close();
+                    }
                 });
             });
         });
@@ -247,6 +264,10 @@ impl VcNetworkEditor {
     fn revert_clicked(&self) {
         let step = Step::new("network.revert", N_("Take back the changes to a network"));
         step.target(&self.state().name).run(|| {
+            if self.is_new() {
+                self.start_with(self.state());
+                return;
+            }
             self.spawn(|editor| async move {
                 if let Err(error) = editor.read_again().await {
                     errors::show(&editor, &error);
@@ -271,6 +292,10 @@ impl VcNetworkEditor {
 
     fn spawn<F: Future<Output = ()> + 'static>(&self, work: impl FnOnce(Self) -> F) {
         steps::spawn(work(self.clone()));
+    }
+
+    pub fn is_new(&self) -> bool {
+        self.imp().is_new.get()
     }
 
     pub fn page(&self) -> &VcNetworksPage {
@@ -322,7 +347,7 @@ impl VcNetworkEditor {
     /// Takes over what the page has read. `None` if the network is gone.
     pub fn network_changed(&self, new: Option<&NetworkState>) {
         let imp = self.imp();
-        if imp.is_applying.get() {
+        if imp.is_applying.get() || self.is_new() {
             // That reads it again itself.
             return;
         }
@@ -344,14 +369,6 @@ impl VcNetworkEditor {
             self.edited();
         } else {
             self.start_with(new.clone());
-        }
-    }
-
-    /// Other VMs can use it now.
-    pub fn vms_changed(&self) {
-        let is_shown = !self.shows_xml() && self.imp().section.get() == Section::Overview;
-        if is_shown && !self.imp().has_errors.get() {
-            self.rebuild();
         }
     }
 
@@ -381,6 +398,14 @@ impl VcNetworkEditor {
         }
     }
 
+    /// For a new one, because libvirt can't change it later. `edited` has to
+    /// follow.
+    pub fn set_name(&self, name: &str) {
+        if let Some(draft) = &mut *self.imp().draft.borrow_mut() {
+            draft.set_name(Some(name));
+        }
+    }
+
     /// Reads the texts of all rows.
     pub fn try_rows(&self) {
         let form = self.imp().form.borrow().clone();
@@ -400,7 +425,12 @@ impl VcNetworkEditor {
     pub fn edited(&self) {
         let imp = self.imp();
         let (state, draft) = (self.state(), self.draft());
-        imp.unsaved.replace(changes(&state.definition, &draft));
+        if self.is_new() {
+            imp.network_title
+                .set_title(draft.name().unwrap_or_default());
+        } else {
+            imp.unsaved.replace(changes(&state.definition, &draft));
+        }
         imp.waits.replace(waiting(&state, &draft));
         self.update_list(&draft);
         self.update_waiting();
@@ -428,7 +458,7 @@ impl VcNetworkEditor {
         let has_errors = imp.xml_is_broken.get() || imp.has_errors.get();
         let (changed, idle) = (self.has_changes(), !imp.is_applying.get());
         imp.apply_button
-            .set_sensitive(changed && !has_errors && idle);
+            .set_sensitive((changed || self.is_new()) && !has_errors && idle);
         imp.revert_button
             .set_sensitive((changed || has_errors) && idle);
         imp.restart_button.set_visible(self.state().live.is_some());
@@ -673,6 +703,9 @@ impl VcNetworkEditor {
     /// Returns whether it worked. If not, the user sees the error here, so the
     /// dialog should stay.
     async fn apply(&self) -> bool {
+        if self.is_new() {
+            return self.create().await;
+        }
         let imp = self.imp();
         let (state, draft) = (self.state(), self.draft());
         for change in &*imp.unsaved.borrow() {
@@ -707,19 +740,58 @@ impl VcNetworkEditor {
         result.is_ok()
     }
 
+    async fn create(&self) -> bool {
+        let (imp, draft) = (self.imp(), self.draft());
+        let name = draft.name().unwrap_or_default().to_owned();
+        tracing::info!(name, "new network");
+        imp.is_applying.set(true);
+        self.update_buttons();
+        let work = call(self.page().connection(), |it| {
+            it.create_network(draft, false, false)
+        });
+        let result = work.await;
+        imp.is_applying.set(false);
+        self.update_buttons();
+        match &result {
+            Ok(uuid) => {
+                self.page().show_next(uuid.clone());
+                let text = gettext("The network “{name}” was added");
+                toast(self.page(), &text.replace("{name}", &name));
+            }
+            Err(error) => {
+                errors::show_with_heading(self, &gettext("Could Not Add the Network"), error);
+            }
+        }
+        result.is_ok()
+    }
+
     fn ask_before_closing(&self) {
+        let is_new = self.is_new();
+        let (heading, body, apply) = if is_new {
+            (
+                gettext("Create the Network?"),
+                gettext("Without that, your settings will be lost."),
+                gettext("_Create"),
+            )
+        } else {
+            (
+                gettext("Apply Changes?"),
+                gettext("Changes that are not applied will be lost."),
+                gettext("_Apply"),
+            )
+        };
         let can_apply = self.imp().apply_button.is_sensitive();
         self.spawn(|editor| async move {
             let dialog = adw::AlertDialog::builder()
-                .heading(gettext("Apply Changes?"))
-                .body(gettext("Changes that are not applied will be lost."))
+                .heading(heading)
+                .body(body)
                 .close_response("cancel")
                 .default_response("apply")
                 .build();
             dialog.add_response("cancel", &gettext("_Cancel"));
             dialog.add_response("discard", &gettext("_Discard"));
             dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
-            dialog.add_response("apply", &gettext("_Apply"));
+            dialog.add_response("apply", &apply);
             dialog.set_response_appearance("apply", adw::ResponseAppearance::Suggested);
             dialog.set_response_enabled("apply", can_apply);
             let answer = dialog.choose_future(Some(&editor)).await;
