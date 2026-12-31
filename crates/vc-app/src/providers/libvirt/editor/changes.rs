@@ -5,7 +5,6 @@
 
 use adw::prelude::*;
 use gettextrs::{gettext, ngettext};
-use gtk::glib;
 use virtual_commando_libvirt::is_usual_channel;
 use virtual_commando_xml::{
     Audio, Change, CharDevice, Controller, DeviceRef, Disk, DomainDef, Element, Filesystem,
@@ -13,7 +12,7 @@ use virtual_commando_xml::{
     Sound, Tpm, TpmBackend, TpmStorage, Video, Watchdog, pending_changes,
 };
 
-use super::super::devices;
+use super::super::{devices, review};
 use super::{Page, VcHardwareEditor, character, other};
 use crate::logging::private::is_plain;
 
@@ -1302,122 +1301,46 @@ fn device_rules(device: &Element) -> Vec<Rule> {
 
 /// The list behind "Review".
 pub fn popover(editor: &VcHardwareEditor, vm: &str, groups: &[Group]) -> gtk::Popover {
-    let content = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(6)
-        .margin_start(6)
-        .margin_end(6)
-        .margin_top(6)
-        .margin_bottom(6)
-        .build();
-    let popover = gtk::Popover::new();
-    let title = gettext("Applied after {vm} shuts down").replace("{vm}", vm);
-    content.append(&label(&title, &["heading"]));
-    for group in groups {
-        let header = gtk::Box::builder().spacing(6).margin_top(6).build();
-        let title = label(&group.title, &["caption-heading", "dimmed"]);
-        title.set_hexpand(true);
-        header.append(&title);
-        if let Some(page) = group.page.clone() {
-            let go = gtk::Button::builder()
-                .icon_name("go-next-symbolic")
-                .tooltip_text(gettext("Go to {device}").replace("{device}", &group.title))
-                .css_classes(["flat", "circular"])
-                .build();
-            go.connect_clicked(glib::clone!(
-                #[weak]
-                editor,
-                #[weak]
-                popover,
-                move |_| {
-                    popover.popdown();
+    let parts = groups.iter().map(|group| review::Part {
+        title: group.title.clone(),
+        go: group.page.clone().map(|page| {
+            let editor = editor.downgrade();
+            Box::new(move || {
+                if let Some(editor) = editor.upgrade() {
                     editor.show_page(page.clone());
                 }
-            ));
-            header.append(&go);
-        }
-        content.append(&header);
-        for line in &group.lines {
-            content.append(&line_widget(editor, line));
-        }
-    }
-    let undo_all = gtk::Button::builder()
-        .label(gettext("_Undo All"))
-        .use_underline(true)
-        .halign(gtk::Align::End)
-        .margin_top(6)
-        .build();
-    undo_all.connect_clicked(glib::clone!(
-        #[weak]
-        editor,
-        #[weak]
-        popover,
-        move |_| {
-            popover.popdown();
+            }) as Box<dyn Fn()>
+        }),
+        lines: group
+            .lines
+            .iter()
+            .map(|line| line_of(editor, line))
+            .collect(),
+    });
+    let title = gettext("Applied after {vm} shuts down").replace("{vm}", vm);
+    let editor = editor.downgrade();
+    review::popover(&title, parts.collect(), move || {
+        if let Some(editor) = editor.upgrade() {
             editor.undo_all();
         }
-    ));
-    content.append(&undo_all);
-    let scrolled = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .propagate_natural_height(true)
-        .max_content_height(460)
-        .width_request(340)
-        .child(&content)
-        .build();
-    popover.set_child(Some(&scrolled));
-    popover
+    })
 }
 
-fn label(text: &str, classes: &[&str]) -> gtk::Label {
-    gtk::Label::builder()
-        .label(text)
-        .xalign(0.0)
-        .wrap(true)
-        .wrap_mode(gtk::pango::WrapMode::WordChar)
-        .max_width_chars(40)
-        .css_classes(classes)
-        .build()
-}
-
-/// The label over "old → new", with a button that takes it back.
-fn line_widget(editor: &VcHardwareEditor, line: &Line) -> gtk::Box {
-    let row = gtk::Box::builder().spacing(6).build();
-    let texts = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .hexpand(true)
-        .build();
-    texts.append(&label(&line.label, &[]));
-    let or_none = |text: &str| {
-        if text.is_empty() {
-            gettext("Not set")
+fn line_of(editor: &VcHardwareEditor, line: &Line) -> review::Line {
+    let (editor, what) = (editor.downgrade(), line.undo.clone());
+    review::Line {
+        label: line.label.clone(),
+        values: if line.is_whole_device() {
+            format!("{}{}", line.old, line.new)
         } else {
-            text.to_owned()
-        }
-    };
-    let values = match (line.old.as_str(), line.new.as_str()) {
-        ("", "") => String::new(),
-        (old, new) if line.is_whole_device() => format!("{old}{new}"),
-        (old, new) => format!("{} → {}", or_none(old), or_none(new)),
-    };
-    if !values.is_empty() {
-        texts.append(&label(&values, &["caption", "dimmed"]));
+            review::values(&line.old, &line.new)
+        },
+        undo: Box::new(move || {
+            if let Some(editor) = editor.upgrade() {
+                editor.undo(&what);
+            }
+        }),
     }
-    row.append(&texts);
-    let undo = gtk::Button::builder()
-        .icon_name("edit-undo-symbolic")
-        .tooltip_text(gettext("Undo “{change}”").replace("{change}", &line.label))
-        .valign(gtk::Align::Center)
-        .css_classes(["flat", "circular"])
-        .build();
-    let what = line.undo.clone();
-    undo.connect_clicked(glib::clone!(
-        #[weak]
-        editor,
-        move |_| editor.undo(&what)
-    ));
-    row.append(&undo);
-    row
 }
 
 impl Line {

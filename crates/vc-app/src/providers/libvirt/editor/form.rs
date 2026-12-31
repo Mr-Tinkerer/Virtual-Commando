@@ -92,6 +92,7 @@ pub fn mark_text(mark: Mark) -> Option<String> {
         Mark::None => None,
         Mark::Changed => Some(gettext("Changed")),
         Mark::Waits => Some(gettext("Changed · applies after shutdown")),
+        Mark::NeedsRestart => Some(gettext("Changed · applies after a restart")),
     }
 }
 

@@ -284,9 +284,9 @@ An `AdwDialog` with an `AdwNavigationView` inside, four pages: **Install source 
 ![Virtual networks](mockups/08-virtual-networks.png)
 
 - Opens as a tab from the sidebar's "Networks" row. This is our version of Workstation's Virtual Network Editor: one table of all networks with mode, bridge device, subnet, DHCP, autostart switch, and start/stop. A click on a column header sorts by it, and a right-click on a row shows the same menu as its "⋮" button. "Add Network" is above the table.
-- Below the table, the selected network's details in sub-views: Overview, IPv4, IPv6, DHCP, DNS, Port Forwarding (P3), XML. The DHCP view shows the address range, static leases, and the live lease table matched to VM names (doc 02, §11).
+- The gear button, "Settings…" in the menu, or a double-click opens the network's settings in a dialog that works like the one of a VM (section 3.7): Overview, IPv4, IPv6, DHCP, DNS and Port Forwarding (P3) on the left, and the XML of the whole network behind a switch. The DHCP page shows the address range, static leases, and the live lease table matched to VM names (doc 02, §11).
 - "Add Network" opens a short dialog that starts from the Workstation-style presets (NAT, Host-only, Bridged, Routed, Open) and fills sensible defaults (next free `192.168.x.0/24`, DHCP on). So far it has NAT and isolated networks.
-- Changes are stored at once, without an Apply button, and only the XML view has one. If the network runs and libvirt can't take over a change, a bar offers to restart it.
+- Nothing changes until Apply. A running network takes over DHCP changes right away, and the rest waits for a restart: an amber bar counts these changes, "Review" lists them with their old and new values and undoes each one or all, and "Restart Now" or "Apply & Restart" restarts the network. A network with waiting changes has a warning icon in the table.
 
 ### 3.9 Storage
 

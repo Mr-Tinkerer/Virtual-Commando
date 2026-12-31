@@ -17,18 +17,15 @@ use crate::library::{items, replace_items};
 pub struct Table<T> {
     pub view: gtk::ColumnView,
     store: gio::ListStore,
-    /// `None` if rows cannot be selected.
-    selection: Option<gtk::SingleSelection>,
     /// Tells rows apart.
     key: fn(&T) -> &str,
     /// How many menus are open. A row must not go away under its menu.
     menus: Rc<Cell<u32>>,
-    is_updating: Rc<Cell<bool>>,
     row: PhantomData<T>,
 }
 
 impl<T: Clone + PartialEq + 'static> Table<T> {
-    pub fn new(name: &str, can_select: bool, key: fn(&T) -> &str) -> Self {
+    pub fn new(name: &str, key: fn(&T) -> &str) -> Self {
         let view = gtk::ColumnView::builder()
             .show_column_separators(false)
             .show_row_separators(true)
@@ -38,21 +35,12 @@ impl<T: Clone + PartialEq + 'static> Table<T> {
         view.update_property(&[gtk::accessible::Property::Label(name)]);
         let store = gio::ListStore::new::<glib::BoxedAnyObject>();
         let sorted = gtk::SortListModel::new(Some(store.clone()), view.sorter());
-        let selection = if can_select {
-            let selection = gtk::SingleSelection::new(Some(sorted));
-            view.set_model(Some(&selection));
-            Some(selection)
-        } else {
-            view.set_model(Some(&gtk::NoSelection::new(Some(sorted))));
-            None
-        };
+        view.set_model(Some(&gtk::NoSelection::new(Some(sorted))));
         Self {
             view,
             store,
-            selection,
             key,
             menus: Rc::default(),
-            is_updating: Rc::default(),
             row: PhantomData,
         }
     }
@@ -146,8 +134,14 @@ impl<T: Clone + PartialEq + 'static> Table<T> {
             let popover = gtk::PopoverMenu::from_model(Some(&menu(&row.borrow::<T>())));
             popover.set_has_arrow(false);
             popover.set_halign(gtk::Align::Start);
-            popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-            popover.set_parent(view);
+            // In a table, GTK makes it too small for all of its items.
+            let page = view.ancestor(adw::Bin::static_type());
+            let page = page.unwrap_or_else(|| view.clone().upcast());
+            let point = gtk::graphene::Point::new(x as f32, y as f32);
+            let point = view.compute_point(&page, &point).unwrap_or(point);
+            let place = gdk::Rectangle::new(point.x() as i32, point.y() as i32, 1, 1);
+            popover.set_pointing_to(Some(&place));
+            popover.set_parent(&page);
             guard_menu(&menus, &popover);
             popover.connect_closed(|popover| {
                 // The chosen action only runs after this.
@@ -173,56 +167,18 @@ impl<T: Clone + PartialEq + 'static> Table<T> {
                 same.unwrap_or_else(|| glib::BoxedAnyObject::new(row.clone()))
             })
             .collect();
-        let selected = self.selected();
-        self.is_updating.set(true);
         replace_items(&self.store, &new);
-        if let Some(key) = &selected {
-            self.select(key);
-        }
-        self.is_updating.set(false);
-        if let Some(selection) = &self.selection
-            && self.selected() != selected
-        {
-            selection.notify("selected-item");
-        }
     }
 
-    pub fn rows(&self) -> Vec<T> {
-        let rows: Vec<glib::BoxedAnyObject> = items(&self.store);
-        rows.iter().map(|row| row.borrow::<T>().clone()).collect()
-    }
-
-    pub fn selected(&self) -> Option<String> {
-        let item = self.selection.as_ref()?.selected_item();
-        let item = item.and_downcast::<glib::BoxedAnyObject>()?;
-        let key = (self.key)(&item.borrow::<T>()).to_owned();
-        Some(key)
-    }
-
-    pub fn select(&self, key: &str) {
-        let Some(selection) = &self.selection else {
-            return;
-        };
-        let is_it = |index: &u32| {
-            let item = selection.item(*index);
-            let item = item.and_downcast::<glib::BoxedAnyObject>();
-            item.is_some_and(|item| (self.key)(&item.borrow::<T>()) == key)
-        };
-        if let Some(index) = (0..selection.n_items()).find(is_it) {
-            selection.set_selected(index);
-        }
-    }
-
-    /// Also runs when the selected row went away.
-    pub fn connect_selected(&self, react: impl Fn() + 'static) {
-        if let Some(selection) = &self.selection {
-            let is_updating = Rc::clone(&self.is_updating);
-            selection.connect_selected_item_notify(move |_| {
-                if !is_updating.get() {
-                    react();
-                }
-            });
-        }
+    /// Runs `react` after a double click or Enter on a row.
+    pub fn connect_activated(&self, react: impl Fn(&T) + 'static) {
+        self.view.connect_activate(move |view, position| {
+            let item = view.model().and_then(|model| model.item(position));
+            if let Some(row) = item.and_downcast::<glib::BoxedAnyObject>() {
+                let row = row.borrow::<T>().clone();
+                react(&row);
+            }
+        });
     }
 }
 

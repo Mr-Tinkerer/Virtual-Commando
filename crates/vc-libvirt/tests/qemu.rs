@@ -2768,9 +2768,15 @@ fn a_running_network_takes_over_what_it_can() {
     let mut new = network.definition.clone();
     new.set_forward_mode(None);
     block_on(libvirt.change_network(&uuid, network.definition, new)).unwrap();
-    assert!(read().needs_restart);
+    let network = read();
+    assert!(network.needs_restart);
+    let live = network.live.unwrap();
+    assert_eq!(live.forward_mode(), Some(ForwardMode::Nat));
+    assert_eq!(network.definition.forward_mode(), None);
     block_on(libvirt.restart_network(&uuid)).unwrap();
-    assert!(!read().needs_restart);
+    let network = read();
+    assert!(!network.needs_restart);
+    assert_eq!(network.live.unwrap().forward_mode(), None);
 
     // Another network can't have the same subnet at the same time.
     let same = new_network("virtual-commando-test-2", None, subnet);

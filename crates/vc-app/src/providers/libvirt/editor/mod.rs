@@ -47,6 +47,7 @@ use virtual_commando_xml::{
 
 use self::changes::{Group, Undo};
 use self::form::Form;
+pub use self::form::{dot, set_dot};
 pub use self::other::usb_label;
 use super::devices::{self, Description};
 use crate::detached::Place;
@@ -94,6 +95,8 @@ pub enum Mark {
     Changed,
     /// The running VM only gets it after it shuts down.
     Waits,
+    /// The running network only gets it after a restart.
+    NeedsRestart,
 }
 
 mod imp {
@@ -1543,7 +1546,7 @@ fn list_items(domain: &DomainDef) -> Vec<(Page, Description)> {
     items
 }
 
-fn list_row(icon: &str) -> gtk::ListBoxRow {
+pub fn list_row(icon: &str) -> gtk::ListBoxRow {
     let content = gtk::Box::builder()
         .spacing(12)
         .margin_top(6)
@@ -1567,7 +1570,7 @@ fn list_row(icon: &str) -> gtk::ListBoxRow {
     gtk::ListBoxRow::builder().child(&content).build()
 }
 
-fn fill_list_row(row: &gtk::ListBoxRow, description: &Description, mark: Mark) {
+pub fn fill_list_row(row: &gtk::ListBoxRow, description: &Description, mark: Mark) {
     let content = row.child().expect("made by list_row()");
     let dot = content.last_child().expect("made by list_row()");
     let texts = dot.prev_sibling().expect("made by list_row()");

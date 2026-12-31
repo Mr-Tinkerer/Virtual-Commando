@@ -6,7 +6,7 @@ Every release of Virtual Commando, newest first.
 
 ### Networks and storage
 
-- **Virtual networks:** Add NAT and isolated networks, change their subnets, DHCP ranges and static leases, and see which guest has which address. Everything else can be changed as XML.
+- **Virtual networks:** Add NAT and isolated networks, change their subnets, DHCP ranges and static leases, and see which guest has which address. Everything else can be changed as XML. The settings work like those of a VM: what has to wait for a restart of the network is listed and can be undone.
 - **Storage pools:** Use folders as storage pools, and see how full they are, what each volume is and which VMs use it.
 - **Volumes:** Create, resize, clone, wipe and delete disk images. A new one can be based on another image, or take up all of its space right away. The app doesn't wipe or delete a volume that a VM or another image needs.
 - **Move to another pool:** Moves a disk image, and the VMs and images that use it find it at the new place.

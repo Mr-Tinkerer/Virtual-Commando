@@ -6,6 +6,7 @@
 mod devices;
 mod editor;
 mod objects;
+mod review;
 mod status;
 
 use std::rc::Rc;

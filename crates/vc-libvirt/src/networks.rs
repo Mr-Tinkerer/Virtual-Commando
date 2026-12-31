@@ -29,6 +29,9 @@ pub struct NetworkState {
     pub autostart: bool,
     /// What it starts with the next time.
     pub definition: NetworkDef,
+    /// What it runs with now, without what libvirt adds. `None` if that is all
+    /// there is.
+    pub live: Option<NetworkDef>,
     /// Whether it runs with other settings than those in `definition`.
     pub needs_restart: bool,
 }
@@ -50,7 +53,8 @@ impl NetworkState {
             persistent,
             // One that is gone after it stops can't start by itself.
             autostart: persistent && network.autostart().map_err(virt)?,
-            needs_restart: without_state(&live) != without_state(&definition),
+            needs_restart: !is_same_network(&live, &definition),
+            live: (active && persistent).then(|| without_state(&live)),
             definition,
         })
     }
@@ -82,10 +86,10 @@ fn stored(network: &Network) -> Result<NetworkDef, VcError> {
     parse(xml.map_err(virt)?)
 }
 
-/// To compare without what libvirt adds while the network runs, and without
-/// the spaces between the elements.
-fn without_state(definition: &NetworkDef) -> String {
-    let mut root = definition.element().clone();
+/// Without what libvirt adds while the network runs.
+fn without_state(definition: &NetworkDef) -> NetworkDef {
+    let mut definition = definition.clone();
+    let root = definition.element_mut();
     root.remove_attribute("connections");
     if let Some(forward) = root.find_mut("forward") {
         for interface in forward.elements_mut() {
@@ -102,7 +106,26 @@ fn without_state(definition: &NetworkDef) -> String {
             forward.remove("nat");
         }
     }
-    root.to_pretty_string()
+    definition
+}
+
+/// Whether a network would run in the same way with both. The spaces and the
+/// order of the parts make no difference.
+pub fn is_same_network(one: &NetworkDef, other: &NetworkDef) -> bool {
+    let parts = |definition: &NetworkDef| {
+        let mut definition = without_state(definition);
+        for mut address in definition.addresses_mut() {
+            let hosts = address.dhcp_hosts();
+            let mut hosts: Vec<_> = hosts.map(|it| DhcpHost(it.element().clone())).collect();
+            hosts.sort_by_cached_key(|host| host.element().to_pretty_string());
+            address.set_dhcp_hosts(hosts);
+        }
+        let parts = definition.element().elements();
+        let mut parts: Vec<_> = parts.map(Element::to_pretty_string).collect();
+        parts.sort();
+        parts
+    };
+    parts(one) == parts(other)
 }
 
 fn lookup(connect: &Connect, uuid: &str) -> Result<Network, VcError> {
@@ -471,11 +494,11 @@ mod tests {
         let live = "<network connections='2'>\n  <forward mode='nat'>\n    <nat>\n      \
                     <port start='1024' end='65535'/>\n    </nat>\n  </forward>\n</network>";
         let live = parse(live.into()).unwrap();
-        assert_eq!(without_state(&live), without_state(&stored));
+        assert!(is_same_network(&live, &stored));
         let other = "<network><forward mode='nat'><nat><port start='1' end='9'/></nat>\
                      </forward></network>";
         let other = parse(other.into()).unwrap();
-        assert_ne!(without_state(&other), without_state(&stored));
+        assert!(!is_same_network(&other, &stored));
     }
 
     #[test]

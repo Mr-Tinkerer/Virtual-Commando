@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Virtual Commando contributors
 
-//! The Networks page (doc 03, section 3.8): a table of all virtual networks,
-//! and the settings of the selected one below it.
+//! The Networks page (doc 03, section 3.8): a table of all virtual networks.
+//! Their settings are in a dialog.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashSet;
@@ -16,10 +16,9 @@ use virtual_commando_core::VcError;
 use virtual_commando_libvirt::{NetworkState, Subnet};
 use virtual_commando_xml::{ForwardMode, NetworkDef};
 
+use super::network_editor::VcNetworkEditor;
 use super::table::{Table, code, dot, icon_button, pill, short_text, text};
-use super::{
-    Frame, call, confirm, heading, names, network_dialogs, stack_when_narrow, toast, vms_on,
-};
+use super::{Frame, call, confirm, heading, names, network_dialogs, toast, vms_on};
 use crate::errors;
 use crate::library::{VcConnection, VcVm, watch};
 use crate::logging::steps::{self, N_, Step};
@@ -47,12 +46,11 @@ mod imp {
         pub networks: RefCell<Vec<NetworkState>>,
         /// The UUIDs of the networks that something is being done with.
         pub busy: RefCell<HashSet<String>>,
-        /// A new network that gets selected when it is in the table.
-        pub wanted: RefCell<Option<String>>,
         pub is_reading: Cell<bool>,
         /// Something changed while it was reading.
         pub read_again: Cell<bool>,
-        pub(in super::super) details: OnceCell<super::super::network_details::Details>,
+        /// The settings that are open.
+        pub editor: glib::WeakRef<VcNetworkEditor>,
     }
 
     #[glib::object_subclass]
@@ -133,8 +131,8 @@ impl VcNetworksPage {
         watch(connection, "changed", &page, Self::read);
         // Who uses a network can change.
         watch(connection, "vms-changed", &page, |page| {
-            if page.is_mapped() {
-                page.show_details();
+            if let Some(editor) = page.editor() {
+                editor.vms_changed();
             }
         });
         while_mapped(&page, INTERVAL, Self::read);
@@ -153,10 +151,8 @@ impl VcNetworksPage {
         self.imp().networks.borrow().clone()
     }
 
-    pub fn network(&self) -> Option<NetworkState> {
-        let selected = self.table().selected()?;
-        let networks = self.imp().networks.borrow();
-        networks.iter().find(|it| it.uuid == selected).cloned()
+    pub fn editor(&self) -> Option<VcNetworkEditor> {
+        self.imp().editor.upgrade()
     }
 
     /// What the page is about, and the button for more of it.
@@ -209,6 +205,7 @@ impl VcNetworksPage {
             ));
             actions.add_action(&action);
         };
+        add("settings", Self::open_settings);
         add("start", Self::start);
         add("stop", Self::stop);
         add("restart", Self::restart);
@@ -221,7 +218,6 @@ impl VcNetworksPage {
         let table = self.new_table();
         let scrolled = table.scrolled();
         let _ = imp.table.set(table);
-        let details = super::network_details::Details::new(self);
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(12)
@@ -232,13 +228,10 @@ impl VcNetworksPage {
             .build();
         content.append(&self.new_header());
         content.append(&scrolled);
-        content.append(&details.root);
         let content = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .child(&content)
             .build();
-        let content = stack_when_narrow(&content, &details.columns, 760);
-        let _ = imp.details.set(details);
         let add = self.new_add_button();
         add.set_halign(gtk::Align::Center);
         add.set_css_classes(&["pill", "suggested-action"]);
@@ -256,16 +249,23 @@ impl VcNetworksPage {
     }
 
     fn new_table(&self) -> Table<Row> {
-        let table: Table<Row> =
-            Table::new(&gettext("Virtual networks"), true, |row| &row.network.uuid);
+        let table: Table<Row> = Table::new(&gettext("Virtual networks"), |row| &row.network.uuid);
         let name = table.column(
             &gettext("Name"),
             |cell, row| {
                 cell.append(&dot(row.network.active));
                 let name = text(&row.network.name);
-                name.set_width_chars(12);
+                name.set_width_chars(if row.network.needs_restart { -1 } else { 12 });
                 name.add_css_class("heading");
                 cell.append(&name);
+                if row.network.needs_restart {
+                    let icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
+                    icon.add_css_class("warning");
+                    let text = gettext("Some changes wait for a restart");
+                    icon.set_tooltip_text(Some(&text));
+                    icon.update_property(&[gtk::accessible::Property::Label(&text)]);
+                    cell.append(&icon);
+                }
             },
             |a, b| {
                 let name = |row: &Row| row.network.name.to_lowercase();
@@ -338,12 +338,10 @@ impl VcNetworksPage {
             ),
             menu,
         );
-        table.connect_selected(glib::clone!(
+        table.connect_activated(glib::clone!(
             #[weak(rename_to = page)]
             self,
-            move || {
-                page.show_details();
-            }
+            move |row| page.open_settings(&row.network)
         ));
         table
     }
@@ -424,6 +422,22 @@ impl VcNetworksPage {
             ));
             cell.append(&button);
         }
+        let name = gettext("Settings of “{name}”").replace("{name}", &network.name);
+        let settings = icon_button("emblem-system-symbolic", &name);
+        settings.connect_clicked(glib::clone!(
+            #[weak(rename_to = page)]
+            self,
+            move |_| page.open_settings(&network)
+        ));
+        cell.append(&settings);
+    }
+
+    pub fn open_settings(&self, network: &NetworkState) {
+        let step = Step::new("network.settings", N_("Open the settings of a network"));
+        step.target(&network.name).run(|| {
+            let editor = VcNetworkEditor::open(self, network);
+            self.imp().editor.set(Some(&editor));
+        });
     }
 
     /// Reads all networks again.
@@ -481,26 +495,11 @@ impl VcNetworksPage {
         let running = gettext("{n} running").replace("{n}", &running.to_string());
         imp.summary.set_label(&format!("{all} · {running}"));
         self.table().update(&rows);
-        let wanted = imp
-            .wanted
-            .borrow_mut()
-            .take_if(|uuid| rows.iter().any(|row| row.network.uuid == *uuid));
-        if let Some(uuid) = wanted {
-            self.table().select(&uuid);
+        if let Some(editor) = self.editor() {
+            let networks = imp.networks.borrow();
+            let uuid = editor.state().uuid;
+            editor.network_changed(networks.iter().find(|network| network.uuid == uuid));
         }
-        self.show_details();
-    }
-
-    fn show_details(&self) {
-        if let Some(details) = self.imp().details.get() {
-            details.show(self, self.network().as_ref());
-        }
-    }
-
-    /// Selects a new network as soon as the page knows it.
-    pub fn show_next(&self, uuid: String) {
-        self.imp().wanted.replace(Some(uuid));
-        self.read();
     }
 
     fn set_busy(&self, uuid: &str, is_busy: bool) {
@@ -675,29 +674,13 @@ impl VcNetworksPage {
             ),
         );
     }
-
-    /// Stores another definition of `network`.
-    pub fn change(
-        &self,
-        network: &NetworkState,
-        step: Step,
-        new: NetworkDef,
-    ) -> glib::JoinHandle<bool> {
-        step.target(&network.name).run(|| {
-            let old = network.definition.clone();
-            let work = call(self.connection(), |it| {
-                it.change_network(&network.uuid, old, new)
-            });
-            let heading = gettext("Could Not Change “{name}”");
-            self.run(network, heading.replace("{name}", &network.name), work)
-        })
-    }
 }
 
 fn menu(row: &Row) -> gio::Menu {
     let menu = gio::Menu::new();
     let (is_free, active) = (!row.is_busy, row.network.active);
     let sections = [
+        vec![(gettext("S_ettings…"), "network.settings", true)],
         vec![
             (gettext("_Start"), "network.start", is_free && !active),
             (gettext("S_top"), "network.stop", is_free && active),

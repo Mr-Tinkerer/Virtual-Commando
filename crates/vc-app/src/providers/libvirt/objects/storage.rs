@@ -504,7 +504,7 @@ impl VcStoragePage {
     }
 
     fn new_table(&self) -> Table<Row> {
-        let table: Table<Row> = Table::new(&gettext("Volumes"), false, |row| row.volume.name());
+        let table: Table<Row> = Table::new(&gettext("Volumes"), |row| row.volume.name());
         table.view.add_css_class("dense");
         let name = table.column(
             &gettext("Name"),
@@ -514,7 +514,7 @@ impl VcStoragePage {
                 cell.append(&icon);
                 let name = text(row.volume.name());
                 name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-                name.set_width_chars(15);
+                name.set_width_chars(12);
                 name.set_tooltip_text(row.volume.definition.path());
                 cell.append(&name);
             },

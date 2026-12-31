@@ -10,10 +10,11 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
-use virtual_commando_libvirt::{NetworkState, Subnet, new_network};
+use virtual_commando_libvirt::{Subnet, new_network};
 use virtual_commando_xml::{AddressFamily, DhcpHost, ForwardMode, NetworkAddress};
 
-use super::network_details::{address_problem, subnet_problem};
+use super::network_editor::VcNetworkEditor;
+use super::network_form::{address_problem, subnet_problem};
 use super::networks::{VcNetworksPage, subnets};
 use super::{CheckedRow, FormDialog, call, cards, free_name, name_problem, toast};
 use crate::library::VcVm;
@@ -131,7 +132,8 @@ pub fn add(page: &VcNetworksPage) {
                 libvirt.create_network(definition, true, autostart)
             });
             async move {
-                page.show_next(work.await?);
+                work.await?;
+                page.read();
                 let text = gettext("The network “{name}” is running");
                 toast(&page, &text.replace("{name}", &name));
                 Ok(())
@@ -183,8 +185,11 @@ fn mac_problem(text: &str, used: &[String]) -> Option<String> {
     }
 }
 
-pub fn add_lease(page: &VcNetworksPage, network: &NetworkState) {
-    let address = network.definition.addresses().find_map(|address| {
+/// Adds it to the settings that are open, which still have to be applied.
+pub fn add_lease(editor: &VcNetworkEditor) {
+    let (network, definition) = (editor.state(), editor.draft());
+    let connection = editor.page().connection().clone();
+    let address = definition.addresses().find_map(|address| {
         let subnet = Subnet::of(&address)?;
         (subnet.family() == AddressFamily::Ipv4).then_some((address, subnet))
     });
@@ -201,7 +206,7 @@ pub fn add_lease(page: &VcNetworksPage, network: &NetworkState) {
         .filter_map(|host| host.ip()?.parse().ok())
         .chain(address.address().and_then(|host| host.parse().ok()))
         .collect();
-    let guests: Vec<(String, VcVm)> = cards(page.connection(), Some(&network.name))
+    let guests: Vec<(String, VcVm)> = cards(&connection, Some(&network.name))
         .into_iter()
         .filter(|(mac, _)| !used.contains(mac))
         .collect();
@@ -245,7 +250,7 @@ pub fn add_lease(page: &VcNetworksPage, network: &NetworkState) {
 
     // Suggests an address for the card, until the user types another one.
     let suggest = {
-        let definition = network.definition.clone();
+        let definition = definition.clone();
         let last = RefCell::new(String::new());
         let (mac, ip) = (mac.clone(), ip.clone());
         move |leases: &[virtual_commando_libvirt::Lease]| {
@@ -273,7 +278,7 @@ pub fn add_lease(page: &VcNetworksPage, network: &NetworkState) {
         move |_| suggest(&known.borrow())
     });
     form.keep(&mac.row, handler);
-    let leases = call(page.connection(), |it| it.leases(&network.uuid));
+    let leases = call(&connection, |it| it.leases(&network.uuid));
     glib::spawn_future_local(async move {
         known.replace(leases.await.unwrap_or_default());
         suggest(&known.borrow());
@@ -295,35 +300,28 @@ pub fn add_lease(page: &VcNetworksPage, network: &NetworkState) {
     let name = network.name.clone();
     let step = move || Step::new("network.create-lease", N_("Add a static lease")).target(&name);
     let work = {
-        let (page, network, ip) = (page.clone(), network.clone(), ip.clone());
+        let (editor, ip) = (editor.clone(), ip.clone());
         move || {
             let (mac, ip) = (mac.text().to_lowercase(), ip.text());
             tracing::info!(mac, address = ip, "new static lease");
-            let mut new = network.definition.clone();
-            for mut address in new.addresses_mut() {
-                let here = Subnet::of(&NetworkAddress(address.element()));
-                if here == Some(subnet) {
-                    let hosts = address.dhcp_hosts();
-                    let hosts = hosts.map(|host| DhcpHost(host.element().clone()));
-                    let mut hosts: Vec<_> = hosts.collect();
-                    hosts.push(DhcpHost::new(&mac, &ip));
-                    address.set_dhcp_hosts(hosts);
+            editor.change(|network| {
+                for mut address in network.addresses_mut() {
+                    let here = Subnet::of(&NetworkAddress(address.element()));
+                    if here == Some(subnet) {
+                        let hosts = address.dhcp_hosts();
+                        let hosts = hosts.map(|host| DhcpHost(host.element().clone()));
+                        let mut hosts: Vec<_> = hosts.collect();
+                        hosts.push(DhcpHost::new(&mac, &ip));
+                        address.set_dhcp_hosts(hosts);
+                    }
                 }
-            }
-            let old = network.definition.clone();
-            let work = call(page.connection(), |libvirt| {
-                libvirt.change_network(&network.uuid, old, new)
             });
-            let page = page.clone();
-            async move {
-                work.await?;
-                page.read();
-                Ok(())
-            }
+            editor.rebuild();
+            std::future::ready(Ok(()))
         }
     };
     form.connect_accept(&gettext("Could Not Add the Static Lease"), step, work);
-    form.present(page, &ip.row);
+    form.present(editor, &ip.row);
 }
 
 #[cfg(test)]

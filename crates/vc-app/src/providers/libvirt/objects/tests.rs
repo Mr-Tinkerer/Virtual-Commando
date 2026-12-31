@@ -8,8 +8,10 @@ use std::sync::Arc;
 use adw::subclass::prelude::*;
 use virtual_commando_core::{ProviderRegistry, Uri};
 use virtual_commando_libvirt::NetworkState;
-use virtual_commando_xml::{DiskFormat, ForwardMode};
+use virtual_commando_xml::{DiskFormat, Element, ForwardMode, NetworkAddress};
 
+use super::network_changes::Section;
+use super::network_editor::VcNetworkEditor;
 use super::*;
 use crate::library::Library;
 use crate::ui_tests::{set_up, settle, texts, wait_until};
@@ -192,30 +194,46 @@ fn shows(widget: &impl IsA<gtk::Widget>, text: &str) -> bool {
     texts(widget).iter().any(|other| other.contains(text))
 }
 
-/// Types a new value and presses the button of the row.
-fn change(row: &adw::EntryRow, text: &str) {
-    row.set_text(text);
-    row.emit_by_name::<()>("apply", &[]);
-    settle();
-}
-
-fn show_view(page: &VcNetworksPage, name: &str) {
-    let views = find(page, &|_: &adw::ToggleGroup| true).unwrap();
-    views.set_active_name(Some(name));
-    settle();
-}
-
-fn network(page: &VcNetworksPage, name: &str) -> NetworkState {
-    let mut networks = page.networks().into_iter();
-    networks.find(|network| network.name == name).unwrap()
-}
-
 /// The test driver does not show changes for the next start of a network.
 fn stop(host: &Host, page: &VcNetworksPage) {
     click(page, "Stop “default”");
     host.accept("_Stop");
     wait_until(|| !network(page, "default").active);
     settle();
+}
+
+/// Opens the settings of a network.
+fn open(page: &VcNetworksPage, name: &str) -> VcNetworkEditor {
+    page.open_settings(&network(page, name));
+    let editor = page.editor().unwrap();
+    wait_until(|| editor.imp().list.is_mapped());
+    editor
+}
+
+/// Shows a page of the settings, or their XML.
+fn show_view(editor: &VcNetworkEditor, section: Option<Section>) {
+    let modes = editor.imp().mode.get();
+    modes.set_active_name(Some(if section.is_some() { "settings" } else { "xml" }));
+    if let Some(section) = section {
+        editor.show_section(section);
+    }
+    settle();
+}
+
+fn apply(editor: &VcNetworkEditor) {
+    click(editor, "_Apply");
+    wait_until(|| !editor.has_changes());
+    settle();
+}
+
+fn waits(editor: &VcNetworkEditor) -> Vec<String> {
+    let waits = editor.imp().waits.borrow();
+    waits.iter().map(|change| change.label.clone()).collect()
+}
+
+fn network(page: &VcNetworksPage, name: &str) -> NetworkState {
+    let mut networks = page.networks().into_iter();
+    networks.find(|network| network.name == name).unwrap()
 }
 
 #[gtk::test]
@@ -229,26 +247,29 @@ fn the_table_shows_every_network() {
         "Isolated",
         "virbr0",
         "192.168.123.0/24",
+        "2 networks · 2 running",
     ] {
         assert!(shows(&page, text), "{text}: {:#?}", texts(&page));
     }
-    // The first one is selected.
-    assert_eq!(page.network().unwrap().name, "default");
-    assert!(shows(&page, "Forwarding to any physical device"));
-    assert!(shows(&page, "web"));
-
-    page.table().select(&network(&page, "lab").uuid);
+    page.table().view.emit_by_name::<()>("activate", &[&0u32]);
     settle();
-    assert!(shows(&page, "No virtual machine uses this network"));
-
-    // Looking at every view changes nothing.
-    let before = page.networks();
-    for view in ["ipv4", "ipv6", "dhcp", "xml", "overview"] {
-        show_view(&page, view);
+    let editor = page.editor().unwrap();
+    wait_until(|| editor.imp().list.is_mapped());
+    assert_eq!(editor.state().name, "default");
+    for text in ["Any physical device", "web", "192.168.122.0/24"] {
+        wait_until(|| shows(&editor, text));
     }
-    page.read();
+
+    // Looking at every page changes nothing.
+    for section in Section::ALL.map(Some).into_iter().chain([None]) {
+        show_view(&editor, section);
+        assert!(!editor.has_changes(), "{section:?}");
+    }
+    editor.close();
     settle();
-    assert_eq!(page.networks(), before);
+    assert!(host.window.visible_dialog().is_none());
+    let editor = open(&page, "lab");
+    wait_until(|| shows(&editor, "No virtual machine uses this network"));
 }
 
 #[gtk::test]
@@ -278,8 +299,9 @@ fn a_network_can_be_added_stopped_and_deleted() {
         assert!(!row.has_css_class("error"));
     }
     host.accept("_Add");
-    wait_until(|| page.network().is_some_and(|network| network.name == "mine"));
-    let new = page.network().unwrap();
+    let find = || page.networks().into_iter().find(|it| it.name == "mine");
+    wait_until(|| find().is_some());
+    let new = find().unwrap();
     assert!(new.active && new.autostart);
     assert_eq!(new.definition.forward_mode(), Some(ForwardMode::Nat));
     assert_eq!(
@@ -295,51 +317,69 @@ fn a_network_can_be_added_stopped_and_deleted() {
     wait_until(|| network(&page, "mine").active);
 
     let uuid = network(&page, "mine").uuid.to_variant();
+    let editor = open(&page, "mine");
     page.activate_action("network.delete", Some(&uuid)).unwrap();
     host.accept("_Delete");
     wait_until(|| page.networks().iter().all(|network| network.name != "mine"));
+    // Its settings go away with it.
+    wait_until(|| !editor.is_mapped());
 }
 
 #[gtk::test]
-fn the_views_change_the_network() {
+fn the_settings_change_the_network() {
     let host = Host::new();
     let page = host.networks();
     stop(&host, &page);
-    let ranges = || {
-        let network = page.network().unwrap().definition;
+    let editor = open(&page, "default");
+    let draft = |read: &dyn Fn(&NetworkAddress<&Element>) -> String| {
+        let network = editor.draft();
         let address = network.addresses().next().unwrap();
-        let ranges = address.dhcp_ranges();
-        let ranges: Vec<_> = ranges.iter().map(|(a, b)| format!("{a}-{b}")).collect();
-        (ranges.join(" "), address.lease_time())
+        read(&address)
     };
-    show_view(&page, "ipv4");
-    let subnet: adw::EntryRow = row(&page, "Subnet");
-    change(&subnet, "192.168.123.0/24");
+    let ranges = || draft(&network_changes::ranges_text);
+    show_view(&editor, Some(Section::Ipv4));
+    let subnet: adw::EntryRow = row(&editor, "Subnet");
+    subnet.set_text("192.168.123.0/24");
     assert!(subnet.has_css_class("error"));
-    change(&subnet, "10.1.0.0/24");
-    wait_until(|| ranges().0 == "10.1.0.2-10.1.0.254");
+    assert!(!button(&editor, "_Apply").is_sensitive());
+    assert!(!editor.imp().list.is_sensitive());
+    subnet.set_text("192.168.122.0/24");
+    assert!(!editor.has_changes());
+    // While typing, it is another subnet for a moment.
+    for text in ["10.1.0.0/2", "10.1.0.0/24"] {
+        subnet.set_text(text);
+    }
+    assert_eq!(ranges(), "10.1.0.2 – 10.1.0.254");
+    wait_until(|| shows(&editor, "10.1.0.1"));
+    // It is not running.
+    assert_eq!(waits(&editor), [""; 0]);
 
-    show_view(&page, "dhcp");
-    let end: adw::EntryRow = row(&page, "End");
-    change(&end, "10.1.0.1");
+    show_view(&editor, Some(Section::Dhcp));
+    let end: adw::EntryRow = row(&editor, "End");
+    end.set_text("10.1.0.1");
     assert!(end.has_css_class("error"));
-    change(&end, "10.1.0.100");
-    wait_until(|| ranges().0 == "10.1.0.2-10.1.0.100");
-    settle();
-    row::<adw::ComboRow>(&page, "Lease time").set_selected(3);
-    wait_until(|| ranges().1 == Some(12 * 60 * 60));
-    settle();
+    // Both are wrong until the second one is right.
+    let start: adw::EntryRow = row(&editor, "Start");
+    end.set_text("10.1.0.20");
+    start.set_text("10.1.0.50");
+    assert!(start.has_css_class("error"));
+    end.set_text("10.1.0.100");
+    assert!(!start.has_css_class("error") && !end.has_css_class("error"));
+    assert_eq!(ranges(), "10.1.0.50 – 10.1.0.100");
+    row::<adw::ComboRow>(&editor, "Lease time").set_selected(3);
+    let time = || draft(&|address| format!("{:?}", address.lease_time()));
+    assert_eq!(time(), "Some(43200)");
 
     let hosts = || {
-        let network = page.network().unwrap().definition;
-        let address = network.addresses().next().unwrap();
-        let hosts = address.dhcp_hosts();
-        let hosts: Vec<_> = hosts
-            .map(|host| format!("{} {}", host.mac().unwrap(), host.ip().unwrap()))
-            .collect();
-        hosts.join(" ")
+        draft(&|address| {
+            let hosts = address.dhcp_hosts();
+            let hosts: Vec<_> = hosts
+                .map(|host| format!("{} {}", host.mac().unwrap(), host.ip().unwrap()))
+                .collect();
+            hosts.join(" ")
+        })
     };
-    network_dialogs::add_lease(&page, &page.network().unwrap());
+    network_dialogs::add_lease(&editor);
     let dialog = host.dialog();
     // The card of the only VM is already chosen.
     assert!(find(&dialog, &|row: &adw::EntryRow| row.title() == "MAC address").is_none());
@@ -349,84 +389,180 @@ fn the_views_change_the_network() {
     assert!(!button(&dialog, "_Add").is_sensitive());
     address.set_text("10.1.0.7");
     host.accept("_Add");
-    wait_until(|| hosts() == "52:54:00:11:22:33 10.1.0.7");
-    settle();
-    click(&page, "Remove the static lease of “web”");
-    wait_until(|| hosts().is_empty());
-    settle();
+    assert_eq!(hosts(), "52:54:00:11:22:33 10.1.0.7");
 
-    row::<adw::SwitchRow>(&page, "Give out addresses").set_active(false);
-    wait_until(|| ranges().0.is_empty());
-    show_view(&page, "ipv6");
-    row::<adw::SwitchRow>(&page, "Use IPv6").set_active(true);
-    wait_until(|| networks::subnets(&page.network().unwrap().definition).len() == 2);
+    // Nothing has happened to the network yet.
+    page.read();
     settle();
-    row::<adw::SwitchRow>(&page, "Use IPv6").set_active(false);
-    wait_until(|| networks::subnets(&page.network().unwrap().definition).len() == 1);
+    let stored = network(&page, "default").definition;
+    assert_eq!(
+        networks::subnets(&stored)[0].to_string(),
+        "192.168.122.0/24"
+    );
+    apply(&editor);
+    let stored = network(&page, "default").definition;
+    assert_eq!(stored, editor.draft());
+    assert_eq!(hosts(), "52:54:00:11:22:33 10.1.0.7");
 
-    show_view(&page, "overview");
-    row::<adw::ComboRow>(&page, "Mode").set_selected(1);
-    wait_until(|| page.network().unwrap().definition.forward_mode().is_none());
+    show_view(&editor, Some(Section::Dhcp));
+    click(&editor, "Remove the static lease of “web”");
+    settle();
+    assert_eq!(hosts(), "");
+    let switch = |title: &str, is_on: bool| {
+        row::<adw::SwitchRow>(&editor, title).set_active(is_on);
+        settle();
+    };
+    switch("Give out addresses", false);
+    assert_eq!(ranges(), "Off");
+    // The old range comes back.
+    switch("Give out addresses", true);
+    assert_eq!(ranges(), "10.1.0.50 – 10.1.0.100");
+    show_view(&editor, Some(Section::Ipv6));
+    let count = || networks::subnets(&editor.draft()).len();
+    switch("Use IPv6", true);
+    assert_eq!(count(), 2);
+    switch("Use IPv6", false);
+    assert_eq!(count(), 1);
+    show_view(&editor, Some(Section::Ipv4));
+    switch("Use IPv4", false);
+    assert_eq!(count(), 0);
+    switch("Use IPv4", true);
+    wait_until(|| count() == 1);
+    assert_eq!(ranges(), "10.1.0.50 – 10.1.0.100");
+
+    show_view(&editor, Some(Section::Overview));
+    row::<adw::ComboRow>(&editor, "Mode").set_selected(1);
+    settle();
+    assert!(editor.draft().forward_mode().is_none());
+    click(&editor, "Re_vert");
+    wait_until(|| !editor.has_changes());
+    assert_eq!(editor.draft().forward_mode(), Some(ForwardMode::Nat));
 }
 
 #[gtk::test]
-fn changed_xml_stays_until_it_is_applied() {
+fn waiting_changes_can_be_undone() {
+    let host = Host::new();
+    let page = host.networks();
+    let editor = open(&page, "default");
+    let bar = editor.imp().waiting.get();
+    assert!(!bar.reveals_child());
+    row::<adw::ComboRow>(&editor, "Mode").set_selected(1);
+    settle();
+    assert!(bar.reveals_child());
+    wait_until(|| shows(&bar, "Mode will change after the network restarts"));
+    // The running network takes over DHCP changes when they are applied.
+    show_view(&editor, Some(Section::Dhcp));
+    row::<adw::ComboRow>(&editor, "Lease time").set_selected(1);
+    assert_eq!(waits(&editor), ["Mode"]);
+    show_view(&editor, Some(Section::Ipv4));
+    row::<adw::EntryRow>(&editor, "Subnet").set_text("10.1.0.0/24");
+    assert_eq!(waits(&editor), ["Mode", "IPv4 subnet", "Lease time"]);
+    assert!(shows(
+        &bar,
+        "3 changes will apply after the network restarts"
+    ));
+
+    let review = || {
+        let button = editor.imp().review_button.get();
+        button.popup();
+        let popover = button.popover().unwrap();
+        wait_until(|| popover.is_mapped());
+        popover
+    };
+    wait_until(|| shows(&review(), "192.168.122.0/24 → 10.1.0.0/24"));
+    click(&review(), "Undo “IPv4 subnet”");
+    let subnet = || networks::subnets(&editor.draft())[0].to_string();
+    assert_eq!(subnet(), "192.168.122.0/24");
+    assert_eq!(row::<adw::EntryRow>(&editor, "Subnet").text(), subnet());
+    assert_eq!(waits(&editor), ["Mode"]);
+    click(&review(), "_Undo All");
+    assert!(!bar.reveals_child());
+    // Only the lease time is left, which is not in the queue.
+    assert_eq!(editor.imp().unsaved.borrow().len(), 1);
+
+    // It asks before the rest gets lost.
+    assert!(!editor.can_close());
+    editor.close();
+    wait_until(|| shows(&host.dialog(), "Apply Changes?"));
+    host.accept("_Discard");
+    wait_until(|| host.window.visible_dialog().is_none());
+    let stored = network(&page, "default").definition;
+    assert_eq!(stored.addresses().next().unwrap().lease_time(), None);
+}
+
+#[gtk::test]
+fn the_xml_is_part_of_the_changes() {
     let host = Host::new();
     let page = host.networks();
     stop(&host, &page);
-    show_view(&page, "xml");
-    let view = find(&page, &|_: &VcXmlView| true).unwrap();
-    assert!(!button(&page, "_Apply").is_sensitive());
-    view.type_text(
-        &view
-            .text()
-            .replace("<bridge", "<domain name='lan'/><bridge"),
-    );
+    let editor = open(&page, "default");
+    show_view(&editor, None);
+    let view = editor.imp().xml_view.get();
+    let text = view.text();
+    let typed = text.replace("<bridge", "<domain name='lan'/><bridge");
+    view.type_text(&typed);
     settle();
-    let typed = view.text();
-    assert!(button(&page, "_Apply").is_sensitive());
-
-    // It is still there after a look at another network.
-    page.table().select(&network(&page, "lab").uuid);
-    settle();
-    assert!(view.text().contains("lab") && !button(&page, "_Discard").is_sensitive());
-    page.table().select(&network(&page, "default").uuid);
-    settle();
-    assert_eq!(view.text(), typed);
+    assert!(button(&editor, "_Apply").is_sensitive());
+    show_view(&editor, Some(Section::Overview));
+    wait_until(|| shows(&editor, "lan"));
+    show_view(&editor, None);
 
     view.type_text("<network>");
     settle();
-    assert!(!button(&page, "_Apply").is_sensitive());
+    assert!(!button(&editor, "_Apply").is_sensitive());
+    assert!(!editor.imp().mode.is_sensitive());
     view.type_text(&typed);
     settle();
-    click(&page, "_Apply");
-    wait_until(|| page.network().unwrap().definition.domain() == Some("lan"));
-    settle();
-    assert!(!button(&page, "_Apply").is_sensitive());
-    assert!(!button(&page, "_Discard").is_sensitive());
+    apply(&editor);
+    let stored = || network(&page, "default").definition;
+    wait_until(|| stored().domain() == Some("lan"));
 
-    view.type_text("nothing");
+    // Another program changes it while nothing is open here, and then while
+    // there are changes.
+    let change = |domain: &str| {
+        let old = stored();
+        let mut new = old.clone();
+        new.set_domain(Some(domain));
+        let uuid = network(&page, "default").uuid;
+        let work = call(&host.connection, |it| it.change_network(&uuid, old, new));
+        gtk::glib::MainContext::default().block_on(work).unwrap();
+        page.read();
+        wait_until(|| stored().domain() == Some(domain));
+    };
+    change("other");
+    wait_until(|| editor.draft().domain() == Some("other"));
+    assert!(!editor.has_changes());
+    view.type_text(&view.text().replace("other", "mine"));
     settle();
-    click(&page, "_Discard");
-    assert!(view.text().contains("<domain name"));
+    change("third");
+    assert_eq!(editor.draft().domain(), Some("mine"));
+    click(&editor, "_Apply");
+    wait_until(|| shows(&host.dialog(), "Could Not Change “default”"));
+    host.accept("_Close");
+    assert_eq!(stored().domain(), Some("third"));
+    click(&editor, "Re_vert");
+    wait_until(|| editor.draft().domain() == Some("third"));
 }
 
 #[gtk::test]
 fn the_networks_page_goes_away() {
     let host = Host::new();
     let page = host.networks();
-    for view in ["ipv4", "dhcp", "xml"] {
-        show_view(&page, view);
+    let editor = open(&page, "default");
+    for section in Section::ALL.map(Some).into_iter().chain([None]) {
+        show_view(&editor, section);
     }
+    network_dialogs::add_lease(&editor);
+    host.dialog().force_close();
+    settle();
+    editor.force_close();
     network_dialogs::add(&page);
     host.dialog().force_close();
-    network_dialogs::add_lease(&page, &page.network().unwrap());
-    host.dialog().force_close();
-    let weak = page.downgrade();
-    drop(page);
+    let weak = (page.downgrade(), editor.downgrade());
+    drop((page, editor));
     host.window.set_content(gtk::Widget::NONE);
     settle();
-    wait_until(|| weak.upgrade().is_none());
+    wait_until(|| weak.0.upgrade().is_none() && weak.1.upgrade().is_none());
 }
 
 fn all<T: IsA<gtk::Widget>>(widget: &impl IsA<gtk::Widget>, found: &mut Vec<T>) {
@@ -462,6 +598,7 @@ fn check_menus(view: &gtk::ColumnView) {
     let mut buttons: Vec<gtk::MenuButton> = Vec::new();
     all(view, &mut buttons);
     assert!(!buttons.is_empty());
+    wait_until(|| buttons.iter().all(|button| button.width() > 0));
     let controllers = view.observe_controllers();
     let clicks = controllers.iter::<glib::Object>().map(Result::unwrap);
     let mut clicks = clicks.filter_map(|it| it.downcast::<gtk::GestureClick>().ok());
@@ -473,8 +610,9 @@ fn check_menus(view: &gtk::ColumnView) {
         let bounds = button.compute_bounds(view).unwrap();
         let (x, y) = (20.0, bounds.y() + bounds.height() / 2.0);
         click.emit_by_name::<()>("pressed", &[&1, &x, &f64::from(y)]);
-        let menu = find(view, &|menu: &gtk::PopoverMenu| {
-            menu.parent().as_ref() == Some(view.upcast_ref())
+        let page = view.ancestor(adw::Bin::static_type()).unwrap();
+        let menu = find(&page, &|menu: &gtk::PopoverMenu| {
+            menu.parent().as_ref() == Some(&page)
         });
         let menu = menu.expect("a menu at the pointer");
         assert_eq!(items_of(&menu), expected);

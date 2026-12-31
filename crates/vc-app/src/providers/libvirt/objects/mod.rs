@@ -3,8 +3,10 @@
 
 //! The pages for what libvirt has besides VMs: virtual networks and storage.
 
-mod network_details;
+mod network_changes;
 mod network_dialogs;
+mod network_editor;
+mod network_form;
 mod networks;
 mod storage;
 mod storage_dialogs;
