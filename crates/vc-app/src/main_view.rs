@@ -1017,6 +1017,11 @@ impl VcMainView {
         })
     }
 
+    /// Goes to the tab of `vm`, and there to its console, details or snapshots.
+    pub fn open_vm_at(&self, vm: &VcVm, name: &str) {
+        self.open(Node::Vm(vm.clone()), true).show_vm_view(name);
+    }
+
     fn show_vm_view(&self, name: &str) {
         if let Some(page) = self.current_tab().and_then(|tab| tab.vm_page()) {
             page.show_view(name);
@@ -1034,7 +1039,7 @@ fn open_step(node: &Node) -> Step {
 }
 
 /// `None` when the app cannot change the settings of a VM.
-fn settings_ui(vm: &VcVm) -> Option<&'static dyn ProviderUi> {
+pub fn settings_ui(vm: &VcVm) -> Option<&'static dyn ProviderUi> {
     vm.connection()?.provider_id().and_then(providers::ui)
 }
 

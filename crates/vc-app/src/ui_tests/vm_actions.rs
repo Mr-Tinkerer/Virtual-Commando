@@ -48,7 +48,7 @@ fn check_buttons(widget: &gtk::Widget) -> Vec<gtk::CheckButton> {
 }
 
 /// The labels in a menu, with those of its sections.
-fn entries(menu: &impl IsA<gio::MenuModel>) -> Vec<String> {
+pub fn entries(menu: &impl IsA<gio::MenuModel>) -> Vec<String> {
     let mut found = Vec::new();
     for index in 0..menu.n_items() {
         if let Some(label) = menu.item_attribute_value(index, "label", None) {

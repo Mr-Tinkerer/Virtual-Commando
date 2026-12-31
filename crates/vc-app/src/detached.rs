@@ -18,7 +18,7 @@ use crate::library::{VcVm, items};
 use crate::logging::steps::{N_, Step};
 use crate::main_view::VcMainView;
 use crate::tab::VcTab;
-use crate::window;
+use crate::{vm_actions, window};
 
 /// The header bar needs less room without a sidebar next to it.
 const NARROW: f64 = 700.0;
@@ -234,6 +234,9 @@ impl VcMainView {
     pub fn set_up_tab_menu(&self) {
         let imp = self.imp();
         let menu = gio::Menu::new();
+        // Filled for each tab.
+        let about_vm = gio::Menu::new();
+        menu.append_section(None, &about_vm);
         let windows = gio::Menu::new();
         if self.is_detached() {
             let text = gettext("Move _Back to Main Window");
@@ -270,6 +273,19 @@ impl VcMainView {
             self,
             move |_, page| {
                 view.imp().menu_page.set(page);
+                let vm = page
+                    .and_then(|page| page.child().downcast::<VcTab>().ok())
+                    .and_then(|tab| tab.vm());
+                if page.is_some() {
+                    about_vm.remove_all();
+                }
+                if let Some(vm) = &vm {
+                    // Not in a section of its own, because GTK would keep the
+                    // old submenu when that goes.
+                    vm_actions::fill_tab_menu(&about_vm, vm);
+                }
+                let actions = vm.map(|vm| vm_actions::group(&vm, &view));
+                view.insert_action_group(vm_actions::TAB_VM, actions.as_ref());
                 // Without one, the menu has closed.
                 let can_move = page.is_some_and(|page| !page.is_pinned());
                 let is_alone = view.is_alone();

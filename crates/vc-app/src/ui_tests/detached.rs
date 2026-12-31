@@ -6,7 +6,9 @@
 
 use std::cell::Cell;
 
+use super::vm_actions::entries;
 use super::*;
+use crate::library::Status;
 use crate::tab::VcTab;
 
 fn app_with_vms() -> (App, VmId, VmId) {
@@ -51,6 +53,45 @@ fn detached(app: &App) -> Vec<VcMainView> {
 fn saved_tabs() -> Vec<String> {
     let tabs = settings::app().strv("open-tabs");
     tabs.iter().map(|tab| tab.to_string()).collect()
+}
+
+#[gtk::test]
+fn the_menu_of_a_tab_is_about_its_vm() {
+    let (app, web, _) = app_with_vms();
+    let tab_view = app.view.imp().tab_view.get();
+    let labels = |title: &str| {
+        let page = page(&app.view, title);
+        tab_view.emit_by_name::<()>("setup-menu", &[&Some(&page)]);
+        let labels = entries(&tab_view.menu_model().unwrap());
+        tab_view.emit_by_name::<()>("setup-menu", &[&None::<adw::TabPage>]);
+        labels
+    };
+    let of_vm = ["Power", "Settings", "Snapshots", "Detach Tab", "Close Tab"];
+    assert_eq!(labels("web"), of_vm);
+    let vm = app.connection.vm(&web).unwrap();
+    let menu = gio::Menu::new();
+    crate::vm_actions::fill_tab_menu(&menu, &vm);
+    let power = entries(&menu.item_link(0, "submenu").unwrap());
+    assert_eq!(power[..3], ["Pause", "Shut Down", "Reboot"]);
+    assert_eq!(labels("Home"), of_vm[3..]);
+    assert_eq!(labels("mail"), of_vm);
+
+    // It is not the one in front.
+    assert_eq!(app.tabs(), ["Home", "web", "mail*"]);
+    choose(&app.view, "web", "tab-vm.pause");
+    wait_until(|| vm.status() == Status::Paused);
+    assert_eq!(app.tabs(), ["Home", "web", "mail*"]);
+
+    choose(&app.view, "web", "tab-vm.snapshots");
+    assert_eq!(app.tabs(), ["Home", "web*", "mail"]);
+    let vm_page = app.view.current_tab().unwrap().vm_page().unwrap();
+    assert_eq!(vm_page.visible_view().as_deref(), Some("snapshots"));
+
+    // Apply & Reboot does this.
+    app.view.open(Node::Home, true);
+    app.view.open_vm_at(&vm, "console");
+    assert_eq!(app.tabs(), ["Home", "web*", "mail"]);
+    assert_eq!(vm_page.visible_view().as_deref(), Some("console"));
 }
 
 #[gtk::test]

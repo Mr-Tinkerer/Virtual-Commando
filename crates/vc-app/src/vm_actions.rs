@@ -17,7 +17,7 @@ use crate::guest_wait::{GuestWait, PATIENCE};
 use crate::library::{ConnectionState, Node, Status, VcVm, Work, watch};
 use crate::logging::steps::{self, N_, Step};
 use crate::logs_page::Show;
-use crate::main_view::VcMainView;
+use crate::main_view::{VcMainView, settings_ui};
 use crate::widgets::{VcOsTile, VcVmCard};
 use crate::{delete_dialog, errors, folders, icon_dialog, rename_dialog, settings};
 
@@ -33,6 +33,9 @@ const POWER: [(&str, PowerAction); 9] = [
     ("vm.force-reset", PowerAction::ForceReset),
     ("vm.discard-saved-state", PowerAction::DiscardSavedState),
 ];
+
+/// What `vm` is called in the menu of a tab.
+pub const TAB_VM: &str = "tab-vm";
 
 /// The step in the log.
 fn step(action: PowerAction, vm: &VcVm) -> Step {
@@ -66,6 +69,10 @@ pub fn group(vm: &VcVm, view: &VcMainView) -> gio::SimpleActionGroup {
     let settings = plain("vm.settings", N_("Open the settings"));
     add(&group, "vm.settings", settings, vm, view, |view, vm| {
         view.open(Node::Vm(vm.clone()), true).edit_settings();
+    });
+    let snapshots = plain("vm.snapshots", N_("Show the snapshots"));
+    add(&group, "vm.snapshots", snapshots, vm, view, |view, vm| {
+        view.open_vm_at(vm, "snapshots");
     });
     let start = |vm: &VcVm| step(run_action(vm).unwrap_or(PowerAction::Start), vm);
     add(&group, "vm.run", start, vm, view, run);
@@ -108,6 +115,11 @@ pub fn group(vm: &VcVm, view: &VcMainView) -> gio::SimpleActionGroup {
                 }
             };
             enable("run", can_run(&vm));
+            enable("settings", settings_ui(&vm).is_some());
+            enable(
+                "snapshots",
+                has(&vm, |capabilities| capabilities.snapshots.is_some()),
+            );
             let renames = has(&vm, |capabilities| capabilities.rename);
             enable("change-icon", is_ready(&vm));
             enable("rename", is_ready(&vm) && renames);
@@ -516,31 +528,35 @@ pub fn primary(vm: &VcVm) -> Primary {
 }
 
 /// The menu of the power button. Its entries stay in place, and are greyed out
-/// when they do not fit.
-pub fn power_menu() -> gio::Menu {
+/// when they do not fit. `prefix` is that of the actions.
+pub fn power_menu(prefix: &str) -> gio::Menu {
+    let name = |action: &str| format!("{prefix}.{action}");
     let menu = gio::Menu::new();
     let graceful = gio::Menu::new();
-    graceful.append(Some(&gettext("_Shut Down")), Some("vm.shut-down"));
-    graceful.append(Some(&gettext("_Reboot")), Some("vm.reboot"));
-    graceful.append(Some(&gettext("Suspend to _Disk")), Some("vm.save"));
+    graceful.append(Some(&gettext("_Shut Down")), Some(&name("shut-down")));
+    graceful.append(Some(&gettext("_Reboot")), Some(&name("reboot")));
+    graceful.append(Some(&gettext("Suspend to _Disk")), Some(&name("save")));
     menu.append_section(None, &graceful);
     let forceful = gio::Menu::new();
-    forceful.append(Some(&gettext("_Force Off")), Some("vm.force-off"));
-    forceful.append(Some(&gettext("Force R_eset")), Some("vm.force-reset"));
+    forceful.append(Some(&gettext("_Force Off")), Some(&name("force-off")));
+    forceful.append(Some(&gettext("Force R_eset")), Some(&name("force-reset")));
     menu.append_section(None, &forceful);
     menu.append_section(
         None,
         &only_enabled(&[
-            (gettext("Start _Paused"), "vm.start-paused"),
-            (gettext("Start With New _NVRAM…"), "vm.start-with-new-nvram"),
-            (gettext("Discard Saved S_tate"), "vm.discard-saved-state"),
+            (gettext("Start _Paused"), name("start-paused")),
+            (
+                gettext("Start With New _NVRAM…"),
+                name("start-with-new-nvram"),
+            ),
+            (gettext("Discard Saved S_tate"), name("discard-saved-state")),
         ]),
     );
     menu
 }
 
 /// Hides what does not fit, instead of greying it out.
-fn only_enabled(entries: &[(String, &str)]) -> gio::Menu {
+fn only_enabled(entries: &[(String, String)]) -> gio::Menu {
     let menu = gio::Menu::new();
     for (label, action) in entries {
         let item = gio::MenuItem::new(Some(label), Some(action));
@@ -588,6 +604,32 @@ pub fn menu(vm: &VcVm, view: &VcMainView, is_open: bool) -> gio::Menu {
         menu.append_section(None, &delete);
     }
     menu
+}
+
+/// Fills a section of the menu of a tab. The tab can be in the background,
+/// where its header doesn't show. So the actions are not called `vm.…`, which
+/// are those of the tab in front, and the menu shows no shortcuts for them.
+pub fn fill_tab_menu(menu: &gio::Menu, vm: &VcVm) {
+    if has(vm, |capabilities| !capabilities.power.is_empty()) {
+        let power = gio::Menu::new();
+        let start = gio::Menu::new();
+        let primary = primary(vm);
+        let action = primary.action.replacen("vm", TAB_VM, 1);
+        start.append(Some(&primary.label), Some(&action));
+        power.append_section(None, &start);
+        power.append_section(None, &power_menu(TAB_VM));
+        menu.append_submenu(Some(&gettext("_Power")), &power);
+    }
+    menu.append(
+        Some(&gettext("Se_ttings")),
+        Some(&format!("{TAB_VM}.settings")),
+    );
+    if has(vm, |capabilities| capabilities.snapshots.is_some()) {
+        menu.append(
+            Some(&gettext("S_napshots")),
+            Some(&format!("{TAB_VM}.snapshots")),
+        );
+    }
 }
 
 /// Only the power actions for its state.
