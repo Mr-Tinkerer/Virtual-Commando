@@ -26,24 +26,31 @@ pub struct Past {
     /// What it ran with, or would have started with.
     pub running: DomainDef,
     pub inactive: DomainDef,
+    /// As in `DomainState`.
+    pub known: DomainDef,
     /// What waited for the shutdown. Read from a file, it has no values.
     pub pending: Vec<Change>,
 }
 
 impl Past {
     /// `None` for a VM that is not stored.
-    pub fn of(state: &DomainState) -> Option<Self> {
+    pub fn of(state: &DomainState, known: DomainDef) -> Option<Self> {
         let inactive = state.inactive.clone()?;
         Some(Self {
             running: state.running.clone().unwrap_or_else(|| inactive.clone()),
             inactive,
+            known,
             pending: state.pending.clone(),
         })
     }
 
     fn write(&self) -> String {
         let mut root = Element::new("vm");
-        for (name, definition) in [("running", &self.running), ("saved", &self.inactive)] {
+        for (name, definition) in [
+            ("running", &self.running),
+            ("saved", &self.inactive),
+            ("known", &self.known),
+        ] {
             root.push(Element::new(name).with_child(definition.element().clone()));
         }
         for change in &self.pending {
@@ -101,6 +108,7 @@ impl Past {
         Some(Self {
             running: definition("running")?,
             inactive: definition("saved")?,
+            known: definition("known").or_else(|| definition("saved"))?,
             pending: root.all("waits").map(change).collect(),
         })
     }
@@ -258,6 +266,7 @@ mod tests {
         let past = Past {
             running: DomainDef::parse(XML).unwrap(),
             inactive: DomainDef::parse(XML.replace("virtio", "e1000e")).unwrap(),
+            known: DomainDef::parse(XML.replace("virtio", "e1000")).unwrap(),
             pending: vec![
                 change(Item::Setting("vcpu".into()), "@current"),
                 change(
@@ -290,6 +299,7 @@ mod tests {
         assert_eq!(read.pending, past.pending);
         assert_eq!(diff(&read.running, &past.running), []);
         assert_eq!(diff(&read.inactive, &past.inactive), []);
+        assert_eq!(diff(&read.known, &past.known), []);
         assert_ne!(diff(&read.running, &read.inactive), []);
         vms.keep_only(|id| *id == vm);
         let vms = PastVms::load_from(&folder, uri);

@@ -96,8 +96,30 @@ pub enum Mark {
     Changed,
     /// The running VM only gets it after it shuts down.
     Waits,
-    /// Another program changed it only in the running VM.
+    /// Another program changed the saved settings, and that applies already.
     Outside,
+    /// Another program changed it only in the running VM.
+    OutsideLive,
+    /// Another program changed the saved settings, and the running VM only gets
+    /// it after it shuts down.
+    OutsideWaits,
+}
+
+impl Mark {
+    pub fn is_outside(self) -> bool {
+        matches!(self, Self::Outside | Self::OutsideLive | Self::OutsideWaits)
+    }
+
+    /// `is_new` is the mark for a change by another program that the user has
+    /// not seen yet.
+    fn of(has_unsaved: bool, is_new: Option<Self>, waits: bool) -> Self {
+        match is_new {
+            Some(mark) if !has_unsaved => mark,
+            _ if waits => Self::Waits,
+            _ if has_unsaved => Self::Changed,
+            _ => Self::None,
+        }
+    }
 }
 
 mod imp {
@@ -768,6 +790,9 @@ impl VcHardwareEditor {
             return;
         };
         imp.unsaved.replace(unsaved);
+        if let (Some(edit), Some(state)) = (&mut *imp.edit.borrow_mut(), &*imp.state.borrow()) {
+            edit.follow_known(state);
+        }
         let waits = {
             let state = imp.state.borrow();
             let edit = imp.edit.borrow();
@@ -884,15 +909,15 @@ impl VcHardwareEditor {
                 .iter()
                 .any(|change| changes::is_on_page(change, page, &definition))
         };
-        if has(&self.imp().waits.borrow()) {
-            Mark::Waits
-        } else if has(&self.imp().unsaved.borrow()) || self.is_growing(page) {
-            Mark::Changed
-        } else if has(&self.imp().outside.elsewhere.borrow()) {
-            Mark::Outside
-        } else {
-            Mark::None
-        }
+        let imp = self.imp();
+        let waits = has(&imp.waits.borrow());
+        let has_unsaved = has(&imp.unsaved.borrow()) || self.is_growing(page);
+        let elsewhere = imp.outside.elsewhere.borrow();
+        let has = |changes: &[Change]| {
+            let mut changes = changes.iter();
+            changes.any(|change| outside::is_here(change, page, &definition))
+        };
+        Mark::of(has_unsaved, elsewhere.mark(has, waits), waits)
     }
 
     fn is_growing(&self, page: &Page) -> bool {
@@ -1022,15 +1047,11 @@ impl VcHardwareEditor {
         if matches!(key, form::Key::Vcpus) {
             return self.vcpu_mark(&definition);
         }
-        if key.is_in(&self.imp().waits.borrow(), &definition) {
-            Mark::Waits
-        } else if key.is_in(&self.imp().unsaved.borrow(), &definition) {
-            Mark::Changed
-        } else if key.is_in(&self.imp().outside.on_page.borrow(), &definition) {
-            Mark::Outside
-        } else {
-            Mark::None
-        }
+        let imp = self.imp();
+        let has = |changes: &[Change]| key.is_in(changes, &definition);
+        let waits = has(&imp.waits.borrow());
+        let on_page = imp.outside.on_page.borrow();
+        Mark::of(has(&imp.unsaved.borrow()), on_page.mark(has, waits), waits)
     }
 
     /// The number is part of the same text as the maximum.
@@ -1040,16 +1061,12 @@ impl VcHardwareEditor {
         let running = state.as_ref().and_then(|state| state.running.as_ref());
         let waits = self.imp().waits.borrow();
         let vcpu = form::Key::Setting("vcpu", &[""]);
-        if running.is_some_and(|running| running.vcpus() != count) && vcpu.is_in(&waits, definition)
-        {
-            Mark::Waits
-        } else if self.read(|edit| edit.original().vcpus()) != Some(count) {
-            Mark::Changed
-        } else if vcpu.is_in(&self.imp().outside.on_page.borrow(), definition) {
-            Mark::Outside
-        } else {
-            Mark::None
-        }
+        let waits = running.is_some_and(|running| running.vcpus() != count)
+            && vcpu.is_in(&waits, definition);
+        let has_unsaved = self.read(|edit| edit.original().vcpus()) != Some(count);
+        let on_page = self.imp().outside.on_page.borrow();
+        let is_new = on_page.mark(|changes| vcpu.is_in(changes, definition), waits);
+        Mark::of(has_unsaved, is_new, waits)
     }
 
     // Devices

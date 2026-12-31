@@ -8,7 +8,8 @@ use std::sync::Arc;
 use tracing_subscriber::prelude::*;
 use virtual_commando_core::{ProviderRegistry, Time, Uri};
 use virtual_commando_xml::{
-    Controller, Disk, DiskBus, Element, Firmware, HostDevice, Interface, UsbDevice, WatchdogAction,
+    Controller, Disk, DiskBus, Element, Firmware, HostDevice, Interface, NicModel, NicSource,
+    UsbDevice, UserBackend, WatchdogAction,
 };
 
 use super::add::Kind;
@@ -1940,14 +1941,14 @@ fn a_change_from_outside_has_its_own_dot_until_someone_looks() {
     change_outside(&setup, |vm| {
         vm.interfaces_mut().next().unwrap().set_link_up(true);
     });
-    assert_eq!(editor.page_mark(&page), Mark::Outside);
+    assert_eq!(editor.page_mark(&page), Mark::OutsideLive);
     assert_eq!((setup.banner(), editor.has_changes()), (None, false));
 
     // The page shows what the VM has, and which row that is.
     setup.show(page.clone());
     let row: adw::SwitchRow = setup.row("Cable connected");
     assert!(row.is_active());
-    assert_eq!(editor.mark(&key), Mark::Outside);
+    assert_eq!(editor.mark(&key), Mark::OutsideLive);
     assert_eq!(editor.page_mark(&page), Mark::None);
     editor.forget_outside(&key);
     assert_eq!(editor.mark(&key), Mark::None);
@@ -1998,7 +1999,7 @@ fn devices_that_come_and_go_outside_say_so() {
         ("hostdev", "added this device"),
     ] {
         let page = Page::Device(DeviceRef::new(tag, 1));
-        assert_eq!(setup.editor.page_mark(&page), Mark::Outside, "{tag}");
+        assert_eq!(setup.editor.page_mark(&page), Mark::OutsideLive, "{tag}");
         setup.show(page.clone());
         assert_eq!(setup.editor.page_mark(&page), Mark::None, "{tag}");
         let form = setup.editor.imp().form.child().unwrap();
@@ -2006,4 +2007,61 @@ fn devices_that_come_and_go_outside_say_so() {
     }
     setup.show(Page::Device(DeviceRef::new("interface", 0)));
     assert_eq!(setup.editor.outside_device(&setup.editor.page()), None);
+}
+
+#[gtk::test]
+fn a_change_to_the_saved_settings_from_outside_has_a_dot_too() {
+    let setup = Setup::new(None);
+    let editor = &setup.editor;
+    let mut state = editor.imp().state.borrow().clone().unwrap();
+    // It was different before, and had another network card.
+    let mut known = state.inactive.clone().unwrap();
+    known.interfaces_mut().next().unwrap().set_link_up(true);
+    known.set_memory(1 << 30, 1 << 30);
+    known.remove_device(&DeviceRef::new("sound", 0));
+    let card = Interface::new(&NicSource::User(UserBackend::Slirp), NicModel::Virtio);
+    known.add_device(card.0);
+    state.known = Some(known);
+    // The VM is off.
+    (state.live, state.running) = (None, None);
+    let off = state.clone();
+    show_state(&setup, state);
+
+    let nic = DeviceRef::new("interface", 0);
+    let (network, sound) = (
+        Page::Device(nic.clone()),
+        Page::Device(DeviceRef::new("sound", 0)),
+    );
+    for page in [&network, &sound, &Page::Memory] {
+        assert_eq!(editor.page_mark(page), Mark::Outside, "{page:?}");
+    }
+    assert_eq!((setup.banner(), editor.has_changes()), (None, false));
+    let shows = |text: &str| {
+        let form = editor.imp().form.child().unwrap();
+        texts(&form).iter().any(|it| it.contains(text))
+    };
+    // The first page is open, and says which device is gone.
+    assert!(shows("Another program removed: Network"));
+
+    setup.show(network.clone());
+    assert_eq!(editor.mark(&Key::Device(nic, &["link"])), Mark::Outside);
+    assert_eq!(editor.page_mark(&network), Mark::None);
+    setup.show(sound.clone());
+    assert!(shows("Another program added this device."));
+    setup.show(Page::Overview);
+    assert!(!shows("Another program removed"));
+    assert_eq!(editor.page_mark(&Page::Memory), Mark::Outside);
+
+    // While it runs, the new memory still has to wait.
+    let mut running = off;
+    let mut live = running.inactive.clone().unwrap();
+    live.set_memory(1 << 30, 1 << 30);
+    running.pending =
+        virtual_commando_xml::pending_changes(&live, running.inactive.as_ref().unwrap());
+    (running.live, running.running) = (Some(live.clone()), Some(live));
+    show_state(&setup, running);
+    assert!(setup.banner().is_some());
+    assert_eq!(editor.page_mark(&Page::Memory), Mark::OutsideWaits);
+    setup.show(Page::Memory);
+    assert_eq!(editor.page_mark(&Page::Memory), Mark::Waits);
 }

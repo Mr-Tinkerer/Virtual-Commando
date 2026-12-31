@@ -488,3 +488,56 @@ fn an_edit_knows_what_will_wait() {
     vm.domain.destroy().unwrap();
     assert_eq!(waiting(&edit), [""; 0]);
 }
+
+/// Only what another program changed is outside, until the user has seen it.
+#[test]
+fn changes_to_the_stored_definition_by_others_are_told_apart() {
+    let vm = Vm::define("told-apart");
+    let mut model = Model::new(&vm.connection);
+    model.sync();
+    let outside = |model: &Model| -> Vec<String> {
+        let state = model.vms[&vm.id].data.get::<DomainState>().unwrap();
+        let mut edit = block_on(vm.libvirt().edit(&vm.id)).unwrap();
+        edit.follow_known(state);
+        let paths = edit.saved_outside().into_iter();
+        paths
+            .flat_map(|(change, _)| change.values)
+            .map(|value| value.path)
+            .collect()
+    };
+    assert!(outside(&model).is_empty());
+    let has_title = |model: &Model, title: &str| {
+        let state = model.vms[&vm.id].data.get::<DomainState>().unwrap();
+        let stored = state.inactive.as_ref().unwrap();
+        // Until then, the app is still changing it.
+        stored.title() == Some(title) && state.known.is_some()
+    };
+
+    // The app itself.
+    let edit = vm.edit(|definition| definition.set_title(Some("One")));
+    vm.apply(edit).unwrap();
+    model.wait_for("the first title", |model, _| has_title(model, "One"));
+    assert!(outside(&model).is_empty());
+
+    // Another program, such as `virsh edit`.
+    let mut stored = vm.stored();
+    let mut nics = stored.interfaces_mut();
+    nics.next().unwrap().set_link_up(false);
+    drop(nics);
+    let connect = vm.domain.connect().unwrap();
+    connect.define_domain_xml(&stored.xml()).unwrap();
+    model.wait_for("the cable", |model, _| outside(model) == ["link@state"]);
+
+    // The app again, which leaves the other one.
+    let edit = vm.edit(|definition| definition.set_title(Some("Two")));
+    vm.apply(edit).unwrap();
+    model.wait_for("the second title", |model, _| has_title(model, "Two"));
+    assert_eq!(outside(&model), ["link@state"]);
+
+    let state = model.vms[&vm.id].data.get::<DomainState>().unwrap();
+    let mut edit = block_on(vm.libvirt().edit(&vm.id)).unwrap();
+    edit.follow_known(state);
+    let seen = edit.saved_outside().into_iter().map(|(change, _)| change);
+    vm.libvirt().saw_outside(&vm.id, seen.collect());
+    model.wait_for("nothing new", |model, _| outside(model).is_empty());
+}

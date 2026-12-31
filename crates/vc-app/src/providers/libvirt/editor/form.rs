@@ -77,8 +77,8 @@ pub fn set_dot(dot: &gtk::Widget, mark: Mark) {
     let is_visible = mark != Mark::None;
     dot.set_visible(is_visible);
     for (class, is_it) in [
-        ("paused", mark != Mark::Outside),
-        ("outside", mark == Mark::Outside),
+        ("paused", !mark.is_outside()),
+        ("outside", mark.is_outside()),
     ] {
         if is_it {
             dot.add_css_class(class);
@@ -102,7 +102,9 @@ pub fn mark_text(mark: Mark) -> Option<String> {
         Mark::None => None,
         Mark::Changed => Some(gettext("Changed")),
         Mark::Waits => Some(gettext("Changed · applies after shutdown")),
-        Mark::Outside => Some(gettext("Changed outside the app · lasts until shutdown")),
+        Mark::Outside => Some(gettext("Changed outside the app")),
+        Mark::OutsideLive => Some(gettext("Changed outside the app · lasts until shutdown")),
+        Mark::OutsideWaits => Some(gettext("Changed outside the app · applies after shutdown")),
     }
 }
 

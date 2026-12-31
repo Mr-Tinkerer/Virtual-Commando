@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Virtual Commando contributors
 
-//! Shows what another program changed only in the running VM, such as
-//! `virsh domif-setlink`. The rows have the values that the VM runs with, and
-//! a dot that goes away once the user has looked.
+//! Shows what another program changed, such as `virsh edit`. It gets a dot that
+//! goes away once the user has looked. For what changed only in the running VM,
+//! as `virsh domif-setlink` does it, the rows have the values that it runs with.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -13,20 +13,56 @@ use adw::subclass::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
 use virtual_commando_core::VmId;
-use virtual_commando_libvirt::LibvirtConnection;
-use virtual_commando_xml::{Change, Item};
+use virtual_commando_libvirt::{DomainEdit, LibvirtConnection};
+use virtual_commando_xml::{Change, DomainDef, Item};
 
 use super::form::Key;
-use super::{Page, VcHardwareEditor, changes, follow};
+use super::{Mark, Page, VcHardwareEditor, changes, follow, list_items};
 
 /// The changes that still have a dot.
 #[derive(Default)]
 pub struct Outside {
     /// Those of the pages that were not opened yet.
-    pub elsewhere: RefCell<Vec<Change>>,
+    pub elsewhere: RefCell<Changes>,
     /// Those that were new when the current page was opened.
-    pub on_page: RefCell<Vec<Change>>,
+    pub on_page: RefCell<Changes>,
     page: RefCell<Option<Page>>,
+    /// The titles of the devices that are gone, for their page has gone too.
+    removed: RefCell<Vec<String>>,
+}
+
+#[derive(Default)]
+pub struct Changes {
+    /// Only in the running VM.
+    live: Vec<Change>,
+    /// In the saved settings.
+    saved: Vec<Change>,
+}
+
+impl Changes {
+    /// `waits` is whether the running VM does not have the saved value.
+    pub fn mark(&self, has: impl Fn(&[Change]) -> bool, waits: bool) -> Option<Mark> {
+        if has(&self.live) {
+            Some(Mark::OutsideLive)
+        } else if has(&self.saved) {
+            let mark = if waits {
+                Mark::OutsideWaits
+            } else {
+                Mark::Outside
+            };
+            Some(mark)
+        } else {
+            None
+        }
+    }
+}
+
+/// Like `is_on_page`, but devices that are gone are on the first page.
+pub fn is_here(change: &Change, page: &Page, definition: &DomainDef) -> bool {
+    match (&change.item, page) {
+        (Item::Device { new: None, .. }, page) => *page == Page::Overview,
+        _ => changes::is_on_page(change, page, definition),
+    }
 }
 
 /// What the user has looked at, of one run of a VM.
@@ -59,44 +95,77 @@ fn without_place(change: &Change) -> Change {
 impl VcHardwareEditor {
     /// The user has looked at the changes on the current page.
     pub fn look_at_page(&self) {
-        let imp = self.imp();
+        let outside = &self.imp().outside;
         let page = self.page();
-        let Some((all, definition)) =
-            self.read(|edit| (edit.outside_changes(), edit.definition.clone()))
-        else {
+        let read = |edit: &DomainEdit| {
+            let live = edit.outside_changes().into_iter();
+            // What to remember, whether it is saved, and what to show.
+            let live = live.map(|change| (without_place(&change), false, change));
+            let saved = edit.saved_outside().into_iter();
+            let saved = saved.map(|(change, here)| (change, true, here));
+            let all: Vec<_> = live.chain(saved).collect();
+            (all, edit.definition.clone(), edit.known().cloned())
+        };
+        let Some((all, definition, known)) = self.read(read) else {
             return;
         };
+        let id = self.vm().id();
         let run = self.vm().with(|vm| vm.run.clone());
+        let is_here = |change: &Change| is_here(change, &page, &definition);
         let new: Vec<_> = SEEN.with_borrow_mut(|seen| {
-            let seen = seen.entry(self.vm().id()).or_default();
+            let seen = seen.entry(id.clone()).or_default();
             if seen.run != run {
                 *seen = Seen::default();
                 seen.run = run;
             }
             // Something that is back to normal counts as new when it is
             // changed again.
-            let now: Vec<_> = all.iter().map(without_place).collect();
-            seen.changes.retain(|change| now.contains(change));
-            let new = all.into_iter().filter(|change| {
-                let change = without_place(change);
-                !seen.changes.contains(&change)
-            });
-            let new: Vec<_> = new.collect();
-            let here = new
-                .iter()
-                .filter(|change| changes::is_on_page(change, &page, &definition));
-            seen.changes.extend(here.map(without_place));
+            seen.changes
+                .retain(|change| all.iter().any(|(other, ..)| other == change));
+            let new = all.into_iter();
+            let new: Vec<_> = new
+                .filter(|(change, ..)| !seen.changes.contains(change))
+                .collect();
+            let here = new.iter().filter(|(.., here)| is_here(here));
+            seen.changes.extend(here.map(|(change, ..)| change.clone()));
             new
         });
-        let (here, elsewhere): (Vec<_>, Vec<_>) = new
-            .into_iter()
-            .partition(|change| changes::is_on_page(change, &page, &definition));
-        imp.outside.elsewhere.replace(elsewhere);
-        let mut on_page = imp.outside.on_page.borrow_mut();
-        if imp.outside.page.replace(Some(page.clone())).as_ref() != Some(&page) {
-            on_page.clear();
+
+        if outside.page.replace(Some(page.clone())).as_ref() != Some(&page) {
+            outside.on_page.take();
+            outside.removed.take();
         }
-        on_page.extend(here);
+        let titles = known.as_ref().map(list_items).unwrap_or_default();
+        let mut elsewhere = Changes::default();
+        let mut on_page = outside.on_page.borrow_mut();
+        let mut seen = Vec::new();
+        for (change, is_saved, shown) in new {
+            let target = if is_here(&shown) {
+                if is_saved {
+                    seen.push(change);
+                }
+                if let Item::Device { old, new: None } = &shown.item {
+                    let old = old.clone().map(Page::Device);
+                    let title = titles.iter().find(|(page, _)| Some(page) == old.as_ref());
+                    let title = title.map(|(_, description)| description.title.clone());
+                    outside.removed.borrow_mut().extend(title);
+                }
+                &mut *on_page
+            } else {
+                &mut elsewhere
+            };
+            if is_saved {
+                target.saved.push(shown);
+            } else {
+                target.live.push(shown);
+            }
+        }
+        drop(on_page);
+        outside.elsewhere.replace(elsewhere);
+        if !seen.is_empty() {
+            // It stays known after the app was closed.
+            let _ = self.libvirt(|libvirt| libvirt.saw_outside(&id, seen));
+        }
     }
 
     /// The user clicked on the row of `key`.
@@ -109,10 +178,13 @@ impl VcHardwareEditor {
             key => key,
         };
         let mut on_page = self.imp().outside.on_page.borrow_mut();
-        let count = on_page.len();
-        on_page.retain(|change| !key.is_in(std::slice::from_ref(change), &definition));
-        let is_same = on_page.len() == count;
-        drop(on_page);
+        let on_page = &mut *on_page;
+        let mut is_same = true;
+        for changes in [&mut on_page.live, &mut on_page.saved] {
+            let count = changes.len();
+            changes.retain(|change| !key.is_in(std::slice::from_ref(change), &definition));
+            is_same &= changes.len() == count;
+        }
         if is_same {
             return;
         }
@@ -131,14 +203,20 @@ impl VcHardwareEditor {
 
     /// What to say about a device that another program added or removed.
     pub fn outside_device(&self, page: &Page) -> Option<String> {
+        let outside = &self.imp().outside;
         let Page::Device(device) = page else {
-            return None;
+            let removed = outside.removed.borrow();
+            let text = gettext("Another program removed: {devices}");
+            return (*page == Page::Overview && !removed.is_empty())
+                .then(|| text.replace("{devices}", &removed.join(", ")));
         };
+        let is_it = |change: &Change| matches!(&change.item, Item::Device { old: None, new } if new.as_ref() == Some(device));
+        if outside.on_page.borrow().saved.iter().any(is_it) {
+            return Some(gettext("Another program added this device."));
+        }
         self.read(|edit| {
             let changes = edit.outside_changes();
-            let mut changes = changes.iter().filter(|change| change.is_added_device());
-            let is_it = |change: &Change| matches!(&change.item, Item::Device { new, .. } if new.as_ref() == Some(device));
-            changes.any(is_it).then(|| {
+            changes.iter().any(is_it).then(|| {
                 if follow(device, &edit.definition, edit.saved()).is_some() {
                     gettext("Another program took this device out of the running virtual machine. It is back the next time the virtual machine starts.")
                 } else {

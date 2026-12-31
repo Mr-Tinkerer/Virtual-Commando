@@ -15,6 +15,7 @@ use virt::domain::Domain;
 use virt::error::ErrorNumber;
 use virt::sys;
 use virtual_commando_core::{ErrorDetail, ErrorKind, ModelUpdate, ObjectKind, Time, VcError, VmId};
+use virtual_commando_xml::{Change, DomainDef};
 
 use crate::call::Call;
 use crate::domain::{DomainState, lookup};
@@ -42,6 +43,12 @@ pub enum Message {
     },
     /// Read a VM again after a change that libvirt has no event for.
     Refresh(VmId),
+    /// The app itself has changed a VM. The stored definitions from right
+    /// before and after that, if there were any.
+    Changed(VmId, Option<Box<(DomainDef, DomainDef)>>),
+    /// The user has seen these changes to the stored definition by another
+    /// program. They start from `DomainState::known`.
+    Seen(VmId, Vec<Change>),
     Stop,
 }
 
@@ -52,6 +59,8 @@ pub struct Shared {
     /// Of every VM, because the log should not only have IDs.
     pub names: Mutex<HashMap<VmId, String>>,
     pub workers: WorkerPool,
+    /// The VMs that the app changes at the moment, and how many times.
+    pub changing: Mutex<HashMap<VmId, usize>>,
 }
 
 impl Shared {
@@ -67,6 +76,11 @@ impl Shared {
             Some(name) => names.insert(vm.clone(), name.into()),
             None => names.remove(vm),
         };
+    }
+
+    fn is_changing(&self, vm: &VmId) -> bool {
+        let changing = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
+        changing.contains_key(vm)
     }
 
     pub fn connect(&self) -> Option<Connect> {
@@ -161,6 +175,14 @@ impl Sync {
                 // From a connection that has been replaced.
                 Message::Event { .. } => {}
                 Message::Refresh(id) => batch.add_vm(id),
+                Message::Changed(id, change) => {
+                    self.accept_own(&id, change.as_deref());
+                    batch.add_vm(id);
+                }
+                Message::Seen(id, changes) => {
+                    self.accept(&id, &changes);
+                    batch.add_vm(id);
+                }
                 Message::Stop => {
                     self.detach();
                     return false;
@@ -368,24 +390,74 @@ impl Sync {
         }
     }
 
-    /// Finds out what another program changed only in the running VM.
+    /// The app itself made these changes to the stored definition.
+    fn accept_own(&mut self, id: &VmId, change: Option<&(DomainDef, DomainDef)>) {
+        let shared = Arc::clone(&self.shared);
+        let mut changing = shared
+            .changing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = changing.get_mut(id) {
+            *count -= 1;
+            if *count == 0 {
+                changing.remove(id);
+            }
+        }
+        drop(changing);
+        if let (Some(past), Some((before, after))) = (self.past.get(id), change) {
+            let known = outside::accept_own(&past.known, before, after);
+            let past = Past {
+                known,
+                ..past.clone()
+            };
+            self.past.set(id, Some(past));
+        }
+    }
+
+    fn accept(&mut self, id: &VmId, changes: &[Change]) {
+        let state = self.vms.get(id).and_then(|state| state.inactive.as_ref());
+        if let (Some(past), Some(inactive)) = (self.past.get(id), state) {
+            let known = outside::accept(&past.known, inactive, changes);
+            let past = Past {
+                known,
+                ..past.clone()
+            };
+            self.past.set(id, Some(past));
+        }
+    }
+
+    /// Finds out what another program changed, in the running VM and in the
+    /// stored definition.
     fn sort_out(&mut self, new: &mut DomainState) {
         let old = self.vms.get(&new.id);
-        if new.live.is_none() {
-            // It continues with how it ran.
-            if !new.has_managed_save || self.past.get(&new.id).is_none() {
-                self.past.set(&new.id, Past::of(new));
-            }
-            return;
+        let past = self.past.get(&new.id);
+        let is_active = new.live.is_some();
+        let has_started =
+            is_active && old.is_some_and(|old| old.live.is_none() && !old.has_managed_save);
+        let known = past.map(|past| past.known.clone());
+        // It had its chance to be seen.
+        let known = known.filter(|_| !has_started).or(new.inactive.clone());
+        if !self.shared.is_changing(&new.id) {
+            new.known.clone_from(&known);
         }
-        let has_started = old.is_some_and(|old| old.live.is_none() && !old.has_managed_save);
-        let before = match self.past.get(&new.id) {
-            _ if has_started => Before::Started,
-            Some(past) => Before::Known(past),
-            None => Before::Unknown,
+        if is_active {
+            let before = match past {
+                _ if has_started => Before::Started,
+                Some(past) => Before::Known(past),
+                None => Before::Unknown,
+            };
+            outside::sort_out(new, &before);
+        }
+        let next = match (past, known) {
+            // It continues with how it ran.
+            (Some(past), Some(known)) if !is_active && new.has_managed_save => Some(Past {
+                known,
+                ..past.clone()
+            }),
+            (_, Some(known)) => Past::of(new, known),
+            (_, None) => None,
         };
-        outside::sort_out(new, &before);
-        self.past.set(&new.id, Past::of(new));
+        self.past.set(&new.id, next);
         let is_new = |old: &Arc<DomainState>| old.outside != new.outside;
         if !new.outside.is_empty() && self.vms.get(&new.id).is_none_or(is_new) {
             let count = new.outside.len();

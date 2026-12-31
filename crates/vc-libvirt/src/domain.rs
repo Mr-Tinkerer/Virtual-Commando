@@ -45,6 +45,9 @@ pub struct DomainState {
     /// What another program changed only in the running VM. These are changes
     /// from `running` to `inactive` too, because that is what they go back to.
     pub outside: Vec<Change>,
+    /// `inactive` without what another program changed there and the user has
+    /// not seen yet. `None` while the app itself changes it.
+    pub known: Option<DomainDef>,
 }
 
 impl DomainState {
@@ -100,6 +103,7 @@ impl DomainState {
             pending,
             // `outside::sort_out` finds them.
             outside: Vec::new(),
+            known: None,
         })
     }
 
@@ -180,6 +184,15 @@ impl From<Failure> for VcError {
 pub fn definition(domain: &Domain, flags: sys::virDomainXMLFlags) -> Result<DomainDef, Failure> {
     let xml = domain.xml_desc(flags)?;
     DomainDef::parse(xml).map_err(|error| Failure::Vc(VcError::internal(error.to_string())))
+}
+
+/// The stored definition, if there is one.
+pub fn stored(connect: &Connect, id: &VmId) -> Option<DomainDef> {
+    let domain = lookup(connect, id).ok()?;
+    if !domain.is_persistent().ok()? {
+        return None;
+    }
+    definition(&domain, sys::VIR_DOMAIN_XML_INACTIVE).ok()
 }
 
 /// What of a running VM changes when it next starts.

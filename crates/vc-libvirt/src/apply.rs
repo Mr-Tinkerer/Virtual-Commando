@@ -22,7 +22,7 @@ use virtual_commando_xml::{
 
 use crate::domain::{DomainState, definition, has_managed_save, lookup, pending};
 use crate::error::{FIX_SETTINGS, detail, from_virt};
-use crate::outside::{missing_parts, other_parts, same_parts};
+use crate::outside::{missing_parts, other_parts, same_parts, saved_changes};
 use crate::rename::{renamed_since, renamed_so_far};
 
 const LIVE: u32 = sys::VIR_DOMAIN_AFFECT_LIVE;
@@ -38,6 +38,9 @@ pub struct DomainEdit {
     shown: DomainDef,
     /// Those changes, as in `DomainState`.
     outside: Vec<Change>,
+    /// The stored definitions that the user knows and that there is, if another
+    /// program changed it.
+    saved_outside: Option<(DomainDef, DomainDef)>,
     /// Change this one.
     pub definition: DomainDef,
     /// Have libvirt refuse settings that it does not know. Without this, it
@@ -66,6 +69,7 @@ impl DomainEdit {
             definition: base.clone(),
             shown: base.clone(),
             outside: Vec::new(),
+            saved_outside: None,
             base,
             validate: true,
             keep: Vec::new(),
@@ -189,6 +193,39 @@ impl DomainEdit {
             }
         }
         changes
+    }
+
+    /// Looks at who changed the stored definition again. Does not change what
+    /// the edit has.
+    pub fn follow_known(&mut self, state: &DomainState) {
+        let known = state.known.clone().zip(state.inactive.clone());
+        self.saved_outside = known.filter(|(known, inactive)| known != inactive);
+    }
+
+    /// What another program changed in the stored definition, and the user has
+    /// not seen yet. Each one comes twice: for `saw_outside`, and with the new
+    /// places of the devices in `definition`.
+    pub fn saved_outside(&self) -> Vec<(Change, Change)> {
+        let Some((known, inactive)) = &self.saved_outside else {
+            return Vec::new();
+        };
+        let pairs = match_devices(inactive, &self.definition);
+        let changes = saved_changes(known, inactive).into_iter();
+        changes
+            .filter_map(|change| {
+                let mut here = change.clone();
+                if let Item::Device { new: Some(new), .. } = &mut here.item {
+                    // The user has removed it since then.
+                    *new = partner(&pairs, new)?;
+                }
+                Some((change, here))
+            })
+            .collect()
+    }
+
+    /// The stored definition from before another program changed it.
+    pub fn known(&self) -> Option<&DomainDef> {
+        self.saved_outside.as_ref().map(|(known, _)| known)
     }
 
     /// `definition` without what was only changed in the running VM, unless

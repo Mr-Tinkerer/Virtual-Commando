@@ -8,7 +8,7 @@
 //! libvirt does not say which side is the new one. What was there before does.
 
 use virtual_commando_xml::{
-    Change, DeviceRef, DomainDef, Element, Item, ValueChange, diff, match_devices,
+    Change, DeviceRef, DomainDef, Element, Item, ValueChange, diff, match_devices, merge, undo_all,
 };
 
 use crate::domain::DomainState;
@@ -221,6 +221,70 @@ pub fn missing_parts(known: &[Change], changes: &[Change]) -> Vec<Change> {
         .collect()
 }
 
+/// What changed from `known` to `inactive`, both of them stored definitions of
+/// the same VM. Leaves out what libvirt does by itself, and what other parts
+/// of the app show.
+pub fn saved_changes(known: &DomainDef, inactive: &DomainDef) -> Vec<Change> {
+    let is_pci = |change: &Change| match &change.item {
+        Item::Device { old, new } => {
+            let old = old.as_ref().and_then(|old| known.device(old));
+            let device = old.or_else(|| inactive.device(new.as_ref()?));
+            device.is_some_and(|device| {
+                device.name() == "controller" && device.attribute("type") == Some("pci")
+            })
+        }
+        _ => false,
+    };
+    let mut changes = diff(known, inactive);
+    changes.retain_mut(|change| {
+        if matches!(change.item, Item::Metadata(_)) || is_pci(change) {
+            return false;
+        }
+        if change.device_tag().is_some() {
+            change.values.retain(|value| !value.is_under("address"));
+        }
+        !change.values.is_empty()
+    });
+    changes
+}
+
+/// The same change in the other direction.
+fn reversed(change: &Change) -> Change {
+    let item = match &change.item {
+        Item::Device { old, new } => Item::Device {
+            old: new.clone(),
+            new: old.clone(),
+        },
+        item => item.clone(),
+    };
+    let values = change.values.iter().map(|value| ValueChange {
+        path: value.path.clone(),
+        old: value.new.clone(),
+        new: value.old.clone(),
+    });
+    let values = values.collect();
+    Change { item, values }
+}
+
+/// `known` with `seen`, some of the changes from `known` to `inactive`.
+pub fn accept(known: &DomainDef, inactive: &DomainDef, seen: &[Change]) -> DomainDef {
+    // `undo` goes the other way.
+    let seen: Vec<_> = seen.iter().map(reversed).collect();
+    let mut result = known.clone();
+    undo_all(inactive, &mut result, |result| {
+        let changes = saved_changes(result, inactive).into_iter();
+        let changes = changes.map(|change| reversed(&change)).collect();
+        same_parts(changes, &seen)
+    });
+    result
+}
+
+/// `known` with what the app changed from `before` to `after`.
+pub fn accept_own(known: &DomainDef, before: &DomainDef, after: &DomainDef) -> DomainDef {
+    // If both changed the same, the user has just seen it.
+    merge(before, after, known).unwrap_or_else(|_| after.clone())
+}
+
 #[cfg(test)]
 mod tests {
     use virtual_commando_core::{Autostart, VmId, VmState};
@@ -273,13 +337,14 @@ mod tests {
             running: Some(running),
             inactive: Some(inactive),
             outside: Vec::new(),
+            known: None,
         };
         sort_out(&mut state, before);
         state
     }
 
     fn past(state: &DomainState) -> Past {
-        Past::of(state).unwrap()
+        Past::of(state, state.inactive.clone().unwrap()).unwrap()
     }
 
     /// How much is outside, and how much waits.
@@ -365,6 +430,49 @@ mod tests {
         assert_eq!(new.outside.len(), 2);
         assert_eq!(counts(&new).1, 1);
         assert!(new.pending[0].only_touches(&["model"]));
+    }
+
+    #[test]
+    fn what_was_seen_is_known() {
+        let other = with(|vm| {
+            unplug(vm);
+            set_model(vm);
+            insert(vm, "/a.iso");
+            vm.remove_device(&DeviceRef::new("interface", 1));
+            vm.set_description(Some("text"));
+        });
+        let known = definition();
+        let all = saved_changes(&known, &other);
+        assert_eq!(all.len(), 4);
+        for change in &all {
+            let known = accept(&known, &other, std::slice::from_ref(change));
+            let left = saved_changes(&known, &other);
+            assert_eq!(left.len(), 3, "{change:#?}\n{left:#?}");
+        }
+        let known = accept(&known, &other, &all);
+        assert_eq!(saved_changes(&known, &other), []);
+        // The other way, so that the card comes back.
+        let all = saved_changes(&other, &definition());
+        let known = accept(&other, &definition(), &all);
+        assert_eq!(saved_changes(&known, &definition()), []);
+    }
+
+    #[test]
+    fn what_the_app_changed_is_known() {
+        let before = with(unplug);
+        let after = with(|vm| {
+            unplug(vm);
+            insert(vm, "/a.iso");
+        });
+        let known = accept_own(&definition(), &before, &after);
+        let left = saved_changes(&known, &after);
+        assert_eq!(left.len(), 1);
+        assert!(left[0].only_touches(&["link"]));
+        // The user saw the cable in the same settings.
+        let mut both = after.clone();
+        set_model(&mut both);
+        let known = accept_own(&definition(), &before, &both);
+        assert_eq!(saved_changes(&known, &both), []);
     }
 
     /// The app was closed while the VM was started and changed.
