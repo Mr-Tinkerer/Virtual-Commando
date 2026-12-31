@@ -10,16 +10,18 @@ use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::{gdk, gio, glib};
 use virtual_commando_core::job::CancelToken;
-use virtual_commando_core::{Capabilities, ErrorKind, PowerAction, VmState};
+use virtual_commando_core::{Capabilities, ErrorKind, PowerAction, VcError, VmState};
 
 use crate::detached::Place;
+use crate::folder_actions::Folder;
 use crate::guest_wait::{GuestWait, PATIENCE};
 use crate::library::{ConnectionState, Node, Status, VcVm, Work, watch};
 use crate::logging::steps::{self, N_, Step};
 use crate::logs_page::Show;
 use crate::main_view::{VcMainView, settings_ui};
+use crate::sidebar_row::VcSidebarRow;
 use crate::widgets::{VcOsTile, VcVmCard};
-use crate::{delete_dialog, errors, folders, icon_dialog, rename_dialog, settings};
+use crate::{delete_dialog, errors, folder_actions, folders, icon_dialog, rename_dialog, settings};
 
 /// Everything in the group but `vm.run`, which depends on the state.
 const POWER: [(&str, PowerAction); 9] = [
@@ -357,12 +359,52 @@ pub fn power_with(
     action: PowerAction,
     patience: Duration,
 ) -> impl Future<Output = bool> + use<> {
-    let is_saved = vm.status() == Status::Suspended;
-    let (busy, failed) = texts(action, is_saved);
+    let failed = texts(action, vm.status() == Status::Suspended).1;
     let failed = failed.replace("{vm}", &vm.display_name());
+    let was_restarting = vm.is_restarting();
+    let request = request(vm, action);
+    let (place, vm) = (Place::new(view), vm.clone());
+    async move {
+        let result = request.await;
+        let view = place.view(&vm);
+        let wait = match result {
+            Ok(wait) => wait,
+            Err(error) => {
+                if let (Some(view), Some(error)) = (view, error) {
+                    errors::show_for_vm(&view, &vm, &failed, &error);
+                }
+                return false;
+            }
+        };
+        let text = match action {
+            PowerAction::ShutDown => gettext("Asked “{vm}” to shut down"),
+            PowerAction::Reboot => gettext("Asked “{vm}” to restart"),
+            PowerAction::ForceReset if was_restarting => {
+                gettext("Reset “{vm}”. Its new settings keep waiting.")
+            }
+            _ => return true,
+        };
+        if let Some(view) = view {
+            view.show_toast(&text.replace("{vm}", &vm.display_name()));
+        }
+        if let Some(wait) = wait {
+            watch_guest(place, &vm, action, wait, patience);
+        }
+        true
+    }
+}
+
+/// Asks the host without telling the user how it went. The guest can take its
+/// time with some actions, or not listen at all, and those return how to wait
+/// for it. There is no error if the user has forced it off meanwhile.
+pub fn request(
+    vm: &VcVm,
+    action: PowerAction,
+) -> impl Future<Output = Result<Option<GuestWait>, Option<VcError>>> + use<> {
+    let is_saved = vm.status() == Status::Suspended;
+    let busy = texts(action, is_saved).0;
     let is_request = matches!(action, PowerAction::ShutDown | PowerAction::Reboot);
     let wait = is_request.then(|| GuestWait::new(vm, action));
-    let was_restarting = vm.is_restarting();
     if action == PowerAction::ForceOff {
         vm.count_force_off();
     }
@@ -374,50 +416,31 @@ pub fn power_with(
             provider.power(&vm.id(), action),
         )
     });
-    let (place, vm) = (Place::new(view), vm.clone());
+    let vm = vm.clone();
     async move {
         let Some((busy, work)) = work else {
-            return false;
+            return Err(None);
         };
         let result = work.await;
         drop(busy);
-        let view = place.view(&vm);
         if let Err(error) = result {
             if vm.forced_off() != forced_off {
                 tracing::info!("the user has forced it off meanwhile");
-                return false;
+                return Err(None);
             }
-            if let Some(view) = view {
-                errors::show_for_vm(&view, &vm, &failed, &error);
-            }
-            return false;
+            return Err(Some(error));
         }
-        // The guest can take its time, or not listen at all.
-        let asked = match action {
-            PowerAction::ShutDown => gettext("Asked “{vm}” to shut down"),
-            PowerAction::Reboot => gettext("Asked “{vm}” to restart"),
-            PowerAction::ForceOff => return true,
-            _ => {
-                // Nobody has to wait for the guest any more.
-                vm.next_request();
-                if action == PowerAction::ForceReset
-                    && was_restarting
-                    && let Some(view) = view
-                {
-                    let text = gettext("Reset “{vm}”. Its new settings keep waiting.");
-                    view.show_toast(&text.replace("{vm}", &vm.display_name()));
-                }
-                return true;
-            }
-        };
-        if let Some(view) = view {
-            view.show_toast(&asked.replace("{vm}", &vm.display_name()));
+        if !is_request && action != PowerAction::ForceOff {
+            // Nobody has to wait for the guest any more.
+            vm.next_request();
         }
-        if let Some(wait) = wait {
-            watch_guest(place, &vm, action, wait, patience);
-        }
-        true
+        Ok(wait)
     }
+}
+
+/// "Could Not Shut Down “{vm}”"
+pub fn failed_text(action: PowerAction) -> String {
+    texts(action, false).1
 }
 
 /// Asks the user when the guest does not do what it was asked for. The VM is
@@ -667,8 +690,15 @@ fn power_that_fits(vm: &VcVm) -> gio::Menu {
     power
 }
 
+/// What has a context menu.
+enum Target {
+    Vm(VcVm),
+    Folder(Folder),
+}
+
 /// Shows the menu of a VM on right-click, on a long press and with the
-/// keyboard, wherever `view` shows a VM as a row or card.
+/// keyboard, wherever `view` shows a VM as a row or card. The folders in the
+/// sidebar have one too.
 pub fn add_context_menus(view: &VcMainView) {
     let click = gtk::GestureClick::builder()
         .button(gdk::BUTTON_SECONDARY)
@@ -696,12 +726,12 @@ pub fn add_context_menus(view: &VcMainView) {
             let Some(place) = view.root().and_then(|root| root.focus()) else {
                 return glib::Propagation::Proceed;
             };
-            let Some((vm, place)) = vm_at(&place) else {
+            let Some((target, place)) = target_at(&place) else {
                 return glib::Propagation::Proceed;
             };
             if let Some(bounds) = place.compute_bounds(view) {
                 let (x, y) = (bounds.x() + 24.0, bounds.y() + bounds.height() / 2.0);
-                show_menu(view, &vm, x.into(), y.into());
+                show_menu(view, &target, x.into(), y.into());
             }
             glib::Propagation::Stop
         })),
@@ -713,21 +743,24 @@ fn show_menu_at(gesture: &impl IsA<gtk::EventController>, x: f64, y: f64) -> boo
     let Some(view) = gesture.widget().and_downcast::<VcMainView>() else {
         return false;
     };
-    let vm = view
+    let target = view
         .pick(x, y, gtk::PickFlags::DEFAULT)
-        .and_then(|widget| vm_at(&widget));
-    if let Some((vm, _)) = &vm {
-        show_menu(&view, vm, x, y);
+        .and_then(|widget| target_at(&widget));
+    if let Some((target, _)) = &target {
+        show_menu(&view, target, x, y);
     }
-    vm.is_some()
+    target.is_some()
 }
 
-/// The VM of the row or card around `widget`, and that row or card.
-fn vm_at(widget: &gtk::Widget) -> Option<(VcVm, gtk::Widget)> {
+/// What the row or card around `widget` is about, and that row or card.
+fn target_at(widget: &gtk::Widget) -> Option<(Target, gtk::Widget)> {
     let mut place = Some(widget.clone());
     while let Some(widget) = place {
         if widget.css_name() == "row" || widget.is::<VcVmCard>() {
-            return Some((vm_in(&widget)?, widget));
+            let row = widget.first_child().and_downcast::<VcSidebarRow>();
+            let folder = row.and_then(|row| row.folder()).map(Target::Folder);
+            let target = folder.or_else(|| vm_in(&widget).map(Target::Vm))?;
+            return Some((target, widget));
         }
         place = widget.parent();
     }
@@ -749,9 +782,20 @@ fn vm_in(widget: &gtk::Widget) -> Option<VcVm> {
     None
 }
 
-fn show_menu(view: &VcMainView, vm: &VcVm, x: f64, y: f64) {
-    let popover = gtk::PopoverMenu::from_model(Some(&menu(vm, view, false)));
-    popover.insert_action_group("vm", Some(&group(vm, view)));
+fn show_menu(view: &VcMainView, target: &Target, x: f64, y: f64) {
+    let popover = match target {
+        Target::Vm(vm) => {
+            let popover = gtk::PopoverMenu::from_model(Some(&menu(vm, view, false)));
+            popover.insert_action_group("vm", Some(&group(vm, view)));
+            popover
+        }
+        Target::Folder(folder) => {
+            let popover = gtk::PopoverMenu::from_model(Some(&folder_actions::menu()));
+            let actions = folder_actions::group(folder, view);
+            popover.insert_action_group("folder", Some(&actions));
+            popover
+        }
+    };
     popover.set_parent(view);
     popover.set_has_arrow(false);
     popover.set_halign(gtk::Align::Start);

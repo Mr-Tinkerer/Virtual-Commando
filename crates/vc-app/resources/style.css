@@ -28,6 +28,19 @@
   padding: 0;
 }
 
+.dragged-vm {
+  padding: 6px 12px 6px 6px;
+  border-radius: 9px;
+  background: var(--popover-bg-color);
+  color: var(--popover-fg-color);
+}
+/* Where a dragged VM would go. */
+sidebar-row:drop(active) {
+  border-radius: 6px;
+  background: alpha(var(--accent-bg-color), 0.25);
+  box-shadow: 0 0 0 2px var(--accent-bg-color);
+}
+
 .status-dot {
   min-width: 10px;
   min-height: 10px;

@@ -9,6 +9,7 @@ mod delete_dialog;
 mod detached;
 mod errors;
 mod first_run;
+mod folder_actions;
 mod folders;
 mod format;
 mod guest_wait;

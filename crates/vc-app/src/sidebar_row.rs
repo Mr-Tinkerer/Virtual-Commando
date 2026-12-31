@@ -9,12 +9,14 @@ use std::rc::Rc;
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gettextrs::gettext;
-use gtk::{CompositeTemplate, glib, gsk};
+use gtk::{CompositeTemplate, gdk, glib, gsk};
 
-use crate::labels;
-use crate::library::{ConnectionState, LibraryTree, Node, VcConnection, VcTreeItem, VcVm};
+use crate::folder_actions::Folder;
+use crate::library::{ConnectionState, LibraryTree, Node, VcConnection, VcTreeItem, VcVm, items};
 use crate::logging::steps::{N_, Step};
+use crate::main_view::VcMainView;
 use crate::widgets::{VcOsTile, set_dot_class, set_status_class};
+use crate::{folders, labels, vm_actions};
 
 /// The width of one level, as set in `style.css`.
 const INDENT: f32 = 16.0;
@@ -57,6 +59,7 @@ mod imp {
         type ParentType = adw::Bin;
 
         fn class_init(klass: &mut Self::Class) {
+            klass.set_css_name("sidebar-row");
             VcOsTile::ensure_type();
             klass.bind_template();
         }
@@ -94,6 +97,7 @@ mod imp {
                 );
             }
             let _ = self.connection_signals.set(connection_signals);
+            row.set_up_dragging();
 
             self.reconnect.connect_clicked(glib::clone!(
                 #[weak]
@@ -188,6 +192,108 @@ impl VcSidebarRow {
     /// Whether it is only text, which cannot be selected.
     pub fn is_note(&self) -> bool {
         matches!(self.node(), Some(Node::Empty(_)))
+    }
+
+    /// If it is one, with the VMs that show in it.
+    pub fn folder(&self) -> Option<Folder> {
+        let item = self.imp().item.borrow();
+        let item = item.as_ref()?;
+        let Node::Folder(_, name) = item.node() else {
+            return None;
+        };
+        let vms = items::<VcTreeItem>(item.children()?).into_iter();
+        let vms = vms.filter_map(|item| match item.node() {
+            Node::Vm(vm) => Some(vm.clone()),
+            _ => None,
+        });
+        Some(Folder {
+            name: name.clone(),
+            vms: vms.collect(),
+        })
+    }
+
+    /// VMs can be dragged into a folder and out of it.
+    fn set_up_dragging(&self) {
+        let source = gtk::DragSource::builder()
+            .actions(gdk::DragAction::MOVE)
+            .build();
+        source.connect_prepare(glib::clone!(
+            #[weak(rename_to = row)]
+            self,
+            #[upgrade_or]
+            None,
+            move |_, _, _| {
+                let Some(Node::Vm(vm)) = row.node() else {
+                    return None;
+                };
+                if !vm_actions::is_ready(&vm) {
+                    return None;
+                }
+                Some(gdk::ContentProvider::for_value(&vm.to_value()))
+            }
+        ));
+        source.connect_drag_begin(glib::clone!(
+            #[weak(rename_to = row)]
+            self,
+            move |_, drag| {
+                if let Some(Node::Vm(vm)) = row.node()
+                    && let Ok(icon) = gtk::DragIcon::for_drag(drag).downcast::<gtk::DragIcon>()
+                {
+                    icon.set_child(Some(&drag_icon(&vm)));
+                }
+            }
+        ));
+        self.add_controller(source);
+
+        let target = gtk::DropTarget::new(VcVm::static_type(), gdk::DragAction::MOVE);
+        target.connect_accept(glib::clone!(
+            #[weak(rename_to = row)]
+            self,
+            #[upgrade_or]
+            false,
+            move |_, drop| {
+                let content = drop.drag().map(|drag| drag.content());
+                let vm = content.and_then(|content| content.value(VcVm::static_type()).ok());
+                let vm = vm.and_then(|vm| vm.get::<VcVm>().ok());
+                vm.is_some_and(|vm| row.folder_for(&vm).is_some())
+            }
+        ));
+        target.connect_drop(glib::clone!(
+            #[weak(rename_to = row)]
+            self,
+            #[upgrade_or]
+            false,
+            move |_, vm, _, _| vm.get::<VcVm>().is_ok_and(|vm| row.take(&vm))
+        ));
+        self.add_controller(target);
+    }
+
+    /// The folder that `vm` moves to when it is dropped here, which is empty
+    /// for none. A VM stands for the folder that it is in.
+    fn folder_for(&self, vm: &VcVm) -> Option<String> {
+        let (connection, folder) = match self.node()? {
+            Node::Folder(connection, name) => (connection, name),
+            Node::Vm(other) => {
+                let folder = other.with(|vm| vm.folder.clone());
+                (other.connection()?, folder.unwrap_or_default())
+            }
+            Node::Connection(connection) => (connection, String::new()),
+            _ => return None,
+        };
+        let is_new = vm.with(|vm| vm.folder.clone().unwrap_or_default()) != folder;
+        let fits = vm.connection().as_ref() == Some(&connection) && vm_actions::is_ready(vm);
+        (is_new && fits).then_some(folder)
+    }
+
+    /// `vm` was dropped here. Returns whether it moves.
+    pub fn take(&self, vm: &VcVm) -> bool {
+        let view = self.ancestor(VcMainView::static_type());
+        let view = view.and_downcast::<VcMainView>();
+        let (Some(folder), Some(view)) = (self.folder_for(vm), view) else {
+            return false;
+        };
+        folders::choose(&view, vm, &folder);
+        true
     }
 
     fn node(&self) -> Option<Node> {
@@ -344,6 +450,19 @@ impl VcSidebarRow {
             current = parent;
         }
     }
+}
+
+/// What hangs on the pointer while `vm` is dragged.
+fn drag_icon(vm: &VcVm) -> gtk::Box {
+    let content = gtk::Box::builder()
+        .spacing(8)
+        .css_classes(["dragged-vm"])
+        .build();
+    let tile = VcOsTile::default();
+    tile.set_vm(vm);
+    content.append(&tile);
+    content.append(&gtk::Label::new(Some(&vm.display_name())));
+    content
 }
 
 fn is_last_child(parent: &gtk::TreeListRow, child: &gtk::TreeListRow) -> bool {

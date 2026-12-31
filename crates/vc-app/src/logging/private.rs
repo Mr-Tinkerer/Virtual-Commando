@@ -458,6 +458,7 @@ impl Private {
                     }
                 }
                 "vm.move-to-folder" => self.learn(target, "folder"),
+                _ if action.starts_with("folder.") => self.learn(target, "folder"),
                 _ => {}
             }
         }

@@ -61,14 +61,17 @@ pub fn action(vm: &VcVm, view: &VcMainView) -> gio::SimpleAction {
         vm,
         move |_, folder| {
             if let Some(folder) = folder.and_then(glib::Variant::str) {
-                let step = Step::new("vm.move-to-folder", N_("Move to a folder"));
-                step.vm(&vm)
-                    .target(folder)
-                    .run(|| move_to(&view, &vm, folder));
+                choose(&view, &vm, folder);
             }
         }
     ));
     action
+}
+
+/// The user moves `vm`. Without a name, it is in no folder any more.
+pub fn choose(view: &VcMainView, vm: &VcVm, folder: &str) {
+    let step = Step::new("vm.move-to-folder", N_("Move to a folder"));
+    step.vm(vm).target(folder).run(|| move_to(view, vm, folder));
 }
 
 pub fn current(vm: &VcVm) -> glib::Variant {
