@@ -48,6 +48,7 @@ A step is one deliberate action of the user. It gets the next number of this run
 | Questions | Which dialog was answered and how, such as "Force Off?" → Cancel. Also the one about a guest that does not react |
 | Navigation | Tab opened or closed, view switched, first-run check opened |
 | Connections | Reconnect |
+| OS logos | Download, Try Again, Check for Updates, Remove |
 | Preferences | Opened. Each changed setting, with its key, old and new value. |
 | Jobs | Cancel |
 
@@ -60,6 +61,7 @@ A step is one deliberate action of the user. It gets the next number of this run
 | Delete | The VM, and each file |
 | A changed preference that does more than one thing | Each of them, such as saving the setting and switching the style |
 | Force Off with "Don't ask again" | Saving the setting, forcing off |
+| Download of the OS logos | Each logo, with the site it comes from and its result |
 | Rename and other jobs with a plan | Each step of the plan |
 
 - A side step logs its own result if it has one. When one fails, it is clear which part it was, and the step counts as failed.

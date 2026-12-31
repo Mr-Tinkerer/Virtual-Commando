@@ -67,20 +67,26 @@ The app is called **Virtual Commando** (decided). The crate is `virtual-commando
   | Shut off | hollow ring | grey "Shut off" |
   | Crashed / error | red | red "Crashed" |
 
-- **VM icons** use the guest OS's real logo (Windows, Fedora, Ubuntu, Debian, Arch, Kali, Alpine, …), picked from the OS that libosinfo or the guest agent detected. If the OS can't be detected, the icon falls back to a colored rounded tile with the first letter of the VM name (see `legacy-app` in the mockups). Users can replace any VM's icon (section 3.4).
-  - **Which logos can ship with the app** (checked 2026-12-21, not legal advice):
+- **VM icons** use the guest OS's real logo (Fedora, Ubuntu, Debian, Arch, Kali, Alpine, …) once the user has downloaded the logos, picked from the OS that libosinfo or the guest agent detected. Windows VMs always get a neutral window tile. If the logos aren't downloaded or the OS can't be detected, the icon is a colored rounded tile with the first letter of the VM name (see `legacy-app` in the mockups). Users can replace any VM's icon (section 3.4).
+  - **No OS logo ships with the app** (decided 2026-12-31). That covers the packages and the app data in the repository and the release tarball, and also logos whose license would allow it, such as Debian's. The app has only the addresses of the logos. The letter tile, the window tile and the generic icons are our own artwork and do ship.
+  - **Where the logos come from** (policies checked 2026-12-31, not legal advice):
 
-    | Logo | Rule | Plan |
+    | Logo | Rule | Source |
     |---|---|---|
-    | Debian (open use logo) | Free license: LGPL-3+ or CC-BY-SA 3.0 | Bundle it. |
-    | Arch Linux | Allowed for non-commercial open source use that refers to Arch, doesn't imply endorsement, and keeps the logo unmodified with its ™ | Bundle it while the app is non-commercial. |
-    | Ubuntu | Canonical's policy needs written permission to use its logos | Download on request, or ask Canonical. |
-    | Kali Linux | Uses outside the policy need written permission from OffSec | Download on request, or ask OffSec. |
-    | Fedora | Couldn't read Fedora's current guidelines (their docs site blocked automated access); historically the logo needs approval for most uses | Download on request until confirmed. |
-    | Alpine and others | Not checked yet | Check before bundling. |
-    | Windows | Microsoft says its logos can never be used as an app icon without a license | Don't bundle or download. Windows VMs get a neutral blue "window" tile drawn by us. |
+    | Debian (open use logo) | LGPL-3+ or CC-BY-SA 3.0 | `https://www.debian.org/logos/openlogo-nd.svg` |
+    | Arch Linux | No permission needed for non-commercial open source use that refers to Arch and doesn't imply endorsement. Keep the ™ and the proportions. | `https://archlinux.org/static/logos/`, from [archlinux.org/art](https://archlinux.org/art/) |
+    | Ubuntu | Canonical's policy asks for written permission to use its trademarks | `https://assets.ubuntu.com/`, from [design.ubuntu.com/brand](https://design.ubuntu.com/brand). The SVG found there is the 2022 Ubuntu logo. Check that it is readable at 16 px. |
+    | Kali Linux | Uses outside the policy need written permission from OffSec. Don't modify the logo. | `Kali/Logomark/` in the [press pack](https://gitlab.com/kalilinux/documentation/press-pack) that the [policy](https://www.kali.org/docs/policy/trademark/) names |
+    | Fedora | The project's wiki gives out logo files and permission by email. The trademark guidelines couldn't be read, because their site blocks automated access. | No public address confirmed yet. Letter tile until there is one. |
+    | Alpine | No policy found | No address confirmed yet. Letter tile until there is one. |
+    | Windows | Microsoft says its logos can never be used as an app icon without a license | Never downloaded. Windows VMs get a neutral blue "window" tile drawn by us. |
 
-  - **First run, "OS logos" row** (and the same switch in Preferences): "Download…" fetches the logos we can't bundle straight from each project's official site into the user's local data folder, so the app itself never redistributes them. Until then, or if the user declines, those VMs use the letter tile.
+    Downloading means that we don't redistribute a logo. It doesn't settle whether the app may show it, so M9 checks each policy again before it adds an address.
+  - **The first-run page asks for it** (section 3.11, mockup 11). The "OS logos" row has a **Download** button. One click fetches all logos in the table straight from each project's official site, with no dialog and no list to choose from. While it runs, the button is a spinner. Afterwards the row says "Downloaded" with the names, and every VM icon changes at once.
+  - **It is never automatic.** The app doesn't contact any of these sites before the click. Continue without a download is fine, and those VMs keep the letter tile. The app doesn't ask again.
+  - **Users who finished the first run in an older version** see the page once more, because they were never asked.
+  - **If a logo fails,** the others are kept. The row names the missing ones in plain words, and the button becomes **Try Again**, which fetches only those.
+  - **Preferences › General** has the same row, for later: Download, or Check for Updates and Remove once there are logos. Remove deletes the files, and the letter tiles come back.
 - **Tree guide lines:** dotted lines connect each item to its parent (connection → folder → VM), with an elbow into each child and the line ending at the last child, so it's easy to see what belongs where in deep or long trees.
 - **Folders** are user-made groups stored in the VM's `<metadata>` (doc 02, §2). Drag a VM onto a folder to move it. Right-click a folder for New Folder, Rename, Start All, Shut Down All.
 - **Single click** selects and shows the VM in the current tab if it isn't open elsewhere. **Double click** or **Enter** opens it in its own tab. (Decided: Workstation behaviour.) "The current tab" is one tab for looking around, which the next single click reuses. It never replaces Home or a tab that you opened with a double click.
@@ -309,7 +315,7 @@ The **Export wizard** mirrors it: format (native bundle, OVA, OVF, disk only, XM
 
 ![First run](mockups/11-first-run.png)
 
-Shown on first launch, and again whenever a required check fails. Each check is a row with a status icon and, where possible, a one-click fix: adding the user to the `libvirt` group through polkit, enabling `virtqemud.socket`, or installing optional tools like virt-v2v (through PackageKit). "Continue" is always allowed; the app works with reduced function and repeats the warnings in context.
+Shown on first launch, and again whenever a required check fails. Each check is a row with a status icon and, where possible, a one-click fix: adding the user to the `libvirt` group through polkit, enabling `virtqemud.socket`, or installing optional tools like virt-v2v (through PackageKit). The last row, "OS logos", isn't a check: it asks the user to download the logos with one click (section 2.1). "Continue" is always allowed; the app works with reduced function and repeats the warnings in context.
 
 ---
 
@@ -317,7 +323,7 @@ Shown on first launch, and again whenever a required check fails. Each check is 
 
 Opened from the main menu or Ctrl+,. It's a dialog (`AdwPreferencesDialog`) with four pages in a view switcher across the top. Every setting applies straight away, so there's no Apply button.
 
-- **General:** a row that opens the Logs page, style (System, Light or Dark), "Use system title bar", the order of Ctrl+Tab (most recent tab first by default, or from left to right), OS logos (download status, Check for Updates, Remove), startup behaviour (reopen tabs, auto-connect saved connections, keep running in the background), and **Ask Before** switches for forcing off, reverting a snapshot, discarding a saved state, and closing with jobs running. Deleting a VM or storage always asks and has no switch.
+- **General:** a row that opens the Logs page, style (System, Light or Dark), "Use system title bar", the order of Ctrl+Tab (most recent tab first by default, or from left to right), OS logos (Download, or once downloaded, the status, Check for Updates and Remove), startup behaviour (reopen tabs, auto-connect saved connections, keep running in the background), and **Ask Before** switches for forcing off, reverting a snapshot, discarding a saved state, and closing with jobs running. Deleting a VM or storage always asks and has no switch.
 - **Console:** the default console type (Compatible/SPICE, the default, or Fast · libmks (Beta), with the per-VM override and remote rule explained underneath). Input capture has the shortcut to **capture and release all input** (Ctrl+Alt), the one to **lock and free the mouse** (Ctrl+G), and "Send system shortcuts to the VM". Clicking a shortcut records a new one, and a button turns the mouse lock off. The other one can't be turned off, or nobody could leave the console. Display has default scaling, resize-guest-with-window, and pinning the fullscreen toolbar.
 - **New VMs:** the wizard's defaults (connection, storage pool, network, firmware, disk format), the unattended-install username and "copy time zone and keyboard layout", and where downloaded ISOs go.
 - **Monitoring:** the stats polling interval, which stats to collect, how much history the Performance graphs keep, thumbnail refresh rate (with a pause for remote connections), and desktop notifications.

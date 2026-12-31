@@ -670,7 +670,7 @@ def firstrun(dark=False):
               row("Permission to manage system VMs", "Your user isn't in the “libvirt” group, so every action will ask for your password.", ic("dialog-warning",20,"",'color:var(--warning)'), btn("Fix…", cls="small suggested")),
               row("Nested virtualization", "Off · only needed to run hypervisors inside VMs", ic("dialog-information",20,"dim"), btn("Learn More", cls="small flat")),
               row("Optional tools", "virt-v2v not found · needed to convert VMware and VirtualBox VMs", ic("dialog-information",20,"dim"), btn("Install…", cls="small")),
-              row("OS logos", "Show each distro’s real logo on its VMs. Downloaded from each project’s own site; some can’t be bundled with the app.", ic("insert-image",20,"dim"), btn("Download…", cls="small"))]
+              row("OS logos", "Show each distro’s real logo on its VMs. Downloaded from each project’s own site.", ic("insert-image",20,"dim"), btn("Download", cls="small suggested"))]
     body = f'''<div style="flex:1;display:flex;flex-direction:column;align-items:center;padding:40px 0;background:var(--window-bg)">
       <div style="width:128px;height:128px;border-radius:28px;background:linear-gradient(160deg,#62a0ea,#1a5fb4);display:flex;align-items:center;justify-content:center;color:#fff;box-shadow:0 6px 20px rgba(26,95,180,.35)">{ic("computer",72)}</div>
       <div class="title-1" style="margin-top:24px">Welcome to {APP}</div>
@@ -826,7 +826,7 @@ def preferences(dark=False, page_="general"):
         form = f"""
         {group("Appearance", [row("Style", "", "", '<span class="toggle-group"><span class="on">System</span><span>Light</span><span>Dark</span></span>'),
                               row("Use system title bar", "For desktops and tiling window managers that draw their own window borders", "", switch(False)),
-                              row("OS logos", "Downloaded · Ubuntu, Fedora, Kali, Alpine", "", btn("Check for Updates", cls="small") + btn("Remove", cls="small flat"))])}
+                              row("OS logos", "Downloaded · Debian, Arch Linux, Ubuntu, Kali Linux, Fedora", "", btn("Check for Updates", cls="small") + btn("Remove", cls="small flat"))])}
         {group("Startup", [row("Reopen tabs from last time", "", "", switch(True)),
                            row("Connect to saved connections automatically", "Remote connections may ask for a password or key", "", switch(True)),
                            row("Keep running in the background", "Close the window but keep jobs and notifications going", "", switch(False))])}
