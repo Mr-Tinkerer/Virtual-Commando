@@ -8,6 +8,7 @@ Every release of Virtual Commando, newest first.
 
 - **Menu of a tab:** Right-click the tab of a VM for its power options, settings and snapshots.
 - **Apply & Reboot:** Goes to the console of the VM afterwards, where you can watch it start.
+- **System notifications:** A switch in the preferences turns off the notifications about jobs that end while you are in another window.
 
 ## 0.1.0 (alpha) - 2026-12-27
 

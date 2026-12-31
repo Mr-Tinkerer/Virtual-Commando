@@ -315,10 +315,10 @@ Shown on first launch, and again whenever a required check fails. Each check is 
 
 Opened from the main menu or Ctrl+,. It's a dialog (`AdwPreferencesDialog`) with four pages in a view switcher across the top. Every setting applies straight away, so there's no Apply button.
 
-- **General:** a row that opens the Logs page, style (System, Light or Dark), "Use system title bar", the order of Ctrl+Tab (most recent tab first by default, or from left to right), OS logos (download status, Check for Updates, Remove), startup behaviour (reopen tabs, auto-connect saved connections, keep running in the background), and **Ask Before** switches for forcing off, reverting a snapshot, discarding a saved state, and closing with jobs running. Deleting a VM or storage always asks and has no switch.
+- **General:** a row that opens the Logs page, style (System, Light or Dark), "Use system title bar", the order of Ctrl+Tab (most recent tab first by default, or from left to right), OS logos (download status, Check for Updates, Remove), startup behaviour (reopen tabs, auto-connect saved connections, keep running in the background), a switch for system notifications, and **Ask Before** switches for forcing off, reverting a snapshot, discarding a saved state, and closing with jobs running. Deleting a VM or storage always asks and has no switch.
 - **Console:** the default console type (Compatible/SPICE, the default, or Fast · libmks (Beta), with the per-VM override and remote rule explained underneath). Input capture has the shortcut to **capture and release all input** (Ctrl+Alt), the one to **lock and free the mouse** (Ctrl+G), and "Send system shortcuts to the VM". Clicking a shortcut records a new one, and a button turns the mouse lock off. The other one can't be turned off, or nobody could leave the console. Display has default scaling, resize-guest-with-window, and pinning the fullscreen toolbar.
 - **New VMs:** the wizard's defaults (connection, storage pool, network, firmware, disk format), the unattended-install username and "copy time zone and keyboard layout", and where downloaded ISOs go.
-- **Monitoring:** the stats polling interval, which stats to collect, how much history the Performance graphs keep, thumbnail refresh rate (with a pause for remote connections), and desktop notifications.
+- **Monitoring:** the stats polling interval, which stats to collect, how much history the Performance graphs keep, and thumbnail refresh rate (with a pause for remote connections).
 
 ![Preferences, General](mockups/13-preferences-general.png)
 ![Preferences, Console](mockups/13b-preferences-console.png)
@@ -362,7 +362,7 @@ Open in New Tab · Open in New Window (P2) · Start / Shut Down / … · Take Sn
 | Situation | Pattern |
 |---|---|
 | Action finished quickly (VM started, snapshot taken) | `AdwToast` with Undo where possible (for example "Snapshot deleted · Undo" within 5 s before it's really deleted). |
-| Long operation (clone, export, block copy, backup) | Job in the sidebar Jobs card, desktop notification when done if the window isn't focused. |
+| Long operation (clone, export, block copy, backup) | Job in the sidebar Jobs card, desktop notification when done if the window isn't focused, unless the user turned system notifications off. |
 | Any error | `AdwAlertDialog` that says in plain words what is wrong and what to do about it, with a button that leads there ("Fix…" or "Open Settings"). The text of libvirt or QEMU is in a "Details" section that is closed at first, and "Copy Details" copies it. From M5.5 on, that section also has the last steps before the error. For example: "The display listens on 192.0.2.77, but this computer no longer has that address. Choose the interface again, or another address." |
 | Change that needs a restart | Amber banner in the editor, "Pending changes" pill on the VM. |
 | Destructive action | `AdwAlertDialog` with a destructive button whose label names the action ("Delete VM and 2 Disks"), never just "OK". |

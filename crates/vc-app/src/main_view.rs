@@ -261,7 +261,8 @@ impl VcMainView {
         self.imp().toasts.add_toast(toast);
     }
 
-    /// Tells how a job ended, on the desktop if the user is in another app.
+    /// Tells how a job ended, on the desktop if the user is in another app
+    /// and wants that.
     fn job_finished(&self, job: &VcJob, result: &Result<(), VcError>) {
         let is_active = |view: &Self| view.window().is_some_and(|window| window.is_active());
         let active = self.views().into_iter().find(is_active);
@@ -283,6 +284,7 @@ impl VcMainView {
             view.show_toast(&text);
         }
         if active.is_none()
+            && settings::app().boolean("notifications")
             && let Some(app) = self.window().and_then(|window| window.application())
         {
             let notification = gio::Notification::new(&match result {
