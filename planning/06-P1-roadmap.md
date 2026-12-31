@@ -193,7 +193,7 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 
 - **Actions on a VM** are the `vm.…` group in `vm_actions.rs`. The header, its menus, the shortcuts and the context menu all use it, so a new action needs its code there, a line in `menu()`, and maybe one in `shortcuts.rs`.
 - **Jobs:** `job::spawn` runs the work on its own thread, and `JobStore::add` shows it. While a job for a VM runs, the VM is busy and nothing else can be done with it. The one exception is a restart, during which it can be forced off or reset (`Work` in `library/vm.rs`). `errors.rs` and `main_view.rs` tell how it ended.
-- **Move to Folder** came with the context menu. Dragging VMs onto folders and power actions for all VMs of a folder (`folder_actions.rs`) came later. New Folder, Rename and Start All in the menu of a folder have no milestone yet.
+- **Move to Folder** came with the context menu. Dragging VMs onto folders, and actions for a whole folder or several selected VMs (`group_actions.rs`), came later. Folders inside folders have no milestone yet.
 - **Greyed-out menu entries have no tooltip,** because GTK menus can't show one. Only the first power button names the provider.
 - **The power menu has no icons,** unlike mockup 02b, because GTK menus don't show them next to text.
 - **Checked on a real libvirt** with software emulation: every power action, renaming with a saved state, and deleting disks, UEFI settings and TPM state. The owner checked it on KVM, on KDE Plasma: the power actions with a Linux guest, IP addresses from the guest agent, renaming and deleting. **Not tested yet:** IP addresses from DHCP and ARP, and `autostartOnce` over a real reboot.

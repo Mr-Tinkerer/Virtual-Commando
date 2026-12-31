@@ -5,39 +5,21 @@
 //! VM is in it.
 
 use adw::prelude::*;
-use gettextrs::gettext;
+use gettextrs::{gettext, ngettext};
 use gtk::{gio, glib};
+use tracing::{Instrument, Span};
 use virtual_commando_core::AppMetadata;
 
-use crate::errors;
-use crate::library::{VcVm, folder_key, items};
+use crate::detached::Place;
+use crate::group_actions::show_errors;
+use crate::library::{VcConnection, VcVm, folder_key, items};
 use crate::logging::steps::{self, N_, Step};
 use crate::main_view::VcMainView;
 
-/// For "Move to Folder". The target of `vm.move-to-folder` is the name, which
-/// is empty for no folder.
+/// For "Move to Folder" of a single VM.
 pub fn menu(vm: &VcVm) -> gio::Menu {
-    let all = vm.connection().map(|connection| items(connection.vms()));
-    let folders = all.unwrap_or_default().into_iter();
-    let mut folders: Vec<String> = folders
-        .filter_map(|vm: VcVm| vm.with(|vm| vm.folder.clone()))
-        .collect();
-    folders.sort_by_cached_key(|folder| folder_key(folder));
-    folders.dedup();
-
-    let existing = gio::Menu::new();
-    for folder in folders {
-        // An underscore would underline the next letter.
-        let item = gio::MenuItem::new(Some(&folder.replace('_', "__")), None);
-        item.set_action_and_target_value(Some("vm.move-to-folder"), Some(&folder.to_variant()));
-        existing.append_item(&item);
-    }
-    let none = gio::MenuItem::new(Some(&gettext("Not in a Folder")), None);
-    none.set_action_and_target_value(Some("vm.move-to-folder"), Some(&"".to_variant()));
-    existing.append_item(&none);
-
     let menu = gio::Menu::new();
-    menu.append_section(None, &existing);
+    menu.append_section(None, &list(std::slice::from_ref(vm), "vm"));
     let new = gio::Menu::new();
     new.append(
         Some(&gettext("_New Folder…")),
@@ -47,31 +29,69 @@ pub fn menu(vm: &VcVm) -> gio::Menu {
     menu
 }
 
-/// Its state marks the current folder in the menu.
-pub fn action(vm: &VcVm, view: &VcMainView) -> gio::SimpleAction {
-    let action = gio::SimpleAction::new_stateful(
-        "move-to-folder",
-        Some(glib::VariantTy::STRING),
-        &current(vm),
-    );
+/// The folders that there are. The target of `move-to-folder` is the name,
+/// which is empty for no folder. `prefix` is that of the action.
+pub fn list(vms: &[VcVm], prefix: &str) -> gio::Menu {
+    let mut connections: Vec<VcConnection> = vms.iter().filter_map(VcVm::connection).collect();
+    connections.dedup();
+    let all = connections.iter().flat_map(|it| items(it.vms()));
+    let mut folders: Vec<String> = all
+        .filter_map(|vm: VcVm| vm.with(|vm| vm.folder.clone()))
+        .collect();
+    folders.sort_by_cached_key(|folder| folder_key(folder));
+    folders.dedup();
+
+    let action = format!("{prefix}.move-to-folder");
+    let menu = gio::Menu::new();
+    let add = |label: &str, folder: &str| {
+        let item = gio::MenuItem::new(Some(label), None);
+        item.set_action_and_target_value(Some(&action), Some(&folder.to_variant()));
+        menu.append_item(&item);
+    };
+    for folder in folders {
+        // An underscore would underline the next letter.
+        add(&folder.replace('_', "__"), &folder);
+    }
+    add(&gettext("Not in a Folder"), "");
+    menu
+}
+
+/// Its state marks the current folder in the menu, if all have the same.
+pub fn action(vms: &[VcVm], view: &VcMainView) -> gio::SimpleAction {
+    let (name, target) = ("move-to-folder", Some(glib::VariantTy::STRING));
+    let folder = vms.first().map(current);
+    let folder = folder.filter(|folder| vms.iter().all(|vm| current(vm) == *folder));
+    let action = match folder {
+        Some(folder) => gio::SimpleAction::new_stateful(name, target, &folder),
+        None => gio::SimpleAction::new(name, target),
+    };
+    let vms = vms.to_vec();
     action.connect_activate(glib::clone!(
         #[weak]
         view,
-        #[strong]
-        vm,
         move |_, folder| {
             if let Some(folder) = folder.and_then(glib::Variant::str) {
-                choose(&view, &vm, folder);
+                choose(&view, &vms, folder);
             }
         }
     ));
     action
 }
 
-/// The user moves `vm`. Without a name, it is in no folder any more.
-pub fn choose(view: &VcMainView, vm: &VcVm, folder: &str) {
-    let step = Step::new("vm.move-to-folder", N_("Move to a folder"));
-    step.vm(vm).target(folder).run(|| move_to(view, vm, folder));
+/// The user moves `vms`. Without a name, they are in no folder any more.
+pub fn choose(view: &VcMainView, vms: &[VcVm], folder: &str) {
+    let step = match vms {
+        [vm] => Step::new("vm.move-to-folder", N_("Move to a folder")).vm(vm),
+        _ => Step::new("vms.move-to-folder", N_("Move several VMs to a folder")),
+    };
+    step.target(folder).run(|| move_to(view, vms, folder));
+}
+
+/// All of them, also if a search hides some.
+pub fn vms_in(connection: &VcConnection, folder: &str) -> Vec<VcVm> {
+    let mut vms: Vec<VcVm> = items(connection.vms());
+    vms.retain(|vm| vm.with(|vm| vm.folder.as_deref() == Some(folder)));
+    vms
 }
 
 pub fn current(vm: &VcVm) -> glib::Variant {
@@ -79,9 +99,72 @@ pub fn current(vm: &VcVm) -> glib::Variant {
         .to_variant()
 }
 
-pub fn ask_for_new(view: &VcMainView, vm: &VcVm) {
+pub fn ask_for_new(view: &VcMainView, vms: &[VcVm]) {
+    let body = match vms {
+        [vm] => gettext("“{vm}” moves into it.").replace("{vm}", &vm.display_name()),
+        _ => ngettext(
+            "{n} VM moves into it.",
+            "{n} VMs move into it.",
+            vms.len() as u32,
+        )
+        .replace("{n}", &vms.len().to_string()),
+    };
+    let dialog = adw::AlertDialog::builder()
+        .heading(gettext("New Folder"))
+        .body(body)
+        .build();
+    let question = N_("Question: name of the new folder?");
+    let step = match vms {
+        [vm] => Step::new("vm.move-to-new-folder", question).vm(vm),
+        _ => Step::new("vms.move-to-new-folder", question),
+    };
+    let vms = vms.to_vec();
+    ask(
+        view,
+        &dialog,
+        "",
+        &gettext("C_reate"),
+        step,
+        move |view, name| {
+            move_to(view, &vms, name);
+        },
+    );
+}
+
+/// Renames `folder` of `connection`.
+pub fn ask_for_name(view: &VcMainView, connection: &VcConnection, folder: &str) {
+    let dialog = adw::AlertDialog::builder()
+        .heading(gettext("Rename Folder"))
+        .body(gettext(
+            "If another folder has the new name, the VMs move into that one.",
+        ))
+        .build();
+    let step = Step::new("folder.rename", N_("Question: new name of the folder?")).target(folder);
+    let (connection, old) = (connection.clone(), folder.to_owned());
+    ask(
+        view,
+        &dialog,
+        folder,
+        &gettext("Re_name"),
+        step,
+        move |view, name| {
+            move_to(view, &vms_in(&connection, &old), name);
+        },
+    );
+}
+
+/// `react` gets the name if it is another than `old`.
+fn ask(
+    view: &VcMainView,
+    dialog: &adw::AlertDialog,
+    old: &str,
+    button: &str,
+    step: Step,
+    react: impl Fn(&VcMainView, &str) + 'static,
+) {
     let name = adw::EntryRow::builder()
         .title(gettext("Folder Name"))
+        .text(old)
         .activates_default(true)
         .build();
     let list = gtk::ListBox::builder()
@@ -89,60 +172,63 @@ pub fn ask_for_new(view: &VcMainView, vm: &VcVm) {
         .css_classes(["boxed-list"])
         .build();
     list.append(&name);
-    let dialog = adw::AlertDialog::builder()
-        .heading(gettext("New Folder"))
-        .body(gettext("“{vm}” moves into it.").replace("{vm}", &vm.display_name()))
-        .extra_child(&list)
-        .close_response("cancel")
-        .default_response("create")
-        .focus_widget(&name)
-        .build();
+    dialog.set_extra_child(Some(&list));
+    adw::prelude::AdwDialogExt::set_focus(dialog, Some(&name));
     dialog.add_response("cancel", &gettext("_Cancel"));
-    dialog.add_response("create", &gettext("C_reate"));
-    dialog.set_response_appearance("create", adw::ResponseAppearance::Suggested);
-    dialog.set_response_enabled("create", false);
+    dialog.add_response("go", button);
+    dialog.set_close_response("cancel");
+    dialog.set_default_response(Some("go"));
+    dialog.set_response_appearance("go", adw::ResponseAppearance::Suggested);
+    dialog.set_response_enabled("go", false);
+    let old = old.to_owned();
     name.connect_changed(glib::clone!(
         #[weak]
         dialog,
-        move |name| dialog.set_response_enabled("create", !name.text().trim().is_empty())
+        move |name| {
+            let name = name.text();
+            let is_new = !name.trim().is_empty() && name.trim() != old;
+            dialog.set_response_enabled("go", is_new);
+        }
     ));
-    let step = Step::new(
-        "vm.move-to-new-folder",
-        N_("Question: name of the new folder?"),
-    );
-    steps::on_answer(
-        &dialog,
-        step.vm(vm),
-        glib::clone!(
-            #[weak]
-            view,
-            #[strong]
-            vm,
-            move |answer| {
-                if answer == "create" {
-                    move_to(&view, &vm, name.text().trim());
-                }
+    let answers = glib::clone!(
+        #[weak]
+        view,
+        move |answer: &str| {
+            if answer == "go" {
+                react(&view, name.text().trim());
             }
-        ),
+        }
     );
+    steps::on_answer(dialog, step, answers);
     dialog.present(Some(view));
 }
 
-fn move_to(view: &VcMainView, vm: &VcVm, folder: &str) {
-    let Some(provider) = vm.connection().and_then(|connection| connection.provider()) else {
-        return;
-    };
+/// Without a name, they are in no folder any more.
+pub fn move_to(view: &VcMainView, vms: &[VcVm], folder: &str) {
     tracing::info!(folder, "moving into the folder");
-    let folder = Some(folder.to_owned()).filter(|folder| !folder.is_empty());
-    let work = provider.set_app_metadata(&vm.id(), AppMetadata::Folder(folder));
-    let failed = gettext("Could Not Move “{vm}”").replace("{vm}", &vm.display_name());
-    steps::spawn(glib::clone!(
-        #[weak]
-        view,
-        async move {
-            if let Err(error) = work.await {
-                errors::show_with_heading(&view, &failed, &error);
+    let name = Some(folder.to_owned()).filter(|folder| !folder.is_empty());
+    let requests: Vec<_> = vms
+        .iter()
+        .filter(|vm| vm.with(|vm| vm.folder != name))
+        .filter_map(|vm| {
+            let provider = vm.connection()?.provider()?;
+            let part = match vms {
+                [_] => Span::current(),
+                _ => steps::part("move"),
+            };
+            let change = AppMetadata::Folder(name.clone());
+            let work = part.in_scope(|| provider.set_app_metadata(&vm.id(), change));
+            Some((vm.clone(), glib::spawn_future_local(work.instrument(part))))
+        })
+        .collect();
+    let place = Place::new(view);
+    steps::spawn(async move {
+        let mut failed = Vec::new();
+        for (vm, request) in requests {
+            if let Ok(Err(error)) = request.await {
+                failed.push((vm, error));
             }
         }
-    ));
+        show_errors(&place, &gettext("Could Not Move “{vm}”"), failed);
+    });
 }

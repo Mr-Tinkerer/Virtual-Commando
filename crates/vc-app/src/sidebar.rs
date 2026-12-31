@@ -8,9 +8,9 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 use adw::subclass::prelude::*;
-use gtk::{CompositeTemplate, glib, prelude::*};
+use gtk::{CompositeTemplate, gdk, glib, prelude::*};
 
-use crate::library::{JobStore, LibraryTree, Node, Query, VcTreeItem};
+use crate::library::{JobStore, LibraryTree, Node, Query, VcTreeItem, VcVm};
 use crate::sidebar_row::VcSidebarRow;
 use crate::widgets::VcJobsCard;
 
@@ -33,7 +33,7 @@ mod imp {
         #[template_child]
         pub jobs: TemplateChild<VcJobsCard>,
         pub tree: OnceCell<Rc<LibraryTree>>,
-        pub selection: OnceCell<gtk::SingleSelection>,
+        pub selection: OnceCell<gtk::MultiSelection>,
         /// While the selection follows the current tab and not the user.
         pub is_syncing: Cell<bool>,
         /// The key of the current tab. Its row can appear later than the tab.
@@ -100,11 +100,7 @@ impl VcSidebar {
             let item = item.downcast_ref::<VcTreeItem>().expect("our item");
             item.children().cloned().map(Cast::upcast)
         });
-        let selection = gtk::SingleSelection::builder()
-            .model(&rows)
-            .autoselect(false)
-            .can_unselect(true)
-            .build();
+        let selection = gtk::MultiSelection::new(Some(rows.clone()));
         // The lines depend on the rows around them.
         rows.connect_items_changed(glib::clone!(
             #[weak(rename_to = this)]
@@ -119,12 +115,15 @@ impl VcSidebar {
                 }
             }
         ));
-        selection.connect_selected_notify(glib::clone!(
+        selection.connect_selection_changed(glib::clone!(
             #[weak(rename_to = this)]
             self,
-            move |selection| {
+            move |selection, _, _| {
+                // With Ctrl, the user picks several one by one, or takes them
+                // out again. Shift selects all in between.
                 if !this.imp().is_syncing.get()
-                    && let Some(item) = item_at(selection, selection.selected())
+                    && !this.is_ctrl_pressed()
+                    && let Some(item) = only_selected(selection)
                 {
                     this.open(&item, false);
                 }
@@ -218,6 +217,32 @@ impl VcSidebar {
         }
     }
 
+    fn is_ctrl_pressed(&self) -> bool {
+        let seat = self.display().default_seat();
+        let keyboard = seat.and_then(|seat| seat.keyboard());
+        keyboard.is_some_and(|keyboard| {
+            let state = keyboard.modifier_state();
+            state.contains(gdk::ModifierType::CONTROL_MASK)
+        })
+    }
+
+    /// From top to bottom.
+    pub fn selected_vms(&self) -> Vec<VcVm> {
+        let Some(selection) = self.imp().selection.get() else {
+            return Vec::new();
+        };
+        let selected = selection.selection();
+        (0..selected.size() as u32)
+            .filter_map(|index| {
+                let item = item_at(selection, selected.nth(index))?;
+                match item.node() {
+                    Node::Vm(vm) => Some(vm.clone()),
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
     pub fn focus_search(&self) {
         self.imp().search.grab_focus();
     }
@@ -286,13 +311,13 @@ impl VcSidebar {
     /// Selects the row of the current tab, if it is there.
     pub fn select(&self, key: &str) {
         self.imp().current.replace(key.to_owned());
-        self.select_current();
+        self.select_current(false);
     }
 
     #[cfg(test)]
     pub fn selected_key(&self) -> Option<String> {
         let selection = self.imp().selection.get()?;
-        Some(item_at(selection, selection.selected())?.node().key())
+        Some(only_selected(selection)?.node().key())
     }
 
     /// Selects the row of the current tab again, but not at once, because the
@@ -306,7 +331,7 @@ impl VcSidebar {
             self,
             async move {
                 this.imp().select_queued.set(false);
-                this.select_current();
+                this.select_current(true);
             }
         ));
     }
@@ -336,19 +361,32 @@ impl VcSidebar {
         ));
     }
 
-    fn select_current(&self) {
+    /// `keeps_several` is whether it leaves several selected rows alone.
+    fn select_current(&self, keeps_several: bool) {
         let imp = self.imp();
         let key = imp.current.borrow();
         let Some(selection) = imp.selection.get() else {
             return;
         };
+        if keeps_several && selection.selection().size() > 1 {
+            return;
+        }
         let position = (0..selection.n_items()).find(|&position| {
             item_at(selection, position).is_some_and(|item| item.node().key() == *key)
         });
         imp.is_syncing.set(true);
-        selection.set_selected(position.unwrap_or(gtk::INVALID_LIST_POSITION));
+        match position {
+            Some(position) => selection.select_item(position, true),
+            None => selection.unselect_all(),
+        };
         imp.is_syncing.set(false);
     }
+}
+
+fn only_selected(selection: &gtk::MultiSelection) -> Option<VcTreeItem> {
+    let selected = selection.selection();
+    let is_one = selected.size() == 1;
+    is_one.then(|| item_at(selection, selected.nth(0)))?
 }
 
 fn row_at(model: &impl IsA<gtk::gio::ListModel>, position: u32) -> Option<gtk::TreeListRow> {

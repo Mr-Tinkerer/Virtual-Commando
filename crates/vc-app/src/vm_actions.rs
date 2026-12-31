@@ -13,7 +13,7 @@ use virtual_commando_core::job::CancelToken;
 use virtual_commando_core::{Capabilities, ErrorKind, PowerAction, VcError, VmState};
 
 use crate::detached::Place;
-use crate::folder_actions::Folder;
+use crate::group_actions::VmGroup;
 use crate::guest_wait::{GuestWait, PATIENCE};
 use crate::library::{ConnectionState, Node, Status, VcVm, Work, watch};
 use crate::logging::steps::{self, N_, Step};
@@ -21,7 +21,7 @@ use crate::logs_page::Show;
 use crate::main_view::{VcMainView, settings_ui};
 use crate::sidebar_row::VcSidebarRow;
 use crate::widgets::{VcOsTile, VcVmCard};
-use crate::{delete_dialog, errors, folder_actions, folders, icon_dialog, rename_dialog, settings};
+use crate::{delete_dialog, errors, folders, group_actions, icon_dialog, rename_dialog, settings};
 
 /// Everything in the group but `vm.run`, which depends on the state.
 const POWER: [(&str, PowerAction); 9] = [
@@ -94,9 +94,9 @@ pub fn group(vm: &VcVm, view: &VcMainView) -> gio::SimpleActionGroup {
         folder,
         vm,
         view,
-        folders::ask_for_new,
+        |view, vm| folders::ask_for_new(view, std::slice::from_ref(vm)),
     );
-    group.add_action(&folders::action(vm, view));
+    group.add_action(&folders::action(std::slice::from_ref(vm), view));
     let delete = plain("vm.delete", N_("Open the delete dialog"));
     add(&group, "vm.delete", delete, vm, view, delete_dialog::ask);
     let icon = plain("vm.change-icon", N_("Open the icon dialog"));
@@ -166,7 +166,7 @@ fn add(
 // Power
 
 /// Start, Restore or Resume, whichever gets this VM going.
-fn run_action(vm: &VcVm) -> Option<PowerAction> {
+pub fn run_action(vm: &VcVm) -> Option<PowerAction> {
     [PowerAction::Start, PowerAction::Resume]
         .into_iter()
         .find(|&action| fits(action, vm))
@@ -693,12 +693,12 @@ fn power_that_fits(vm: &VcVm) -> gio::Menu {
 /// What has a context menu.
 enum Target {
     Vm(VcVm),
-    Folder(Folder),
+    Group(VmGroup),
 }
 
 /// Shows the menu of a VM on right-click, on a long press and with the
-/// keyboard, wherever `view` shows a VM as a row or card. The folders in the
-/// sidebar have one too.
+/// keyboard, wherever `view` shows a VM as a row or card. In the sidebar, folders
+/// have one too, and all selected VMs together.
 pub fn add_context_menus(view: &VcMainView) {
     let click = gtk::GestureClick::builder()
         .button(gdk::BUTTON_SECONDARY)
@@ -758,8 +758,8 @@ fn target_at(widget: &gtk::Widget) -> Option<(Target, gtk::Widget)> {
     while let Some(widget) = place {
         if widget.css_name() == "row" || widget.is::<VcVmCard>() {
             let row = widget.first_child().and_downcast::<VcSidebarRow>();
-            let folder = row.and_then(|row| row.folder()).map(Target::Folder);
-            let target = folder.or_else(|| vm_in(&widget).map(Target::Vm))?;
+            let group = row.and_then(|row| row.group()).map(Target::Group);
+            let target = group.or_else(|| vm_in(&widget).map(Target::Vm))?;
             return Some((target, widget));
         }
         place = widget.parent();
@@ -789,10 +789,11 @@ fn show_menu(view: &VcMainView, target: &Target, x: f64, y: f64) {
             popover.insert_action_group("vm", Some(&group(vm, view)));
             popover
         }
-        Target::Folder(folder) => {
-            let popover = gtk::PopoverMenu::from_model(Some(&folder_actions::menu()));
-            let actions = folder_actions::group(folder, view);
-            popover.insert_action_group("folder", Some(&actions));
+        Target::Group(group) => {
+            let menu = group_actions::menu(group);
+            let popover = gtk::PopoverMenu::from_model(Some(&menu));
+            let actions = group_actions::actions(group, view);
+            popover.insert_action_group("group", Some(&actions));
             popover
         }
     };

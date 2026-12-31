@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Virtual Commando contributors
 
-//! What the user can do with all VMs of a folder at once. The actions are
-//! called `folder.…`, and are only there while the menu of the folder is.
+//! What the user can do with several VMs at once: those of a folder, or those
+//! that are selected in the sidebar. The actions are called `group.…`, and are
+//! only there while the menu is.
 
 use adw::prelude::*;
 use gettextrs::{gettext, ngettext};
@@ -12,19 +13,22 @@ use virtual_commando_core::{PowerAction, VcError};
 
 use crate::detached::Place;
 use crate::guest_wait::PATIENCE;
-use crate::library::VcVm;
+use crate::library::{VcConnection, VcVm};
 use crate::logging::steps::{self, N_, Step};
 use crate::main_view::VcMainView;
-use crate::{errors, settings, vm_actions};
+use crate::{errors, folders, settings, vm_actions};
 
-/// A folder, and its VMs as the sidebar shows them.
 #[derive(Clone, Debug)]
-pub struct Folder {
-    pub name: String,
+pub struct VmGroup {
+    /// `None` for selected VMs.
+    pub folder: Option<(VcConnection, String)>,
+    /// Those of a folder are the ones that the sidebar shows in it.
     pub vms: Vec<VcVm>,
 }
 
-const ACTIONS: [(&str, PowerAction); 5] = [
+/// `Start` stands for whatever gets a VM going, as in `vm_actions::run_action`.
+const POWER: [(&str, PowerAction); 6] = [
+    ("start", PowerAction::Start),
     ("shut-down", PowerAction::ShutDown),
     ("reboot", PowerAction::Reboot),
     ("save", PowerAction::Save),
@@ -32,62 +36,140 @@ const ACTIONS: [(&str, PowerAction); 5] = [
     ("force-reset", PowerAction::ForceReset),
 ];
 
-fn step(action: PowerAction, folder: &Folder) -> Step {
+fn step(action: PowerAction, group: &VmGroup) -> Step {
     let (name, title) = match action {
-        PowerAction::Reboot => ("folder.reboot", N_("Reboot a folder")),
-        PowerAction::Save => ("folder.save", N_("Suspend a folder to disk")),
-        PowerAction::ForceOff => ("folder.force-off", N_("Force off a folder")),
-        PowerAction::ForceReset => ("folder.force-reset", N_("Force reset a folder")),
-        _ => ("folder.shut-down", N_("Shut down a folder")),
+        PowerAction::ShutDown => ("vms.shut-down", N_("Shut down several VMs")),
+        PowerAction::Reboot => ("vms.reboot", N_("Reboot several VMs")),
+        PowerAction::Save => ("vms.save", N_("Suspend several VMs to disk")),
+        PowerAction::ForceOff => ("vms.force-off", N_("Force off several VMs")),
+        PowerAction::ForceReset => ("vms.force-reset", N_("Force reset several VMs")),
+        _ => ("vms.start", N_("Start several VMs")),
     };
-    Step::new(name, title).target(&folder.name)
+    about(Step::new(name, title), group)
 }
 
-pub fn menu() -> gio::Menu {
-    let menu = gio::Menu::new();
+fn about(step: Step, group: &VmGroup) -> Step {
+    match &group.folder {
+        Some((_, folder)) => step.target(folder),
+        None => step,
+    }
+}
+
+pub fn menu(group: &VmGroup) -> gio::Menu {
+    let power = gio::Menu::new();
     let graceful = gio::Menu::new();
-    graceful.append(Some(&gettext("_Shut Down All")), Some("folder.shut-down"));
-    graceful.append(Some(&gettext("_Reboot All")), Some("folder.reboot"));
-    graceful.append(Some(&gettext("Suspend All to _Disk")), Some("folder.save"));
-    menu.append_section(None, &graceful);
+    graceful.append(Some(&gettext("S_tart All")), Some("group.start"));
+    graceful.append(Some(&gettext("_Shut Down All")), Some("group.shut-down"));
+    graceful.append(Some(&gettext("_Reboot All")), Some("group.reboot"));
+    graceful.append(Some(&gettext("Suspend All to _Disk")), Some("group.save"));
+    power.append_section(None, &graceful);
     let forceful = gio::Menu::new();
-    forceful.append(Some(&gettext("_Force Off All")), Some("folder.force-off"));
+    forceful.append(Some(&gettext("_Force Off All")), Some("group.force-off"));
     forceful.append(
         Some(&gettext("Force R_eset All")),
-        Some("folder.force-reset"),
+        Some("group.force-reset"),
     );
-    menu.append_section(None, &forceful);
+    power.append_section(None, &forceful);
+
+    let menu = gio::Menu::new();
+    let all = gio::Menu::new();
+    all.append_submenu(Some(&gettext("_Power")), &power);
+    let folder = gio::Menu::new();
+    let title = if group.folder.is_some() {
+        folder.append(Some(&gettext("Re_name…")), Some("group.rename"));
+        folder.append(Some(&gettext("_Ungroup")), Some("group.ungroup"));
+        None
+    } else {
+        folder.append(
+            Some(&gettext("_Group in New Folder…")),
+            Some("group.move-to-new-folder"),
+        );
+        folder.append_submenu(
+            Some(&gettext("_Move to Folder")),
+            &folders::list(&group.vms, "group"),
+        );
+        let count = group.vms.len();
+        let title = ngettext("{n} VM", "{n} VMs", count as u32);
+        Some(title.replace("{n}", &count.to_string()))
+    };
+    menu.append_section(title.as_deref(), &all);
+    menu.append_section(None, &folder);
     menu
 }
 
-/// Each action is for the VMs that can do it, and grey if none can.
-pub fn group(folder: &Folder, view: &VcMainView) -> gio::SimpleActionGroup {
-    let group = gio::SimpleActionGroup::new();
-    for (name, power) in ACTIONS {
+type React = Box<dyn Fn(&VcMainView, &VmGroup)>;
+
+/// Each power action is for the VMs that can do it, and grey if none can.
+pub fn actions(group: &VmGroup, view: &VcMainView) -> gio::SimpleActionGroup {
+    let actions = gio::SimpleActionGroup::new();
+    let add = |name: &str, enabled: bool, react: React| {
         let action = gio::SimpleAction::new(name, None);
-        action.set_enabled(!that_can(folder, power).is_empty());
+        action.set_enabled(enabled);
         action.connect_activate(glib::clone!(
             #[weak]
             view,
             #[strong]
-            folder,
-            move |_, _| step(power, &folder).run(|| ask_and_power(&view, &folder, power))
+            group,
+            move |_, _| react(&view, &group)
         ));
-        group.add_action(&action);
+        actions.add_action(&action);
+    };
+    for (name, power) in POWER {
+        let react = move |view: &VcMainView, group: &VmGroup| {
+            step(power, group).run(|| ask_and_power(view, group, power));
+        };
+        add(name, !that_can(group, power).is_empty(), Box::new(react));
     }
-    group
+    if let Some((connection, folder)) = &group.folder {
+        // The search can hide some of its VMs, which move too.
+        let is_ready = folders::vms_in(connection, folder)
+            .iter()
+            .all(vm_actions::is_ready);
+        let (host, name) = (connection.clone(), folder.clone());
+        let rename = move |view: &VcMainView, group: &VmGroup| {
+            let step = Step::new("folder.ask-name", N_("Ask for the name of a folder"));
+            about(step, group).run(|| folders::ask_for_name(view, &host, &name));
+        };
+        add("rename", is_ready, Box::new(rename));
+        let (host, name) = (connection.clone(), folder.clone());
+        let ungroup = move |view: &VcMainView, group: &VmGroup| {
+            let step = Step::new("folder.ungroup", N_("Take all VMs out of a folder"));
+            about(step, group).run(|| folders::move_to(view, &folders::vms_in(&host, &name), ""));
+        };
+        add("ungroup", is_ready, Box::new(ungroup));
+    } else {
+        let is_ready = group.vms.iter().all(vm_actions::is_ready);
+        let ask = |view: &VcMainView, group: &VmGroup| {
+            let step = Step::new("vms.move-to-new-folder", N_("Ask for a new folder"));
+            step.run(|| folders::ask_for_new(view, &group.vms));
+        };
+        add("move-to-new-folder", is_ready, Box::new(ask));
+        let choose = folders::action(&group.vms, view);
+        choose.set_enabled(is_ready);
+        actions.add_action(&choose);
+    }
+    actions
 }
 
-fn that_can(folder: &Folder, action: PowerAction) -> Vec<VcVm> {
-    let vms = folder.vms.iter();
-    vms.filter(|vm| vm_actions::can_power(vm, action))
+/// What `action` is for this VM, if it can do that.
+fn fitting(vm: &VcVm, action: PowerAction) -> Option<PowerAction> {
+    let action = match action {
+        PowerAction::Start => vm_actions::run_action(vm)?,
+        action => action,
+    };
+    vm_actions::can_power(vm, action).then_some(action)
+}
+
+fn that_can(group: &VmGroup, action: PowerAction) -> Vec<VcVm> {
+    let vms = group.vms.iter();
+    vms.filter(|vm| fitting(vm, action).is_some())
         .cloned()
         .collect()
 }
 
-fn ask_and_power(view: &VcMainView, folder: &Folder, action: PowerAction) {
+fn ask_and_power(view: &VcMainView, group: &VmGroup, action: PowerAction) {
     const SETTING: &str = "ask-force-off";
-    let vms = that_can(folder, action);
+    let vms = that_can(group, action);
     let count = vms.len() as u32;
     let (heading, mut body, button, question) = match action {
         PowerAction::ForceOff => (
@@ -96,7 +178,7 @@ fn ask_and_power(view: &VcMainView, folder: &Folder, action: PowerAction) {
                 "This is like pulling the power plug. Anything that is not saved inside these VMs is lost:",
             ),
             gettext("_Force Off"),
-            N_("Question: force off a folder?"),
+            N_("Question: force off several VMs?"),
         ),
         PowerAction::ForceReset => (
             ngettext("Force Reset {n} VM?", "Force Reset {n} VMs?", count),
@@ -104,7 +186,7 @@ fn ask_and_power(view: &VcMainView, folder: &Folder, action: PowerAction) {
                 "This is like pressing the reset button. Anything that is not saved inside these VMs is lost:",
             ),
             gettext("_Force Reset"),
-            N_("Question: force reset a folder?"),
+            N_("Question: force reset several VMs?"),
         ),
         _ => return power(view, vms, action),
     };
@@ -159,7 +241,7 @@ fn ask_and_power(view: &VcMainView, folder: &Folder, action: PowerAction) {
             power(&view, same, action);
         }
     );
-    let step = Step::new(step(action, folder).name(), question).target(&folder.name);
+    let step = about(Step::new(step(action, group).name(), question), group);
     steps::on_answer(&dialog, step, answers);
     dialog.present(Some(view));
 }
@@ -169,11 +251,11 @@ fn power(view: &VcMainView, vms: Vec<VcVm>, action: PowerAction) {
     let requests: Vec<_> = vms
         .into_iter()
         // It may have turned off by itself meanwhile.
-        .filter(|vm| vm_actions::can_power(vm, action))
-        .map(|vm| {
+        .filter_map(|vm| {
+            let action = fitting(&vm, action)?;
             let part = steps::part("power");
             let request = part.in_scope(|| vm_actions::request(&vm, action));
-            (vm, glib::spawn_future_local(request.instrument(part)))
+            Some((vm, glib::spawn_future_local(request.instrument(part))))
         })
         .collect();
     let place = Place::new(view);
@@ -211,13 +293,13 @@ fn power(view: &VcMainView, vms: Vec<VcVm>, action: PowerAction) {
                 vm_actions::watch_guest(place.clone(), &vm, action, wait, PATIENCE);
             }
         }
-        show_errors(&place, action, failed);
+        show_errors(&place, &vm_actions::failed_text(action), failed);
     });
 }
 
 /// One dialog for all that failed for the same reason, such as a lost
-/// connection.
-fn show_errors(place: &Place, action: PowerAction, mut failed: Vec<(VcVm, VcError)>) {
+/// connection. `heading` has a "{vm}" for the names.
+pub fn show_errors(place: &Place, heading: &str, mut failed: Vec<(VcVm, VcError)>) {
     while let Some((vm, error)) = failed.first().cloned() {
         let (same, others): (Vec<_>, Vec<_>) = failed
             .into_iter()
@@ -227,7 +309,7 @@ fn show_errors(place: &Place, action: PowerAction, mut failed: Vec<(VcVm, VcErro
             return;
         };
         let names: Vec<_> = same.iter().map(|(vm, _)| vm.display_name()).collect();
-        let heading = vm_actions::failed_text(action).replace("{vm}", &names.join("”, “"));
+        let heading = heading.replace("{vm}", &names.join("”, “"));
         if same.len() == 1 {
             errors::show_for_vm(&view, &vm, &heading, &error);
         } else {

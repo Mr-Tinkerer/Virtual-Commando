@@ -190,10 +190,12 @@ pub fn step_text(record: &Record) -> String {
 
 fn icon_of(action: &str) -> &'static str {
     match action {
-        "vm.start" | "vm.resume" => "media-playback-start-symbolic",
+        "vm.start" | "vm.resume" | "vms.start" => "media-playback-start-symbolic",
         "vm.pause" => "media-playback-pause-symbolic",
-        "vm.shut-down" | "vm.force-off" => "system-shutdown-symbolic",
-        "vm.reboot" | "vm.restart" | "vm.apply-and-reboot" | "connection.open" => {
+        "vm.shut-down" | "vm.force-off" | "vms.shut-down" | "vms.force-off" => {
+            "system-shutdown-symbolic"
+        }
+        "vm.reboot" | "vms.reboot" | "vm.restart" | "vm.apply-and-reboot" | "connection.open" => {
             "view-refresh-symbolic"
         }
         "vm.apply" => "object-select-symbolic",
@@ -212,7 +214,7 @@ fn icon_of(action: &str) -> &'static str {
             "tab-new-symbolic"
         }
         _ if action.contains("folder") => "folder-symbolic",
-        _ if action.starts_with("vm.") => "video-display-symbolic",
+        _ if action.starts_with("vm.") || action.starts_with("vms.") => "video-display-symbolic",
         _ => "input-mouse-symbolic",
     }
 }
