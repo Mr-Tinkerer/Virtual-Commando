@@ -5,6 +5,7 @@
 
 use virtual_commando_libvirt::DomainState;
 
+use super::super::editor::VcHardwareEditor;
 use super::super::objects::tests::Host;
 use super::*;
 use crate::library::ConnectionState;
@@ -130,4 +131,45 @@ fn a_new_vm_goes_through_all_pages() {
             .current_tab()
             .is_some_and(|tab| tab.vm().is_some())
     );
+}
+
+#[gtk::test]
+fn the_hardware_can_be_changed_before_the_vm_exists() {
+    let wizard = Wizard::new("custom.iso");
+    let imp = wizard.dialog.imp();
+    wizard.pick();
+    wizard.next();
+    wizard.next();
+    imp.name_row.set_text("custom");
+    imp.customize_row.set_active(true);
+    wizard.next();
+    imp.start_switch.set_active(false);
+    wizard.next();
+    let front = || wizard.host.window.visible_dialog();
+    let open_editor = || {
+        wait_until(|| front().is_some_and(|it| it.is::<VcHardwareEditor>()));
+        front().and_downcast::<VcHardwareEditor>().unwrap()
+    };
+    let editor = open_editor();
+    // Nothing happens to the host before Create.
+    let connection = &wizard.host.connection;
+    assert_eq!(connection.vms().n_items(), 1);
+    // Without changes, it closes at once, and the wizard is still there.
+    editor.close();
+    wait_until(|| front().is_some_and(|it| it.is::<VcNewVmDialog>()));
+    wizard.next();
+    let editor = open_editor();
+    let create = editor.imp().apply_button.get();
+    assert_eq!(create.label().as_deref(), Some("_Create"));
+    assert!(create.is_sensitive());
+    editor.change(|edit| edit.definition.set_description(Some("For tests")));
+    create.emit_clicked();
+    wait_until(|| connection.vms().n_items() == 2 && front().is_none());
+    let vms = items::<VcVm>(connection.vms());
+    let vm = vms.iter().find(|vm| vm.display_name() == "custom").unwrap();
+    vm.with(|vm| {
+        let state = vm.data.get::<DomainState>().unwrap();
+        let domain = state.definition().unwrap();
+        assert_eq!(domain.description(), Some("For tests"));
+    });
 }

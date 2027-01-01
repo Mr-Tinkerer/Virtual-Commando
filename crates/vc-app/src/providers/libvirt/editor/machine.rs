@@ -30,11 +30,13 @@ pub fn overview(form: &Rc<Form>, editor: &VcHardwareEditor) {
         },
     );
     // Renaming is not part of the settings, and happens right away.
-    form.button(&name, &gettext("_Rename…"), |editor| {
-        if let Some(view) = editor.main_view() {
-            rename_dialog::ask(&view, editor.vm());
-        }
-    });
+    if !editor.is_new_vm() {
+        form.button(&name, &gettext("_Rename…"), |editor| {
+            if let Some(view) = editor.main_view() {
+                rename_dialog::ask(&view, editor.vm());
+            }
+        });
+    }
     form.info(&gettext("Internal Name (name)"), Key::None, |editor| {
         editor.vm().with(|vm| match &vm.pending_rename {
             Some(new) if *new != vm.name => gettext("{old}, “{new}” after it shuts down")

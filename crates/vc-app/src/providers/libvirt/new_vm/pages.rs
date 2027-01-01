@@ -278,6 +278,11 @@ impl VcNewVmDialog {
                 }
             })
         ));
+        imp.customize_row.connect_active_notify(glib::clone!(
+            #[weak(rename_to = dialog)]
+            self,
+            move |_| dialog.update()
+        ));
         imp.tpm_row.connect_active_notify(glib::clone!(
             #[weak(rename_to = dialog)]
             self,
@@ -395,7 +400,11 @@ impl VcNewVmDialog {
             gettext("_Back")
         });
         imp.next_button.set_label(&if self.is_last_page() {
-            gettext("_Create")
+            if imp.customize_row.is_active() {
+                gettext("C_ustomize…")
+            } else {
+                gettext("_Create")
+            }
         } else {
             gettext("_Next")
         });

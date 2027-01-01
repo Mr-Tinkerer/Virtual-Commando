@@ -29,21 +29,25 @@ mod xml;
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::pin::Pin;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gettextrs::{gettext, ngettext};
 use gtk::{CompositeTemplate, glib};
 use tracing::{Instrument, Span};
-use virtual_commando_core::{ErrorKind, GuestAddresses, PowerAction, VcError};
+use virtual_commando_core::{
+    Autostart, ErrorKind, GuestAddresses, PowerAction, VcError, VmId, VmState,
+};
 use virtual_commando_libvirt::{
     ApplyReport, DiskSize, DomainEdit, DomainState, HostOptions, LibvirtConnection, Outcome,
     PoolOption, can_hot_plug,
 };
 use virtual_commando_xml::{
     Change, Controller, DeviceRef, DiskFormat, DiskSource, DomainDef, Item, VolumeDef, Watchdog,
-    WatchdogModel, go_back, match_devices, undo, undo_all,
+    WatchdogModel, go_back, match_devices, random_uuid, undo, undo_all,
 };
 
 use self::changes::{Group, Undo};
@@ -62,7 +66,7 @@ pub use self::storage::free_name as free_file_name;
 use super::devices::{self, Description};
 use crate::detached::Place;
 use crate::guest_wait::{self, GuestWait, PATIENCE};
-use crate::library::{VcVm, watch};
+use crate::library::{VcConnection, VcVm, watch};
 use crate::logging::steps::{self, N_, Step};
 use crate::main_view::VcMainView;
 use crate::widgets::VcXmlView;
@@ -179,6 +183,8 @@ mod imp {
         pub xml_view: TemplateChild<VcXmlView>,
 
         pub vm: std::cell::OnceCell<VcVm>,
+        /// Only for a VM that does not exist yet.
+        pub new_vm: std::cell::OnceCell<NewVm>,
         /// What it was opened over.
         pub opened_from: glib::WeakRef<gtk::Widget>,
         pub state: RefCell<Option<DomainState>>,
@@ -257,6 +263,61 @@ glib::wrapper! {
         @extends adw::Dialog, gtk::Widget,
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget,
             gtk::ShortcutManager;
+}
+
+/// What the editor shows before the VM exists.
+pub struct NewVm {
+    options: HostOptions,
+    original: DomainEdit,
+    create: Create,
+}
+
+type Create = Box<dyn Fn(DomainEdit) -> Pin<Box<dyn Future<Output = Result<(), VcError>>>>>;
+
+/// Opens the editor for a VM that does not exist yet. Create passes the
+/// settings to `create`, and the editor closes if that works.
+pub fn customize(
+    parent: &impl IsA<gtk::Widget>,
+    connection: &VcConnection,
+    edit: DomainEdit,
+    options: HostOptions,
+    create: impl Fn(DomainEdit) -> Pin<Box<dyn Future<Output = Result<(), VcError>>>> + 'static,
+) -> VcHardwareEditor {
+    let definition = &edit.definition;
+    let state = DomainState {
+        id: VmId::new(random_uuid()),
+        name: definition.name().unwrap_or_default().into(),
+        state: VmState::Off,
+        reason: String::new(),
+        persistent: true,
+        autostart: Autostart::Never,
+        has_managed_save: false,
+        live: None,
+        inactive: Some(definition.clone()),
+        running: None,
+        pending: Vec::new(),
+        outside: Vec::new(),
+        known: None,
+    };
+    let vm = VcVm::unlisted(connection, Arc::new(state).summary());
+    let editor: VcHardwareEditor = glib::Object::new();
+    let imp = editor.imp();
+    let _ = imp.vm.set(vm);
+    let _ = imp.new_vm.set(NewVm {
+        options: options.clone(),
+        original: edit,
+        create: Box::new(create),
+    });
+    imp.opened_from.set(Some(parent.upcast_ref()));
+    imp.options.replace(options);
+    imp.apply_button.set_label(&gettext("_Create"));
+    imp.revert_button
+        .set_tooltip_text(Some(&gettext("Go back to the settings from the wizard")));
+    editor.update_titles();
+    editor.read_state();
+    editor.start_over();
+    editor.present(Some(parent));
+    editor
 }
 
 /// Opens the editor over `parent`. `page` is the `page` of a `HardwareRow`.
@@ -351,7 +412,11 @@ impl VcHardwareEditor {
         on_click(&imp.add_button, add::open);
         on_click(&imp.revert_button, Self::revert_clicked);
         on_click(&imp.apply_button, |editor| {
-            let step = Step::new("vm.apply", N_("Apply changes")).vm(editor.vm());
+            let step = if editor.is_new_vm() {
+                Step::new("vm.create", N_("Create a customized virtual machine"))
+            } else {
+                Step::new("vm.apply", N_("Apply changes")).vm(editor.vm())
+            };
             step.count(editor.imp().unsaved.borrow().len()).run(|| {
                 editor.spawn(|editor| async move {
                     editor.apply().await;
@@ -451,6 +516,23 @@ impl VcHardwareEditor {
         toast
     }
 
+    /// Whether the VM does not exist yet.
+    pub fn is_new_vm(&self) -> bool {
+        self.imp().new_vm.get().is_some()
+    }
+
+    /// Shows a new VM as the wizard made it.
+    fn start_over(&self) {
+        let imp = self.imp();
+        let Some(new) = imp.new_vm.get() else { return };
+        imp.options.replace(new.options.clone());
+        imp.edit.replace(Some(new.original.clone()));
+        imp.old_choices.take();
+        imp.xml_is_broken.set(false);
+        self.edited();
+        self.show_page(self.page());
+    }
+
     // Reading
 
     fn update_titles(&self) {
@@ -508,6 +590,10 @@ impl VcHardwareEditor {
     /// Starts over with what libvirt has now.
     async fn read_edit(&self) -> Result<(), VcError> {
         let imp = self.imp();
+        if self.is_new_vm() {
+            self.start_over();
+            return Ok(());
+        }
         let id = self.vm().id();
         let mut edit = self.libvirt(|libvirt| libvirt.edit(&id))?.await?;
         if let Some(state) = &*imp.state.borrow() {
@@ -836,7 +922,7 @@ impl VcHardwareEditor {
         let changed = self.has_changes();
         let idle = !imp.is_applying.get();
         imp.apply_button
-            .set_sensitive(changed && !has_errors && idle);
+            .set_sensitive((changed || self.is_new_vm()) && !has_errors && idle);
         imp.revert_button
             .set_sensitive((changed || has_errors) && idle);
         // Only the main window can show how it goes.
@@ -1133,7 +1219,7 @@ impl VcHardwareEditor {
 
     async fn ask_to_remove(&self, device: DeviceRef) {
         let (saved, can_go_now) = self.other_places(&device);
-        let Some(saved) = saved else {
+        let Some(saved) = saved.filter(|_| !self.is_new_vm()) else {
             // It was never there, so there is nothing to lose.
             self.remove(&device);
             return;
@@ -1323,6 +1409,9 @@ impl VcHardwareEditor {
         let Some(edit) = self.read(Clone::clone) else {
             return false;
         };
+        if let Some(new) = imp.new_vm.get() {
+            return self.create(new, edit).await;
+        }
         imp.is_applying.set(true);
         self.update_buttons();
         let parts = log_changes(&edit, &self.vm().with(|vm| vm.name.clone()));
@@ -1348,6 +1437,27 @@ impl VcHardwareEditor {
             errors::show(self, error);
         }
         result.unwrap_or(false)
+    }
+
+    async fn create(&self, new: &NewVm, edit: DomainEdit) -> bool {
+        let imp = self.imp();
+        imp.is_applying.set(true);
+        self.update_buttons();
+        self.set_can_close(false);
+        log_changes(&edit, &self.vm().with(|vm| vm.name.clone()));
+        let result = (new.create)(edit).await;
+        imp.is_applying.set(false);
+        match &result {
+            Ok(()) => {
+                self.force_close();
+            }
+            Err(error) => {
+                self.update_buttons();
+                let heading = gettext("Could Not Create the Virtual Machine");
+                errors::show_with_heading(self, &heading, error);
+            }
+        }
+        result.is_ok()
     }
 
     /// libvirt refuses a hard disk without an image. So this leads to the
@@ -1456,7 +1566,42 @@ impl VcHardwareEditor {
         }
     }
 
+    /// Back to the wizard, which does not know the changes.
+    fn ask_to_discard(&self) {
+        let dialog = adw::AlertDialog::builder()
+            .heading(gettext("Go Back to the Wizard?"))
+            .body(gettext("The changes that you made here will be lost."))
+            .close_response("cancel")
+            .default_response("cancel")
+            .build();
+        dialog.add_response("cancel", &gettext("_Cancel"));
+        dialog.add_response("discard", &gettext("_Discard Changes"));
+        dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+        let step = Step::new("vm.discard-custom", N_("Question: discard the changes?"));
+        steps::on_answer(
+            &dialog,
+            step,
+            glib::clone!(
+                #[weak(rename_to = editor)]
+                self,
+                move |answer| {
+                    if answer == "discard" {
+                        editor.force_close();
+                    }
+                }
+            ),
+        );
+        dialog.present(Some(self));
+    }
+
     fn ask_before_closing(&self) {
+        if self.imp().is_applying.get() {
+            return;
+        }
+        if self.is_new_vm() {
+            self.ask_to_discard();
+            return;
+        }
         let can_apply = self.imp().apply_button.is_sensitive();
         self.spawn(|editor| async move {
             let dialog = adw::AlertDialog::builder()

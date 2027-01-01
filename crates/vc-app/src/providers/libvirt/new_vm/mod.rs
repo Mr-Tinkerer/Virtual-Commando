@@ -658,6 +658,11 @@ impl VcNewVmDialog {
             self.go_to(PAGES[self.page() + 1]);
             return;
         }
+        if self.imp().customize_row.is_active() {
+            let step = Step::new("vm.customize", N_("Customize a new virtual machine"));
+            step.run(|| self.spawn(|dialog| async move { dialog.customize().await }));
+            return;
+        }
         Step::new("vm.create", N_("Create a virtual machine")).run(|| {
             self.spawn(|dialog| async move { dialog.finish().await });
         });
@@ -702,6 +707,37 @@ impl VcNewVmDialog {
                 );
             }
         }
+    }
+
+    /// Opens the hardware editor. The wizard stays below it, for when the user
+    /// closes it without creating the VM.
+    async fn customize(&self) {
+        self.set_working(true);
+        self.log_choices();
+        let result = self.prepare().await;
+        self.set_working(false);
+        let edit = match result {
+            Ok(edit) => edit,
+            Err(error) => {
+                errors::show_with_heading(
+                    self,
+                    &gettext("Could Not Prepare the Virtual Machine"),
+                    &error,
+                );
+                return;
+            }
+        };
+        let options = self.imp().draft.borrow().host.clone();
+        let weak = self.downgrade();
+        editor::customize(self, self.connection(), edit, options, move |edit| {
+            let dialog = weak.upgrade();
+            Box::pin(async move {
+                let dialog = dialog.ok_or_else(VcError::connection_lost)?;
+                let id = call(dialog.connection(), |libvirt| libvirt.create_vm(edit)).await?;
+                steps::spawn(async move { dialog.show_vm(&id).await });
+                Ok(())
+            })
+        });
     }
 
     fn log_choices(&self) {

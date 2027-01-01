@@ -100,6 +100,11 @@ impl VcVm {
         vm
     }
 
+    /// One that does not exist yet, and is in no list.
+    pub fn unlisted(connection: &VcConnection, summary: VmSummary) -> Self {
+        Self::new(connection, summary)
+    }
+
     /// Returns what it was before.
     pub(super) fn update(&self, summary: VmSummary) -> VmSummary {
         if !summary.state.is_active() {

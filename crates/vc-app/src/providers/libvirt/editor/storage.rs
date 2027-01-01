@@ -66,11 +66,16 @@ fn image(form: &Rc<Form>, place: &DeviceRef, removable: bool) {
     let row = form.info(&title, Key::Device(place.clone(), &["@type", "source"]), {
         let place = place.clone();
         move |editor| {
+            let is_new_vm = editor.is_new_vm();
             editor
                 .read(|edit| {
                     let source = edit.definition.device(&place).map(Disk)?.source();
                     if let Some(new) = new_volume(edit, &place) {
-                        let text = gettext("Apply creates {file}");
+                        let text = if is_new_vm {
+                            gettext("Create makes {file}")
+                        } else {
+                            gettext("Apply creates {file}")
+                        };
                         return Some(text.replace("{file}", &new.path));
                     }
                     Some(match source {
