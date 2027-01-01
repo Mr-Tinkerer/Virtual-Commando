@@ -17,6 +17,7 @@ use virt::error::{Error, ErrorNumber};
 use virt::sys;
 use virtual_commando_core::{
     BoxFuture, ErrorKind, NewSnapshot, Snapshot, SnapshotOps, Time, VcError, VmId, VmState,
+    free_name, snapshot_name,
 };
 use virtual_commando_xml::{DiskFormat, DomainDef, SnapshotDef, SnapshotLocation};
 
@@ -52,6 +53,13 @@ fn virt(error: Error) -> VcError {
             ErrorKind::NotFound,
             gettext("This snapshot does not exist any more"),
         ),
+        _ if error.message().contains("Invalid job ID") => VcError::new(
+            ErrorKind::InvalidState,
+            gettext(
+                "The name of this snapshot has spaces or special characters, and QEMU cannot use it while the virtual machine is on. Shut it down first.",
+            ),
+        )
+        .with_detail(detail(&error)),
         _ => from_virt(&error),
     }
 }
@@ -85,18 +93,55 @@ fn list(connect: &Connect, id: &VmId, known: &Known) -> Result<Vec<Snapshot>, Vc
     Ok(found
         .iter()
         .zip(sizes)
-        .map(|((definition, is_current), memory_size)| Snapshot {
-            name: definition.name().unwrap_or_default().into(),
-            description: text(definition.description()),
-            parent: text(definition.parent()),
-            created: definition.creation_time().map(|time| Time(time as i64)),
-            state: definition.state().and_then(state),
-            has_memory: has_memory(definition),
-            is_external: is_external(definition),
-            is_current: *is_current,
-            memory_size,
+        .map(|((definition, is_current), memory_size)| {
+            let name = definition.name().unwrap_or_default();
+            let (title, description) = texts(name, definition.description().unwrap_or_default());
+            let seconds = definition.creation_time();
+            Snapshot {
+                name: name.into(),
+                title: title.into(),
+                description: text(Some(description)),
+                parent: text(definition.parent()),
+                created: seconds.map(|time| Time(time as i64 * 1000)),
+                state: definition.state().and_then(state),
+                has_memory: has_memory(definition),
+                is_external: is_external(definition),
+                is_current: *is_current,
+                memory_size,
+            }
         })
         .collect())
+}
+
+/// libvirt has no title for snapshots, and QEMU takes no spaces in names. So the
+/// title is the first line of the description, where other programs show it.
+fn with_title(name: &str, new: &NewSnapshot) -> Option<String> {
+    let description = new.description.as_deref().unwrap_or_default();
+    match (new.title == name, description) {
+        (true, "") => None,
+        (true, _) => Some(description.into()),
+        (false, "") => Some(new.title.clone()),
+        (false, _) => Some(format!("{}\n\n{description}", new.title)),
+    }
+}
+
+/// The title and the description of the snapshot called `name`.
+fn texts<'a>(name: &'a str, text: &'a str) -> (&'a str, &'a str) {
+    let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
+    let made = snapshot_name(first);
+    let is_numbered = |rest: &str| {
+        let number = rest.strip_prefix('_').unwrap_or_default();
+        !number.is_empty() && number.chars().all(|c| c.is_ascii_digit())
+    };
+    let is_title = !first.is_empty()
+        && name
+            .strip_prefix(&made)
+            .is_some_and(|rest| rest.is_empty() || is_numbered(rest));
+    if is_title {
+        (first, rest.trim_start_matches('\n'))
+    } else {
+        (name, text)
+    }
 }
 
 /// What libvirt calls them in a snapshot.
@@ -175,9 +220,22 @@ fn qcow2_images(vm: &DomainDef) -> impl Iterator<Item = String> {
     paths.into_iter()
 }
 
-fn take(connect: &Connect, id: &VmId, new: &NewSnapshot) -> Result<(), VcError> {
+fn take(connect: &Connect, id: &VmId, new: &NewSnapshot) -> Result<String, VcError> {
     let domain = lookup(connect, id).map_err(virt)?;
-    if Domain::lookup_snapshot_by_name(&domain, &new.name, 0).is_ok() {
+    let mut others = Vec::new();
+    for snapshot in domain.list_all_snapshots(0).map_err(virt)? {
+        match read(&snapshot) {
+            // Another program has deleted it meanwhile.
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            result => others.push(result?),
+        }
+    }
+    let name = |it: &SnapshotDef| it.name().unwrap_or_default().to_owned();
+    let is_same = |it: &SnapshotDef| {
+        let description = it.description().unwrap_or_default();
+        texts(&name(it), description).0 == new.title
+    };
+    if others.iter().any(is_same) {
         return Err(VcError::new(
             ErrorKind::Conflict,
             gettext("There already is a snapshot with this name"),
@@ -190,12 +248,14 @@ fn take(connect: &Connect, id: &VmId, new: &NewSnapshot) -> Result<(), VcError> 
             gettext("A suspended virtual machine cannot be in a snapshot. Resume it first."),
         ));
     }
-    let mut definition = SnapshotDef::new(&new.name);
-    definition.set_description(new.description.as_deref());
+    let is_taken = |made: &str| others.iter().any(|it| name(it) == made);
+    let name = free_name(snapshot_name(&new.title), is_taken);
+    let mut definition = SnapshotDef::new(&name);
+    definition.set_description(with_title(&name, new).as_deref());
     // If it fails half way, nothing stays behind.
     domain
         .create_snapshot_xml(&definition.xml(), 0)
-        .map(drop)
+        .map(|_| name)
         .map_err(|error| explain(&domain, &error).unwrap_or_else(|| virt(error)))
 }
 
@@ -327,7 +387,7 @@ impl SnapshotOps for LibvirtConnection {
         self.call(call, move |connect| list(connect, &id, &known))
     }
 
-    fn take(&self, vm: &VmId, new: NewSnapshot) -> BoxFuture<'static, Result<(), VcError>> {
+    fn take(&self, vm: &VmId, new: NewSnapshot) -> BoxFuture<'static, Result<String, VcError>> {
         // It may write the memory to the disk.
         self.change_as(Class::Save, "take snapshot", vm, move |connect, id| {
             take(connect, id, &new)
@@ -363,5 +423,32 @@ impl SnapshotOps for LibvirtConnection {
             let domain = lookup(connect, &id).map_err(virt)?;
             find(&domain, &name)?.xml_desc(0).map_err(virt)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn titles_survive_the_description() {
+        for title in ["Before the update", "plain", "Übung 1/2", "安装", "4.2"] {
+            for description in [None, Some("One line"), Some("Two\n\nlines")] {
+                let new = NewSnapshot {
+                    title: title.into(),
+                    description: description.map(str::to_owned),
+                };
+                let made = snapshot_name(title);
+                for name in [made.clone(), format!("{made}_2")] {
+                    assert!(name.chars().all(|c| c.is_ascii_graphic()), "{name}");
+                    let stored = with_title(&name, &new).unwrap_or_default();
+                    let found = texts(&name, &stored);
+                    assert_eq!(found, (title, description.unwrap_or_default()));
+                }
+            }
+        }
+        // Those of other programs.
+        assert_eq!(texts("before", ""), ("before", ""));
+        assert_eq!(texts("before", "All\nis well"), ("before", "All\nis well"));
     }
 }

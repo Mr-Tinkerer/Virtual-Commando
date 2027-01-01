@@ -6,8 +6,11 @@ use crate::{BoxFuture, Time, VcError, VmId, VmState};
 /// A state of a VM that it can go back to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Snapshot {
-    /// Unique among those of the VM.
+    /// Unique among those of the VM. Everything that is done with the snapshot
+    /// needs this, but the user sees the title.
     pub name: String,
+    /// What the user calls it. The same as the name if that is all there is.
+    pub title: String,
     pub description: Option<String>,
     /// The one that the VM was based on when it was taken. `None` for the first
     /// one.
@@ -29,7 +32,8 @@ pub struct Snapshot {
 /// What to call a new snapshot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewSnapshot {
-    pub name: String,
+    /// The provider makes a name out of it.
+    pub title: String,
     pub description: Option<String>,
 }
 
@@ -43,8 +47,9 @@ pub trait SnapshotOps: Send + Sync {
     fn list(&self, vm: &VmId) -> BoxFuture<'static, Result<Vec<Snapshot>, VcError>>;
 
     /// Takes one, with the memory if the VM runs. It becomes the current one,
-    /// below the one that was. Fails with `Conflict` if the name is taken.
-    fn take(&self, vm: &VmId, new: NewSnapshot) -> BoxFuture<'static, Result<(), VcError>>;
+    /// below the one that was. Returns its name. Fails with `Conflict` if the
+    /// title is taken.
+    fn take(&self, vm: &VmId, new: NewSnapshot) -> BoxFuture<'static, Result<String, VcError>>;
 
     /// Goes back to one, and loses the state that the VM is in now. What the
     /// app remembers about the VM stays, such as its folder.

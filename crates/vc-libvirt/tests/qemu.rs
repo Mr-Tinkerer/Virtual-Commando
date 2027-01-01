@@ -3320,9 +3320,9 @@ fn vm_with_qcow2(images: &Images) -> TestVm {
     vm
 }
 
-fn take(connection: &Arc<dyn Connection>, id: &VmId, name: &str) -> Result<(), VcError> {
+fn take(connection: &Arc<dyn Connection>, id: &VmId, title: &str) -> Result<String, VcError> {
     let new = NewSnapshot {
-        name: name.into(),
+        title: title.into(),
         description: None,
     };
     block_on(connection.snapshots().unwrap().take(id, new))
@@ -3372,6 +3372,54 @@ fn snapshots_have_the_memory_of_a_running_vm() {
         let current = now.iter().find(|snapshot| snapshot.is_current).unwrap();
         assert_eq!(current.name, name);
     }
+}
+
+/// QEMU only takes plain names while the VM runs.
+#[test]
+#[ignore = "needs QEMU"]
+fn a_running_vm_takes_snapshots_with_any_title() {
+    let images = Images::new();
+    let vm = vm_with_qcow2(&images);
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    let snapshots = connection.snapshots().unwrap();
+    let other = "<domainsnapshot><name>by others</name></domainsnapshot>";
+    vm.0.create_snapshot_xml(other, 0).unwrap();
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    let titles = [
+        "Before the update",
+        "安装",
+        "Before the update!",
+        "4.2 / <b>",
+    ];
+    for title in titles {
+        let name = take(&connection, &id, title)
+            .unwrap_or_else(|error| panic!("{title}: {}", error.full_text()));
+        let list = block_on(snapshots.list(&id)).unwrap();
+        let snapshot = list.iter().find(|it| it.name == name).unwrap();
+        assert_eq!(
+            (snapshot.title.as_str(), &snapshot.description),
+            (title, &None)
+        );
+        block_on(snapshots.revert(&id, &name)).unwrap();
+        model.wait_for_state(&id, VmState::Running);
+    }
+    for title in titles {
+        let list = block_on(snapshots.list(&id)).unwrap();
+        let snapshot = list.iter().find(|it| it.title == title).unwrap();
+        block_on(snapshots.delete(&id, &snapshot.name, false)).unwrap();
+    }
+    let error = block_on(snapshots.delete(&id, "by others", false)).unwrap_err();
+    assert_eq!(
+        error.kind(),
+        ErrorKind::InvalidState,
+        "{}",
+        error.full_text()
+    );
+    block_on(connection.power(&id, PowerAction::ForceOff)).unwrap();
+    model.wait_for_state(&id, VmState::Off);
+    block_on(snapshots.delete(&id, "by others", false)).unwrap();
 }
 
 #[test]

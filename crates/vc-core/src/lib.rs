@@ -31,8 +31,8 @@ pub use model::{
     ModelUpdate, ObjectKind, PoolUsage, PowerAction, ProviderData, Usage, VmId, VmState, VmSummary,
 };
 pub use name::{
-    MAX_NAME_LENGTH, NameProblem, check_display_name, free_internal_name, internal_name,
-    is_internal_name, names_match, renamed_file,
+    MAX_NAME_LENGTH, NameProblem, check_display_name, free_internal_name, free_name, internal_name,
+    is_internal_name, names_match, renamed_file, snapshot_name,
 };
 pub use provider::{BoxFuture, Connection, Provider, ProviderId};
 pub use registry::ProviderRegistry;

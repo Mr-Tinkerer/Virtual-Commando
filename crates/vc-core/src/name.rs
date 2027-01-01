@@ -54,6 +54,16 @@ pub fn is_internal_name(name: &str) -> bool {
 /// letters, numbers, dots, dashes and underscores, and a letter first. A
 /// number there could be taken for the ID of a VM, and a dash for an option.
 pub fn internal_name(display_name: &str) -> String {
+    plain_name(display_name, "vm")
+}
+
+/// The same for a snapshot. QEMU takes no others while the VM runs.
+pub fn snapshot_name(title: &str) -> String {
+    plain_name(title, "snapshot")
+}
+
+/// `start` comes before those that don't start with a letter.
+fn plain_name(display_name: &str, start: &str) -> String {
     let mut name = String::new();
     for c in display_name.trim().chars() {
         if is_plain(c) {
@@ -66,9 +76,9 @@ pub fn internal_name(display_name: &str) -> String {
     let name = if name.starts_with(|c: char| c.is_ascii_alphabetic()) {
         name.to_owned()
     } else if name.is_empty() {
-        "vm".into()
+        start.into()
     } else {
-        format!("vm_{name}")
+        format!("{start}_{name}")
     };
     shorten(&name, MAX_NAME_LENGTH).into()
 }
@@ -80,7 +90,11 @@ fn shorten(text: &str, length: usize) -> &str {
 
 /// Like `internal_name`, but with a number if that is taken.
 pub fn free_internal_name(display_name: &str, is_taken: impl Fn(&str) -> bool) -> String {
-    let name = internal_name(display_name);
+    free_name(internal_name(display_name), is_taken)
+}
+
+/// `name`, which is ASCII, or that with a number if it is taken.
+pub fn free_name(name: String, is_taken: impl Fn(&str) -> bool) -> String {
     if !is_taken(&name) {
         return name;
     }

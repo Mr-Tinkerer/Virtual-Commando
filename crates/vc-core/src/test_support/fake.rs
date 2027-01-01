@@ -14,7 +14,7 @@ use crate::{
     ConsoleSource, DeletePlan, DeviceActivity, ErrorKind, GuestAddresses, HostInfo, ModelUpdate,
     NewName, NewSnapshot, OpenFd, PowerAction, Provider, ProviderData, ProviderId, RenameFile,
     Screenshot, Snapshot, SnapshotOps, Time, Uri, VcError, VmFile, VmId, VmState, VmSummary,
-    renamed_file,
+    free_name, renamed_file, snapshot_name,
 };
 
 /// A provider without a hypervisor. Tests choose what it can do and change its
@@ -647,16 +647,19 @@ impl SnapshotOps for FakeConnection {
         Box::pin(ready(result))
     }
 
-    fn take(&self, vm: &VmId, new: NewSnapshot) -> BoxFuture<'static, Result<(), VcError>> {
+    fn take(&self, vm: &VmId, new: NewSnapshot) -> BoxFuture<'static, Result<String, VcError>> {
         let result = self.change_snapshots(vm, |vm, snapshots| {
-            if snapshots.iter().any(|other| other.name == new.name) {
+            if snapshots.iter().any(|other| other.title == new.title) {
                 return Err(VcError::new(ErrorKind::Conflict, "The name is taken"));
             }
             let current = snapshots.iter().find(|snapshot| snapshot.is_current);
             let parent = current.map(|snapshot| snapshot.name.clone());
             make_current(snapshots, None);
+            let is_taken = |name: &str| snapshots.iter().any(|other| other.name == name);
+            let name = free_name(snapshot_name(&new.title), is_taken);
             snapshots.push(Snapshot {
-                name: new.name,
+                name: name.clone(),
+                title: new.title,
                 description: new.description,
                 parent,
                 created: Some(Time::now()),
@@ -666,7 +669,7 @@ impl SnapshotOps for FakeConnection {
                 is_current: true,
                 memory_size: None,
             });
-            Ok(())
+            Ok(name)
         });
         Box::pin(ready(result))
     }

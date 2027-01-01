@@ -13,7 +13,8 @@ use super::{TIMEOUT, block_on, recv_within};
 use crate::job::{JobHandle, JobUpdate};
 use crate::{
     AppMetadata, AuthBroker, Autostart, Connection, ConsoleKind, ErrorKind, ModelUpdate, NewName,
-    NewSnapshot, PowerAction, Provider, Snapshot, Uri, VmId, VmState, VmSummary, internal_name,
+    NewSnapshot, PowerAction, Provider, Snapshot, Time, Uri, VmId, VmState, VmSummary,
+    internal_name,
 };
 
 /// Runs every check. It starts, stops and pauses the VM called `vm_name`, and
@@ -278,10 +279,10 @@ fn check_snapshots(connection: &Arc<dyn Connection>, model: &mut Model, vm: &VmI
     };
     let branches = can.expect("it says that it has no snapshots").branches;
     let list = || block_on(operations.list(vm)).expect("could not list the snapshots");
-    let take = |name: &str| {
+    let take = |title: &str| {
         let new = NewSnapshot {
-            name: name.into(),
-            description: Some(format!("About <{name}>")),
+            title: title.into(),
+            description: Some(format!("About <{title}>")),
         };
         block_on(operations.take(vm, new))
     };
@@ -297,36 +298,39 @@ fn check_snapshots(connection: &Arc<dyn Connection>, model: &mut Model, vm: &VmI
     assert_eq!(error.kind(), ErrorKind::NotFound, "{error:?}");
 
     let was = model.vms[vm].clone();
-    take("vc one").expect("could not take a snapshot");
+    let one = take("vc one").expect("could not take a snapshot");
     let first = list().remove(0);
+    assert_eq!((&first.name, first.title.as_str()), (&one, "vc one"));
     assert_eq!(first.description.as_deref(), Some("About <vc one>"));
-    assert!(first.created.is_some());
+    // Hosts only tell the second, and their clock can be off.
+    let age = first.created.expect("no time").0 - Time::now().0;
+    assert!(age.abs() < 24 * 3600 * 1000, "{first:?}");
     assert_eq!(first.state, Some(was.state));
     assert_eq!(first.has_memory, was.state.is_active());
     let error = take("vc one").expect_err("the name is taken");
     assert_eq!(error.kind(), ErrorKind::Conflict, "{error:?}");
-    let config = block_on(operations.raw_config(vm, "vc one")).expect("no definition");
-    assert!(config.contains("vc one"), "{config}");
+    let config = block_on(operations.raw_config(vm, &one)).expect("no definition");
+    assert!(config.contains(&one), "{config}");
 
-    take("vc two").expect("could not take a second snapshot");
+    let two = take("vc two").expect("could not take a second snapshot");
     if branches {
         // Where the VM is in the library is not a part of its state.
         let folder = Some("Conformance snapshots".to_owned());
         let change = AppMetadata::Folder(folder.clone());
         block_on(connection.set_app_metadata(vm, change)).expect("could not move it");
-        block_on(operations.revert(vm, "vc one")).expect("could not go back");
-        take("vc three").expect("could not start a branch");
+        block_on(operations.revert(vm, &one)).expect("could not go back");
+        let three = take("vc three").expect("could not start a branch");
         let expected = [
-            named("vc one", None, false),
-            named("vc three", Some("vc one"), true),
-            named("vc two", Some("vc one"), false),
+            named(&one, None, false),
+            named(&three, Some(&one), true),
+            named(&two, Some(&one), false),
         ];
         let mut found = tree(&list());
         found.sort();
         assert_eq!(found, expected);
-        block_on(operations.revert(vm, "vc two")).expect("could not switch to the other branch");
+        block_on(operations.revert(vm, &two)).expect("could not switch to the other branch");
         let current = list().into_iter().find(|snapshot| snapshot.is_current);
-        assert_eq!(current.expect("none is current").name, "vc two");
+        assert_eq!(current.expect("none is current").name, two);
         model.wait_for("staying the same", |model, _| {
             let vm = &model.vms[vm];
             vm.folder == folder && vm.state == was.state
@@ -336,15 +340,15 @@ fn check_snapshots(connection: &Arc<dyn Connection>, model: &mut Model, vm: &VmI
         model.wait_for("the old folder", |model, _| {
             model.vms[vm].folder == was.folder
         });
-        block_on(operations.delete(vm, "vc three", false)).expect("could not delete a branch");
+        block_on(operations.delete(vm, &three, false)).expect("could not delete a branch");
     }
     // The other one moves up.
-    block_on(operations.delete(vm, "vc one", false)).expect("could not delete the first one");
-    assert_eq!(tree(&list()), [named("vc two", None, true)]);
+    block_on(operations.delete(vm, &one, false)).expect("could not delete the first one");
+    assert_eq!(tree(&list()), [named(&two, None, true)]);
     take("vc four").expect("could not take another one");
-    let error = block_on(operations.delete(vm, "vc one", false)).expect_err("it is gone");
+    let error = block_on(operations.delete(vm, &one, false)).expect_err("it is gone");
     assert_eq!(error.kind(), ErrorKind::NotFound, "{error:?}");
-    block_on(operations.delete(vm, "vc two", true)).expect("could not delete all");
+    block_on(operations.delete(vm, &two, true)).expect("could not delete all");
     assert_eq!(list(), []);
 }
 
