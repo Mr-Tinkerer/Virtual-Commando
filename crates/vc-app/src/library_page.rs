@@ -72,6 +72,7 @@ mod imp {
         pub refresh_queued: Cell<bool>,
         pub title: adw::WindowTitle,
         pub view_switch: adw::ToggleGroup,
+        pub end: gtk::Box,
     }
 
     pub struct Group {
@@ -198,13 +199,30 @@ impl VcLibraryPage {
         self.imp().title.clone().upcast()
     }
 
-    /// The switch between grid and list.
+    /// The switch between grid and list, and a button for new VMs on the page of
+    /// a connection.
     pub fn end_widget(&self) -> gtk::Widget {
-        self.imp().view_switch.clone().upcast()
+        self.imp().end.clone().upcast()
     }
 
     fn set_up_header(&self) {
         let imp = self.imp();
+        imp.end.set_spacing(6);
+        if self.only().is_some() {
+            let content = adw::ButtonContent::builder()
+                .icon_name("list-add-symbolic")
+                .label(gettext("_New VM"))
+                .use_underline(true)
+                .can_shrink(true)
+                .build();
+            let button = gtk::Button::builder()
+                .child(&content)
+                .action_name("win.new-vm")
+                .tooltip_text(gettext("New virtual machine on this connection"))
+                .build();
+            imp.end.append(&button);
+        }
+        imp.end.append(&imp.view_switch);
         for (name, icon, tooltip) in [
             ("grid", "view-grid-symbolic", gettext("Show as Grid")),
             ("list", "view-list-symbolic", gettext("Show as List")),
@@ -390,8 +408,8 @@ impl VcLibraryPage {
 
     fn update_empty(&self) {
         let imp = self.imp();
-        let soon = gettext(
-            "Creating and importing VMs is not ready yet. VMs that you make with another libvirt tool, such as virt-manager, show up here.",
+        let others = gettext(
+            "VMs that you make with another libvirt tool, such as virt-manager, show up here too.",
         );
         match self.only() {
             Some(connection) => {
@@ -403,18 +421,17 @@ impl VcLibraryPage {
                     gettext("No virtual machines on this connection yet")
                 )));
                 let note = if connection.is_user_session() {
-                    let session = gettext(
+                    gettext(
                         "User VMs run as your user without a password prompt, but can't use bridged networking.",
-                    );
-                    format!("{session}\n{soon}")
+                    )
                 } else {
-                    soon
+                    others
                 };
                 imp.note.set_label(&note);
             }
             None => {
                 imp.empty.set_title(&gettext("No Virtual Machines Yet"));
-                imp.note.set_label(&soon);
+                imp.note.set_label(&others);
             }
         }
     }

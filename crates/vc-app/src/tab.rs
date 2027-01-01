@@ -106,14 +106,10 @@ impl VcTab {
 
     pub fn show(&self, library: &Rc<Library>, node: Node) {
         let imp = self.imp();
-        let (vm, connection) = match &node {
-            Node::Vm(vm) => (Some(vm.clone()), vm.connection()),
-            Node::Connection(connection)
-            | Node::Networks(connection)
-            | Node::Storage(connection)
-            | Node::Folder(connection, _)
-            | Node::Empty(connection) => (None, Some(connection.clone())),
-            Node::Home | Node::Logs => (None, None),
+        let connection = node.connection();
+        let vm = match &node {
+            Node::Vm(vm) => Some(vm.clone()),
+            _ => None,
         };
         let ui = connection
             .as_ref()
@@ -254,6 +250,19 @@ impl VcTab {
             .or(logs)
             .or(vm)
             .or_else(|| Some(self.library_page()?.end_widget()))
+    }
+
+    /// Opens the dialog for another network or storage pool on their page.
+    pub fn add_object(&self) {
+        let add = self
+            .imp()
+            .object_page
+            .borrow()
+            .as_ref()
+            .map(|page| Rc::clone(&page.add));
+        if let Some(add) = add {
+            add();
+        }
     }
 
     pub fn logs_page(&self) -> Option<VcLogsPage> {

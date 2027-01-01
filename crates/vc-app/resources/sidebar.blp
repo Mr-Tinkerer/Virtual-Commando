@@ -18,6 +18,15 @@ template $VcSidebar: Adw.Bin {
         action-name: "win.toggle-sidebar";
       }
 
+      [start]
+      Adw.SplitButton new_button {
+        icon-name: "list-add-symbolic";
+        tooltip-text: _("New Virtual Machine");
+        dropdown-tooltip: _("More to Add");
+        action-name: "win.new-vm";
+        menu-model: new_menu;
+      }
+
       [end]
       MenuButton {
         icon-name: "open-menu-symbolic";
@@ -79,6 +88,32 @@ template $VcSidebar: Adw.Bin {
     [bottom]
     $VcJobsCard jobs {}
   };
+}
+
+menu new_menu {
+  section {
+    item {
+      label: _("New _Virtual Machine…");
+      action: "win.new-vm";
+    }
+
+    item {
+      label: _("_Import a VM…");
+      action: "win.import";
+    }
+  }
+
+  section {
+    item {
+      label: _("New _Network…");
+      action: "win.new-network";
+    }
+
+    item {
+      label: _("New _Storage Pool…");
+      action: "win.new-pool";
+    }
+  }
 }
 
 menu main_menu {

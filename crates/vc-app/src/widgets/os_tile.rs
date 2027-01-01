@@ -90,32 +90,47 @@ impl VcOsTile {
         }
         imp.image_source.take();
         let icon = stored.as_deref().and_then(vm_icon::parse);
-        let color = match icon {
+        match icon {
             Some(VmIcon::Image(texture)) => {
                 imp.picture.set_paintable(Some(&texture));
                 imp.picture.add_css_class("picture");
                 self.set_child(Some(&imp.picture));
                 imp.image_source.replace(stored);
-                return;
             }
-            Some(VmIcon::Symbolic(name)) => {
-                imp.image.set_icon_name(Some(name));
-                self.set_child(Some(&imp.image));
-                color_of(vm.id().as_str())
-            }
-            None if is_windows => {
-                imp.image.set_icon_name(Some("vc-window-symbolic"));
-                self.set_child(Some(&imp.image));
-                0
-            }
+            Some(VmIcon::Symbolic(name)) => self.show_symbol(name, color_of(vm.id().as_str())),
+            None if is_windows => self.show_symbol("vc-window-symbolic", 0),
             None | Some(VmIcon::Letter) => {
-                let first = vm.display_name().chars().next();
-                let letter = first.map(|c| c.to_uppercase().to_string());
-                imp.letter.set_text(&letter.unwrap_or_default());
-                self.set_child(Some(&imp.letter));
-                color_of(vm.id().as_str())
+                self.show_letter(&vm.display_name(), color_of(vm.id().as_str()));
             }
-        };
+        }
+    }
+
+    /// Shows an operating system instead of a VM.
+    pub fn set_os(&self, id: Option<&str>, name: &str) {
+        if id.is_some_and(os::is_windows) {
+            self.show_symbol("vc-window-symbolic", 0);
+        } else {
+            self.show_letter(name, color_of(id.unwrap_or_default()));
+        }
+    }
+
+    fn show_symbol(&self, name: &str, color: u32) {
+        let image = &self.imp().image;
+        image.set_icon_name(Some(name));
+        self.set_child(Some(image));
+        self.set_color(color);
+    }
+
+    fn show_letter(&self, name: &str, color: u32) {
+        let first = name.chars().next();
+        let first = first.map(|c| c.to_uppercase().to_string());
+        let letter = &self.imp().letter;
+        letter.set_text(&first.unwrap_or_default());
+        self.set_child(Some(letter));
+        self.set_color(color);
+    }
+
+    fn set_color(&self, color: u32) {
         for index in 0..COLORS {
             let class = format!("color-{index}");
             if let Some(tile) = self.child() {

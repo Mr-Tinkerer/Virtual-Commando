@@ -46,6 +46,7 @@ impl FakeProvider {
             power: PowerAction::ALL.to_vec(),
             autostart: true,
             autostart_once: true,
+            create: true,
             rename: true,
             delete: true,
             snapshots: Some(crate::SnapshotSupport {

@@ -15,6 +15,7 @@ pub use libvirt::setup;
 
 use crate::errors;
 use crate::library::{Library, VcConnection, VcVm};
+use crate::main_view::VcMainView;
 
 /// A line in the hardware list of a VM.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,6 +85,8 @@ pub struct ObjectPage {
     pub start: Option<gtk::Widget>,
     /// For the end of the header bar.
     pub end: Option<gtk::Widget>,
+    /// Opens the dialog that adds another one.
+    pub add: Rc<dyn Fn()>,
 }
 
 /// Work for the thread of the UI. It starts when it is first polled.
@@ -117,6 +120,9 @@ pub trait ProviderUi {
 
     /// Gives a device of `usb_devices` to a running VM, or back to the host.
     fn set_usb(&self, vm: &VcVm, choice: &UsbChoice, is_connected: bool) -> Work<()>;
+
+    /// Opens the wizard for new VMs, for a host with `Capabilities::create`.
+    fn new_vm(&self, view: &VcMainView, connection: &VcConnection);
 
     /// The virtual networks of a host.
     fn networks_page(&self, connection: &VcConnection) -> ObjectPage;

@@ -5,21 +5,24 @@
 
 mod devices;
 mod editor;
+mod new_vm;
 mod objects;
 mod review;
 mod status;
 
 use std::rc::Rc;
 
+use gtk::glib;
 use gtk::prelude::*;
-use virtual_commando_core::VmSummary;
-use virtual_commando_libvirt::DomainState;
+use virtual_commando_core::{BoxFuture, VcError, VmSummary};
 pub use virtual_commando_libvirt::setup;
+use virtual_commando_libvirt::{DomainState, LibvirtConnection};
 use virtual_commando_xml::{DomainDef, VideoModel};
 
 use self::devices::Description;
 use super::{HardwareRow, ObjectPage, ProviderUi, QuickAction, StatusDevice, UsbChoice, Work};
 use crate::library::{Library, VcConnection, VcVm};
+use crate::main_view::VcMainView;
 
 pub struct LibvirtUi;
 
@@ -66,8 +69,17 @@ impl ProviderUi for LibvirtUi {
         ObjectPage {
             start: Some(page.start_widget()),
             end: Some(page.end_widget()),
+            add: Rc::new(glib::clone!(
+                #[weak]
+                page,
+                move || page.add()
+            )),
             content: page.upcast(),
         }
+    }
+
+    fn new_vm(&self, view: &VcMainView, connection: &VcConnection) {
+        new_vm::open(view, connection);
     }
 
     fn networks_page(&self, connection: &VcConnection) -> ObjectPage {
@@ -75,8 +87,28 @@ impl ProviderUi for LibvirtUi {
         ObjectPage {
             start: None,
             end: None,
+            add: Rc::new(glib::clone!(
+                #[weak]
+                page,
+                move || page.add()
+            )),
             content: page.upcast(),
         }
+    }
+}
+
+/// Asks libvirt for something. It starts at once.
+fn call<T: Send + 'static>(
+    connection: &VcConnection,
+    call: impl FnOnce(&LibvirtConnection) -> BoxFuture<'static, Result<T, VcError>>,
+) -> BoxFuture<'static, Result<T, VcError>> {
+    let provider = connection.provider();
+    let libvirt = provider
+        .as_ref()
+        .and_then(|provider| provider.as_any().downcast_ref::<LibvirtConnection>());
+    match libvirt {
+        Some(libvirt) => call(libvirt),
+        None => Box::pin(std::future::ready(Err(VcError::connection_lost()))),
     }
 }
 

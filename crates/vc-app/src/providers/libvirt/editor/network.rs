@@ -25,7 +25,7 @@ use crate::widgets::{ADDRESS_INTERVAL, address_title, while_mapped};
 
 /// The connections that most people want, as in other apps for VMs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Preset {
+pub enum Preset {
     Nat,
     Bridged,
     HostOnly,
@@ -34,7 +34,15 @@ enum Preset {
 }
 
 impl Preset {
-    fn name(self) -> String {
+    pub const ALL: [Self; 5] = [
+        Self::Nat,
+        Self::Bridged,
+        Self::HostOnly,
+        Self::User,
+        Self::Custom,
+    ];
+
+    pub fn name(self) -> String {
         match self {
             Self::Nat => gettext("NAT"),
             Self::Bridged => gettext("Bridged"),
@@ -44,7 +52,7 @@ impl Preset {
         }
     }
 
-    fn help(self) -> String {
+    pub fn help(self) -> String {
         match self {
             Self::Nat => gettext("Reaches other computers through the host's address"),
             Self::Bridged => gettext("Is a computer of its own in the host's network"),
@@ -54,7 +62,7 @@ impl Preset {
         }
     }
 
-    fn of(source: &NicSource, host: &HostOptions) -> Self {
+    pub fn of(source: &NicSource, host: &HostOptions) -> Self {
         match source {
             NicSource::User(_) => Self::User,
             NicSource::Bridge(name) if host.bridges.contains(name) => Self::Bridged,
@@ -71,7 +79,7 @@ impl Preset {
         }
     }
 
-    fn sources(self, host: &HostOptions) -> Vec<NicSource> {
+    pub fn sources(self, host: &HostOptions) -> Vec<NicSource> {
         if self == Self::User {
             let mut backends = host
                 .capabilities
@@ -92,10 +100,27 @@ impl Preset {
             .filter(|source| self == Self::Custom || Self::of(source, host) == self)
             .collect()
     }
+
+    /// The best of its sources: one that runs, and the one that every host has
+    /// before others.
+    pub fn first(self, host: &HostOptions) -> Option<NicSource> {
+        let rank = |source: &NicSource| {
+            let NicSource::Network(name) = source else {
+                return 0;
+            };
+            let runs = host.networks.iter().any(|it| it.name == *name && it.active);
+            match (runs, name.as_str()) {
+                (true, "default") => 0,
+                (true, _) => 1,
+                (false, _) => 2,
+            }
+        };
+        self.sources(host).into_iter().min_by_key(rank)
+    }
 }
 
 /// Such as "NAT: default".
-fn network_label(source: &NicSource, host: &HostOptions) -> String {
+pub fn network_label(source: &NicSource, host: &HostOptions) -> String {
     let (kind, name) = match source {
         NicSource::Network(name) => {
             let network = host.networks.iter().find(|network| network.name == *name);
@@ -228,13 +253,7 @@ pub fn interface(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) 
             _ => Preset::Custom,
         }
     };
-    let presets = [
-        Preset::Nat,
-        Preset::Bridged,
-        Preset::HostOnly,
-        Preset::User,
-        Preset::Custom,
-    ];
+    let presets = Preset::ALL;
     // Custom can also name a bridge that is not there yet.
     let is_missing = |preset: Preset| preset != Preset::Custom && preset.sources(&host).is_empty();
     let no_bridge = is_missing(Preset::Bridged);

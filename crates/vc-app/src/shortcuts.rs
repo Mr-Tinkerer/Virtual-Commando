@@ -27,6 +27,9 @@ fn groups() -> [(String, Vec<Shortcut>); 4] {
         (
             gettext("Library"),
             vec![
+                shortcut("win.new-vm", &["<Control>n"], || {
+                    gettext("New virtual machine")
+                }),
                 shortcut("win.search", &["<Control>f"], || gettext("Search")),
                 shortcut("win.home", &["<Alt>Home"], || gettext("Go to Home")),
                 shortcut("win.toggle-sidebar", &["F9"], || {

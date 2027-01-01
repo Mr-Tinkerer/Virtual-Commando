@@ -47,6 +47,19 @@ impl Node {
             Self::Empty(connection) => format!("empty {}", connection.uri()),
         }
     }
+
+    /// The one that it belongs to.
+    pub fn connection(&self) -> Option<VcConnection> {
+        match self {
+            Self::Vm(vm) => vm.connection(),
+            Self::Connection(connection)
+            | Self::Networks(connection)
+            | Self::Storage(connection)
+            | Self::Folder(connection, _)
+            | Self::Empty(connection) => Some(connection.clone()),
+            Self::Home | Self::Logs => None,
+        }
+    }
 }
 
 mod imp {

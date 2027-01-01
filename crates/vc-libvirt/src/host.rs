@@ -49,6 +49,7 @@ pub fn capabilities(connect: &Connect) -> Result<Capabilities, Error> {
             .collect(),
         autostart: true,
         autostart_once: qemu && host_version >= AUTOSTART_ONCE,
+        create: true,
         rename: true,
         delete: true,
         snapshots: Some(SnapshotSupport {

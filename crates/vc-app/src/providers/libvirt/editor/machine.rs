@@ -137,7 +137,7 @@ fn firmware(form: &Rc<Form>, editor: &VcHardwareEditor) {
 }
 
 /// The second part has the reasons why some of them cannot be chosen.
-fn firmware_choices(
+pub fn firmware_choices(
     host: Option<&DomainCapabilities>,
 ) -> (Vec<Option<Firmware>>, HashMap<u32, String>) {
     let mut choices = vec![Firmware::Bios];

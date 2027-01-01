@@ -15,6 +15,7 @@
     <file>main-view.ui</file>
     <file>meter.ui</file>
     <file>network-editor.ui</file>
+    <file>new-vm-dialog.ui</file>
     <file>notes-group.ui</file>
     <file>preferences.ui</file>
     <file>rename-dialog.ui</file>

@@ -1,0 +1,534 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+using Gtk 4.0;
+using Adw 1;
+
+template $VcNewVmDialog: Adw.Dialog {
+  title: _("New Virtual Machine");
+  content-width: 780;
+  content-height: 820;
+  width-request: 360;
+  height-request: 294;
+
+  Adw.Breakpoint {
+    condition ("max-width: 640sp")
+
+    setters {
+      steps.visible: false;
+      narrow_step.visible: true;
+      memory_scale.visible: false;
+    }
+  }
+
+  child: Adw.ToolbarView {
+    [top]
+    Adw.HeaderBar {
+      show-start-title-buttons: false;
+      show-end-title-buttons: false;
+
+      title-widget: Adw.WindowTitle window_title {
+        title: _("New Virtual Machine");
+      };
+
+      [start]
+      Button back_button {
+        use-underline: true;
+        clicked => $back_clicked() swapped;
+      }
+
+      [end]
+      Button next_button {
+        use-underline: true;
+        clicked => $next_clicked() swapped;
+
+        styles [
+          "suggested-action",
+        ]
+      }
+
+      [end]
+      Adw.Spinner working {
+        visible: false;
+      }
+    }
+
+    [top]
+    Box steps {
+      halign: center;
+      spacing: 12;
+      margin-top: 6;
+      margin-bottom: 12;
+    }
+
+    [top]
+    Label narrow_step {
+      visible: false;
+      wrap: true;
+      margin-start: 12;
+      margin-end: 12;
+      margin-bottom: 6;
+
+      styles [
+        "dimmed",
+      ]
+    }
+
+    content: Adw.NavigationView pages {
+      Adw.NavigationPage {
+        title: _("Install source");
+        tag: "source";
+
+        child: Adw.PreferencesPage {
+          Adw.PreferencesGroup {
+            title: _("How do you want to install the guest?");
+
+            Adw.ActionRow {
+              title: _("Local install media");
+              subtitle: _("ISO image, such as one that you downloaded");
+              activatable-widget: from_media;
+
+              [prefix]
+              Image {
+                icon-name: "media-optical-symbolic";
+              }
+
+              [prefix]
+              CheckButton from_media {
+                active: true;
+                valign: center;
+              }
+            }
+
+            Adw.ActionRow {
+              title: _("Existing disk image");
+              subtitle: "qcow2, raw, vmdk, vdi";
+              activatable-widget: from_disk;
+
+              [prefix]
+              Image {
+                icon-name: "drive-harddisk-symbolic";
+              }
+
+              [prefix]
+              CheckButton from_disk {
+                group: from_media;
+                valign: center;
+              }
+            }
+          }
+
+          Adw.PreferencesGroup {
+            Adw.EntryRow image_row {
+              [suffix]
+              Image image_problem {
+                icon-name: "dialog-warning-symbolic";
+                visible: false;
+
+                styles [
+                  "error",
+                ]
+              }
+
+              [suffix]
+              Button pools_button {
+                icon-name: "drive-multidisk-symbolic";
+                tooltip-text: _("Choose From the Storage Pools");
+                valign: center;
+                clicked => $pools_clicked() swapped;
+
+                styles [
+                  "flat",
+                ]
+              }
+
+              [suffix]
+              Button browse_button {
+                label: _("_Browse…");
+                use-underline: true;
+                valign: center;
+                clicked => $browse_clicked() swapped;
+              }
+            }
+
+            Adw.ActionRow problem_row {
+              visible: false;
+              use-markup: false;
+              subtitle-selectable: true;
+
+              styles [
+                "error",
+              ]
+            }
+
+            Adw.ActionRow detected_row {
+              visible: false;
+              use-markup: false;
+
+              [prefix]
+              Adw.Spinner detecting {
+                visible: false;
+              }
+
+              [prefix]
+              $VcOsTile detected_tile {
+                styles [
+                  "medium",
+                ]
+              }
+
+              [suffix]
+              Button change_button {
+                label: _("_Change");
+                use-underline: true;
+                valign: center;
+                clicked => $change_clicked() swapped;
+
+                styles [
+                  "flat",
+                ]
+              }
+            }
+
+            Adw.ActionRow access_row {
+              visible: false;
+              use-markup: false;
+              title: _("QEMU May Not Reach This File");
+
+              [prefix]
+              Image {
+                icon-name: "dialog-warning-symbolic";
+
+                styles [
+                  "warning",
+                ]
+              }
+
+              [suffix]
+              Button access_button {
+                label: _("_Give Access");
+                use-underline: true;
+                valign: center;
+                clicked => $access_clicked() swapped;
+              }
+            }
+
+            Adw.ActionRow used_row {
+              visible: false;
+              use-markup: false;
+              title: _("Another Virtual Machine Uses This Image");
+
+              [prefix]
+              Image {
+                icon-name: "dialog-warning-symbolic";
+
+                styles [
+                  "warning",
+                ]
+              }
+            }
+          }
+        };
+      }
+
+      Adw.NavigationPage {
+        title: _("Operating system");
+        tag: "os";
+
+        child: Adw.PreferencesPage {
+          Adw.PreferencesGroup {
+            Adw.ActionRow os_row {
+              use-markup: false;
+
+              [prefix]
+              $VcOsTile os_tile {
+                styles [
+                  "medium",
+                ]
+              }
+            }
+          }
+
+          Adw.PreferencesGroup {
+            description: _(
+              "It decides the icon, and which virtual hardware and how much of it the virtual machine gets."
+            );
+
+            Adw.ComboRow os_choice {
+              title: _("Operating system");
+              subtitle: _("Type in the list to search it");
+              enable-search: true;
+              search-match-mode: substring;
+            }
+          }
+        };
+      }
+
+      Adw.NavigationPage {
+        title: _("Resources");
+        tag: "resources";
+
+        child: Adw.PreferencesPage {
+          Adw.PreferencesGroup {
+            Adw.EntryRow name_row {
+              title: _("Name");
+
+              [suffix]
+              Image name_problem {
+                icon-name: "dialog-warning-symbolic";
+                visible: false;
+
+                styles [
+                  "error",
+                ]
+              }
+            }
+
+            Adw.SpinRow vcpus_row {
+              title: _("Processors");
+              numeric: true;
+
+              adjustment: Adjustment {
+                lower: 1;
+                upper: 255;
+                step-increment: 1;
+                page-increment: 4;
+              };
+            }
+
+            Adw.ActionRow memory_row {
+              title: _("Memory");
+              use-markup: false;
+
+              [suffix]
+              Scale memory_scale {
+                width-request: 180;
+                valign: center;
+
+                accessibility {
+                  label: _("Memory");
+                }
+              }
+
+              [suffix]
+              SpinButton memory_spin {
+                valign: center;
+                width-chars: 8;
+
+                accessibility {
+                  label: _("Memory");
+                }
+              }
+            }
+
+            Adw.SpinRow disk_row {
+              title: _("Disk size in GiB");
+              numeric: true;
+              use-markup: false;
+
+              adjustment: Adjustment {
+                lower: 1;
+                upper: 65536;
+                step-increment: 1;
+                page-increment: 10;
+              };
+            }
+
+            Adw.ComboRow pool_row {
+              title: _("Storage pool");
+              use-markup: false;
+            }
+
+            Adw.ActionRow existing_row {
+              title: _("Disk");
+              use-markup: false;
+
+              styles [
+                "property",
+              ]
+            }
+          }
+
+          Adw.PreferencesGroup {
+            Adw.ActionRow network_row {
+              title: _("Network");
+
+              [suffix]
+              Adw.ToggleGroup network_kind {
+                valign: center;
+                can-shrink: true;
+              }
+            }
+
+            Adw.ComboRow network_choice {
+              title: _("Which network");
+            }
+
+            Adw.ComboRow firmware_row {
+              title: _("Firmware");
+              use-markup: false;
+            }
+
+            Adw.SwitchRow tpm_row {
+              title: "TPM 2.0";
+            }
+          }
+
+          Adw.PreferencesGroup {
+            Adw.SwitchRow customize_row {
+              title: _("Customize hardware before install");
+              subtitle: _("Opens the full hardware editor before the first start");
+            }
+          }
+        };
+      }
+
+      Adw.NavigationPage {
+        title: _("Summary");
+        tag: "summary";
+
+        child: Adw.ToolbarView {
+          [bottom]
+          Box {
+            halign: end;
+            spacing: 12;
+            margin-start: 18;
+            margin-end: 18;
+            margin-top: 12;
+            margin-bottom: 12;
+
+            Label {
+              label: _("_Start the VM and open its console");
+              use-underline: true;
+              mnemonic-widget: start_switch;
+              wrap: true;
+            }
+
+            Switch start_switch {
+              active: true;
+              valign: center;
+            }
+          }
+
+          content: Adw.PreferencesPage {
+            Adw.PreferencesGroup {
+              Adw.ActionRow ready_row {
+                use-markup: false;
+
+                [prefix]
+                $VcOsTile ready_tile {
+                  styles [
+                    "medium",
+                  ]
+                }
+              }
+            }
+
+            Adw.PreferencesGroup {
+              title: _("Operating System");
+
+              header-suffix: Button {
+                label: _("Edit");
+                tooltip-text: _("Change the operating system");
+                clicked => $edit_os_clicked() swapped;
+
+                styles [
+                  "flat",
+                ]
+              };
+
+              Adw.ActionRow sum_os {
+                title: _("System");
+
+                styles [
+                  "property",
+                ]
+              }
+
+              Adw.ActionRow sum_source {
+                styles [
+                  "property",
+                ]
+              }
+            }
+
+            Adw.PreferencesGroup {
+              title: _("Resources");
+
+              header-suffix: Button {
+                label: _("Edit");
+                tooltip-text: _("Change the resources");
+                clicked => $edit_resources_clicked() swapped;
+
+                styles [
+                  "flat",
+                ]
+              };
+
+              Adw.ActionRow sum_hardware {
+                title: _("Processors and memory");
+
+                styles [
+                  "property",
+                ]
+              }
+
+              Adw.ActionRow sum_disk {
+                title: _("Disk");
+
+                styles [
+                  "property",
+                ]
+              }
+            }
+
+            Adw.PreferencesGroup {
+              title: _("Devices");
+
+              header-suffix: Button {
+                label: _("Edit");
+                tooltip-text: _("Change the devices");
+                clicked => $edit_resources_clicked() swapped;
+
+                styles [
+                  "flat",
+                ]
+              };
+
+              Adw.ActionRow sum_firmware {
+                title: _("Firmware");
+
+                styles [
+                  "property",
+                ]
+              }
+
+              Adw.ActionRow sum_network {
+                title: _("Network");
+
+                styles [
+                  "property",
+                ]
+              }
+
+              Adw.ActionRow sum_display {
+                title: _("Display");
+
+                styles [
+                  "property",
+                ]
+              }
+            }
+
+            Adw.PreferencesGroup {
+              Adw.SwitchRow {
+                title: _("Customize hardware before install");
+                subtitle: _("Opens the full hardware editor before the first start");
+                active: bind customize_row.active bidirectional;
+              }
+            }
+          };
+        };
+      }
+    };
+  };
+}

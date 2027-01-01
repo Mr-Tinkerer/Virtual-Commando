@@ -132,10 +132,20 @@ row.read-only .suffixes {
   font-size: 28px;
   -gtk-icon-size: 36px;
 }
+.os-tile.medium > .tile {
+  min-width: 36px;
+  min-height: 36px;
+  border-radius: 9px;
+  font-size: 18px;
+  -gtk-icon-size: 22px;
+}
 .os-tile.busy > .tile,
 .os-tile.busy > .picture { opacity: 0.5; }
 .os-tile > .picture {
   -gtk-icon-size: 24px;
+}
+.os-tile.medium > .picture {
+  -gtk-icon-size: 36px;
 }
 .os-tile.large > .picture {
   -gtk-icon-size: 64px;
@@ -322,4 +332,27 @@ row.read-only .suffixes {
   min-height: 72px;
   border-radius: 12px;
   border: 2px dashed var(--border-color);
+}
+
+/* The pages of the wizard for new VMs. */
+.wizard-step { color: color-mix(in srgb, currentColor 65%, transparent); }
+.wizard-step.current { color: inherit; font-weight: bold; }
+.wizard-step > .number {
+  min-width: 24px;
+  min-height: 24px;
+  border-radius: 99px;
+  background: alpha(currentColor, 0.12);
+  font-size: 0.9em;
+  font-weight: bold;
+}
+.wizard-step.current > .number,
+.wizard-step.done > .number {
+  background: var(--accent-bg-color);
+  color: var(--accent-fg-color);
+}
+.wizard-step.done > .number { opacity: 0.8; }
+.wizard-line {
+  min-width: 32px;
+  min-height: 1px;
+  background: var(--border-color);
 }

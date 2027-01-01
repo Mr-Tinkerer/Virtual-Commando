@@ -14,6 +14,7 @@ blueprint_names = [
   'main-view',
   'meter',
   'network-editor',
+  'new-vm-dialog',
   'notes-group',
   'preferences',
   'rename-dialog',

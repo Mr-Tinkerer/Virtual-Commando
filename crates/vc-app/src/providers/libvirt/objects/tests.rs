@@ -78,14 +78,14 @@ const HOST: &str = r"<node>
 </pool>
 </node>";
 
-struct Host {
-    library: Rc<Library>,
-    connection: VcConnection,
-    window: adw::Window,
+pub struct Host {
+    pub library: Rc<Library>,
+    pub connection: VcConnection,
+    pub window: adw::Window,
 }
 
 impl Host {
-    fn new() -> Self {
+    pub fn new() -> Self {
         set_up();
         // Every process has its own.
         let name = format!("virtual-commando-objects-{}.xml", std::process::id());

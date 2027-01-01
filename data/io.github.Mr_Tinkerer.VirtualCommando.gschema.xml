@@ -133,6 +133,41 @@
       <default>false</default>
       <summary>Whether the toolbar of the fullscreen console never hides</summary>
     </key>
+    <key name="new-vm-connection" type="s">
+      <default>""</default>
+      <summary>Address of the connection for new VMs, or nothing for the first one that works</summary>
+    </key>
+    <key name="new-vm-pool" type="s">
+      <default>""</default>
+      <summary>Name of the storage pool for the disks of new VMs, or nothing for the usual one</summary>
+    </key>
+    <key name="new-vm-network" type="s">
+      <choices>
+        <choice value="nat"/>
+        <choice value="bridged"/>
+        <choice value="host-only"/>
+      </choices>
+      <default>"nat"</default>
+      <summary>Kind of network that new VMs get if the host has one</summary>
+    </key>
+    <key name="new-vm-firmware" type="s">
+      <choices>
+        <choice value="recommended"/>
+        <choice value="bios"/>
+        <choice value="uefi"/>
+        <choice value="secure-boot"/>
+      </choices>
+      <default>"recommended"</default>
+      <summary>Firmware of new VMs, if their operating system can start with it</summary>
+    </key>
+    <key name="new-vm-disk-format" type="s">
+      <choices>
+        <choice value="qcow2"/>
+        <choice value="raw"/>
+      </choices>
+      <default>"qcow2"</default>
+      <summary>Format of the disks of new VMs</summary>
+    </key>
     <key name="network-columns" type="a{s(bi)}">
       <default>{}</default>
       <summary>For the table of networks: whether a column is there, and its width or -1</summary>

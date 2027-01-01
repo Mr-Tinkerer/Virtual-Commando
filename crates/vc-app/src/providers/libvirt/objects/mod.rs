@@ -12,7 +12,7 @@ mod storage;
 mod storage_dialogs;
 mod table;
 #[cfg(test)]
-mod tests;
+pub mod tests;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -21,10 +21,11 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
-use virtual_commando_core::{BoxFuture, VcError, VmId};
-use virtual_commando_libvirt::{DomainState, LibvirtConnection};
+use virtual_commando_core::{VcError, VmId};
+use virtual_commando_libvirt::DomainState;
 use virtual_commando_xml::{DomainDef, NicSource};
 
+use super::call;
 use crate::errors;
 use crate::library::{ConnectionState, VcConnection, VcVm, items, watch};
 use crate::logging::steps::{self, Step};
@@ -32,21 +33,6 @@ use crate::widgets::VcXmlView;
 
 pub use networks::VcNetworksPage;
 pub use storage::VcStoragePage;
-
-/// Asks libvirt for something. It starts at once.
-fn call<T: Send + 'static>(
-    connection: &VcConnection,
-    call: impl FnOnce(&LibvirtConnection) -> BoxFuture<'static, Result<T, VcError>>,
-) -> BoxFuture<'static, Result<T, VcError>> {
-    let provider = connection.provider();
-    let libvirt = provider
-        .as_ref()
-        .and_then(|provider| provider.as_any().downcast_ref::<LibvirtConnection>());
-    match libvirt {
-        Some(libvirt) => call(libvirt),
-        None => Box::pin(std::future::ready(Err(VcError::connection_lost()))),
-    }
-}
 
 /// Whether the files of the host are those of this computer.
 fn is_local(connection: &VcConnection) -> bool {

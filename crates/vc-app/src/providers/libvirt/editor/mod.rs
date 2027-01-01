@@ -48,10 +48,17 @@ use virtual_commando_xml::{
 
 use self::changes::{Group, Undo};
 use self::form::Form;
-pub use self::form::{dot, set_dot};
+pub use self::form::{dot, grey_out, set_dot};
+pub use self::help::firmware_about;
+pub use self::images::{
+    Choice, Image, Place as ImagePlace, browse_files, choose_at, find_format, users,
+};
+pub use self::machine::firmware_choices;
+pub use self::network::{Preset, network_label};
 pub use self::other::usb_label;
 use self::outside::Outside;
 pub use self::outside::has_outside_changes;
+pub use self::storage::free_name as free_file_name;
 use super::devices::{self, Description};
 use crate::detached::Place;
 use crate::guest_wait::{self, GuestWait, PATIENCE};

@@ -178,7 +178,7 @@ fn path_of(source: DiskSource) -> Option<String> {
 }
 
 /// Such as `web-2.qcow2`, for the first number that is free.
-fn free_name(vm: &str, format: &DiskFormat, is_taken: impl Fn(&str) -> bool) -> String {
+pub fn free_name(vm: &str, format: &DiskFormat, is_taken: impl Fn(&str) -> bool) -> String {
     let vm = vm.replace('/', "-");
     let plain = format!("{vm}.{format}");
     if !is_taken(&plain) {

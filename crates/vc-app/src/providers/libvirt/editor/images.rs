@@ -11,29 +11,93 @@ use std::time::{Duration, Instant};
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::{gio, glib};
-use virtual_commando_core::{ErrorKind, VcError};
-use virtual_commando_libvirt::{DomainState, PoolOption};
+use virtual_commando_core::{BoxFuture, ErrorKind, VcError};
+use virtual_commando_libvirt::{DomainState, LibvirtConnection, PoolOption};
 use virtual_commando_xml::{DiskFormat, DiskSource, VolumeDef, VolumeType};
 
-use super::super::devices;
+use super::super::{call, devices};
 use super::VcHardwareEditor;
-use crate::library::items;
+use crate::library::{VcConnection, VcVm, items};
 use crate::logging::steps::{self, N_, Step};
 use crate::{errors, format};
 
 /// What the user picked.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Image {
     pub source: DiskSource,
     /// Never missing, because libvirt would read the image as raw then.
     pub format: DiskFormat,
 }
 
-/// Which VMs use this file, apart from the one in the editor.
-fn users(editor: &VcHardwareEditor, path: &str) -> Vec<String> {
-    let Some(connection) = editor.vm().connection() else {
+/// Who needs an image, and where its questions appear.
+#[derive(Clone)]
+pub struct Place {
+    parent: glib::WeakRef<gtk::Widget>,
+    connection: glib::WeakRef<VcConnection>,
+    /// The VM that gets the image, if it is there already.
+    vm: Option<VcVm>,
+    /// It keeps what was read.
+    editor: glib::WeakRef<VcHardwareEditor>,
+}
+
+impl Place {
+    pub fn new(parent: &impl IsA<gtk::Widget>, connection: &VcConnection) -> Self {
+        Self {
+            parent: parent.upcast_ref().downgrade(),
+            connection: connection.downgrade(),
+            vm: None,
+            editor: glib::WeakRef::new(),
+        }
+    }
+
+    fn of_editor(editor: &VcHardwareEditor) -> Self {
+        let vm = editor.vm().clone();
+        Self {
+            parent: editor.upcast_ref::<gtk::Widget>().downgrade(),
+            connection: vm
+                .connection()
+                .map_or_else(glib::WeakRef::new, |connection| connection.downgrade()),
+            vm: Some(vm),
+            editor: editor.downgrade(),
+        }
+    }
+
+    fn libvirt<T: Send + 'static>(
+        &self,
+        ask: impl FnOnce(&LibvirtConnection) -> BoxFuture<'static, Result<T, VcError>>,
+    ) -> BoxFuture<'static, Result<T, VcError>> {
+        match self.connection.upgrade() {
+            Some(connection) => call(&connection, ask),
+            None => Box::pin(std::future::ready(Err(VcError::connection_lost()))),
+        }
+    }
+
+    fn is_local(&self) -> bool {
+        let connection = self.connection.upgrade();
+        connection.is_some_and(|connection| connection.uri().contains(":///"))
+    }
+
+    async fn pools(&self) -> Result<Vec<PoolOption>, VcError> {
+        match self.editor.upgrade() {
+            Some(editor) => editor.read_pools().await,
+            None => self.libvirt(LibvirtConnection::pools).await,
+        }
+    }
+
+    async fn volumes(&self, pool: &str) -> Result<Vec<VolumeDef>, VcError> {
+        match self.editor.upgrade() {
+            Some(editor) => editor.volumes(pool).await,
+            None => self.libvirt(|libvirt| libvirt.volumes(pool)).await,
+        }
+    }
+}
+
+/// Which VMs use this file, apart from the one that the image is for.
+pub fn users(place: &Place, path: &str) -> Vec<String> {
+    let Some(connection) = place.connection.upgrade() else {
         return Vec::new();
     };
-    let own = editor.vm().id();
+    let own = place.vm.as_ref().map(VcVm::id);
     let uses = |state: &DomainState| {
         [&state.live, &state.inactive].into_iter().flatten().any(|domain| {
             domain.disks().any(|disk| {
@@ -41,11 +105,11 @@ fn users(editor: &VcHardwareEditor, path: &str) -> Vec<String> {
             })
         })
     };
-    items::<crate::library::VcVm>(connection.vms())
+    items::<VcVm>(connection.vms())
         .iter()
-        .filter(|vm| vm.id() != own)
+        .filter(|vm| Some(vm.id()) != own)
         .filter(|vm| vm.with(|vm| vm.data.get::<DomainState>().is_some_and(uses)))
-        .map(crate::library::VcVm::display_name)
+        .map(VcVm::display_name)
         .collect()
 }
 
@@ -131,11 +195,11 @@ pub enum Choice {
     Existing(Image),
 }
 
-type Picked = Box<dyn Fn(&VcHardwareEditor, Choice)>;
+type Picked = Box<dyn Fn(Choice)>;
 
 /// The images in all storage pools, which stays up to date while it is open.
 pub struct List {
-    editor: glib::WeakRef<VcHardwareEditor>,
+    place: Place,
     dialog: adw::Dialog,
     page: adw::PreferencesPage,
     /// Offers a new image. Drives do not have it.
@@ -176,6 +240,32 @@ pub fn choose(
     current: Option<DiskSource>,
     picked: impl Fn(&VcHardwareEditor, Choice) + 'static,
 ) -> Rc<List> {
+    let weak = editor.downgrade();
+    let picked = move |choice| {
+        if let Some(editor) = weak.upgrade() {
+            picked(&editor, choice);
+        }
+    };
+    let pools = editor.options().pools.clone();
+    choose_at(
+        Place::of_editor(editor),
+        pools,
+        media,
+        !media,
+        current,
+        picked,
+    )
+}
+
+/// The same for anyone else. `pools` is what is known already.
+pub fn choose_at(
+    place: Place,
+    pools: Vec<PoolOption>,
+    media: bool,
+    offers_new: bool,
+    current: Option<DiskSource>,
+    picked: impl Fn(Choice) + 'static,
+) -> Rc<List> {
     let title = if media {
         gettext("Insert Media")
     } else {
@@ -204,7 +294,7 @@ pub fn choose(
         .build();
     create.add_prefix(&gtk::Image::from_icon_name("list-add-symbolic"));
     create.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-    if !media {
+    if offers_new {
         let group = adw::PreferencesGroup::new();
         group.add(&create);
         page.add(&group);
@@ -222,7 +312,7 @@ pub fn choose(
     header.pack_end(&refresh);
 
     let list = Rc::new(List {
-        editor: editor.downgrade(),
+        place,
         dialog,
         page,
         create,
@@ -236,20 +326,14 @@ pub fn choose(
         is_checking: Cell::default(),
     });
     // Files of another computer are not in the file chooser.
-    let is_local = editor
-        .vm()
-        .connection()
-        .is_some_and(|connection| connection.uri().contains(":///"));
-    if is_local {
+    if list.place.is_local() {
         header.pack_start(&list.browse_button());
     }
     let weak = Rc::downgrade(&list);
     list.create.connect_activated(move |_| {
         let Some(list) = weak.upgrade() else { return };
         list.dialog.close();
-        if let Some(editor) = list.editor.upgrade() {
-            (list.picked)(&editor, Choice::New);
-        }
+        (list.picked)(Choice::New);
     });
     let weak = Rc::downgrade(&list);
     list.refresh.connect_clicked(move |button| {
@@ -272,19 +356,14 @@ pub fn choose(
     steps::spawn({
         let list = Rc::clone(&list);
         async move {
-            list.show_pools(
-                &list
-                    .editor
-                    .upgrade()
-                    .map_or_else(Vec::new, |editor| editor.options().pools.clone()),
-            );
+            list.show_pools(&pools);
             while !list.is_closed.get() {
                 list.update(false).await;
                 glib::timeout_future(PAUSE).await;
             }
         }
     });
-    list.dialog.present(Some(editor));
+    list.dialog.present(list.place.parent.upgrade().as_ref());
     list
 }
 
@@ -298,10 +377,7 @@ impl List {
         browse.connect_clicked(move |_| {
             let Some(list) = weak.upgrade() else { return };
             steps::spawn(async move {
-                let Some(editor) = list.editor.upgrade() else {
-                    return;
-                };
-                if let Some(source) = browse_files(&editor, list.media).await {
+                if let Some(source) = browse_files(&list.place, list.media).await {
                     list.check_and_pick(source, None).await;
                 }
             });
@@ -311,10 +387,8 @@ impl List {
 
     fn pick(&self, image: Image) {
         self.dialog.close();
-        if let Some(editor) = self.editor.upgrade()
-            && self.current.as_ref() != Some(&image.source)
-        {
-            (self.picked)(&editor, Choice::Existing(image));
+        if self.current.as_ref() != Some(&image.source) {
+            (self.picked)(Choice::Existing(image));
         }
     }
 
@@ -324,7 +398,7 @@ impl List {
         if self.is_checking.replace(true) {
             return;
         }
-        if let Some(format) = self.find_format(&source, reported).await
+        if let Some(format) = find_format(&self.place, &source, reported, self.media).await
             // Another image can be picked while this one is slow.
             && !self.is_closed.get()
         {
@@ -333,48 +407,10 @@ impl List {
         self.is_checking.set(false);
     }
 
-    /// `None` if the image can't be used, or the user does not want it.
-    async fn find_format(
-        &self,
-        source: &DiskSource,
-        reported: Option<DiskFormat>,
-    ) -> Option<DiskFormat> {
-        let editor = self.editor.upgrade()?;
-        let found = editor.image_format(source).await.or(reported);
-        let verdict = judge(format_of_name(source), found.clone(), self.media);
-        tracing::info!(
-            found = found.as_ref().map(DiskFormat::as_str),
-            ?verdict,
-            "checked the format of the image"
-        );
-        match verdict {
-            Verdict::Certain(format) => Some(format),
-            Verdict::Ask {
-                named,
-                other,
-                is_read,
-            } if !self.is_closed.get() => ask_format(&editor, named, other, is_read).await,
-            Verdict::Ask { .. } => None,
-            Verdict::Unsupported => {
-                let error = VcError::new(
-                    ErrorKind::Unsupported,
-                    gettext(
-                        "Virtual machines cannot run from a VHDX image. Convert it to another format first, such as qcow2.",
-                    ),
-                );
-                errors::show_with_heading(&editor, &gettext("This Image Cannot Be Used"), &error);
-                None
-            }
-        }
-    }
-
     /// Starts to read every pool again. Without `now`, slow ones get a break.
     async fn update(self: &Rc<Self>, now: bool) -> Vec<glib::JoinHandle<()>> {
-        let Some(editor) = self.editor.upgrade() else {
-            return Vec::new();
-        };
         // Otherwise, what is there stays.
-        if let Ok(pools) = editor.read_pools().await {
+        if let Ok(pools) = self.place.pools().await {
             self.show_pools(&pools);
         }
         let pools = self.pools.borrow().clone();
@@ -385,14 +421,14 @@ impl List {
         pools
             .map(|pool| {
                 pool.is_loading.set(true);
-                let (list, editor) = (Rc::clone(self), editor.clone());
+                let list = Rc::clone(self);
                 steps::spawn(async move {
                     let start = Instant::now();
-                    let volumes = editor.volumes(&pool.option.name).await;
+                    let volumes = list.place.volumes(&pool.option.name).await;
                     pool.next
                         .set(Some(Instant::now() + start.elapsed() * SHARE));
                     pool.is_loading.set(false);
-                    list.show_volumes(&editor, &pool, volumes);
+                    list.show_volumes(&pool, volumes);
                 })
             })
             .collect()
@@ -442,12 +478,7 @@ impl List {
         });
     }
 
-    fn show_volumes(
-        self: &Rc<Self>,
-        editor: &VcHardwareEditor,
-        pool: &Pool,
-        volumes: Result<Vec<VolumeDef>, VcError>,
-    ) {
+    fn show_volumes(self: &Rc<Self>, pool: &Pool, volumes: Result<Vec<VolumeDef>, VcError>) {
         let (title, subtitle) = match &volumes {
             Ok(_) => (gettext("Nothing here"), String::new()),
             Err(error) => (
@@ -471,7 +502,7 @@ impl List {
             // For example, a file that is still being copied.
             for (row, volume) in rows.iter().zip(volumes) {
                 row.widget
-                    .set_subtitle(&self.describe(editor, &pool.option, &volume));
+                    .set_subtitle(&self.describe(&pool.option, &volume));
                 row.volume.replace(volume);
             }
         } else {
@@ -481,7 +512,7 @@ impl List {
                 pool.group.remove(&row.widget);
             }
             for volume in volumes {
-                let row = self.row(editor, &pool.option, volume);
+                let row = self.row(&pool.option, volume);
                 pool.group.add(&row.widget);
                 if focused.is_some() && row.volume.borrow().path() == focused.as_deref() {
                     row.widget.grab_focus();
@@ -525,8 +556,8 @@ impl List {
                 || self.is_current(pool, volume))
     }
 
-    fn describe(&self, editor: &VcHardwareEditor, pool: &PoolOption, volume: &VolumeDef) -> String {
-        let users = users(editor, volume.path().unwrap_or_default());
+    fn describe(&self, pool: &PoolOption, volume: &VolumeDef) -> String {
+        let users = users(&self.place, volume.path().unwrap_or_default());
         let used = (!users.is_empty())
             .then(|| gettext("Used by {vms}").replace("{vms}", &users.join(", ")));
         devices::join(vec![
@@ -538,18 +569,13 @@ impl List {
         ])
     }
 
-    fn row(
-        self: &Rc<Self>,
-        editor: &VcHardwareEditor,
-        pool: &PoolOption,
-        volume: VolumeDef,
-    ) -> Row {
+    fn row(self: &Rc<Self>, pool: &PoolOption, volume: VolumeDef) -> Row {
         let is_current = self.is_current(pool, &volume);
         let title = volume.name().or(volume.path()).unwrap_or_default();
         let widget = adw::ActionRow::builder()
             .use_markup(false)
             .title(title)
-            .subtitle(self.describe(editor, pool, &volume))
+            .subtitle(self.describe(pool, &volume))
             .activatable(true)
             .build();
         widget.add_suffix(&gtk::Image::from_icon_name(if is_current {
@@ -587,6 +613,52 @@ impl List {
     }
 }
 
+/// What to read an image as. `None` if it can't be used, or the user does not
+/// want it. `reported` is what libvirt says that it is, if it knows the image.
+pub async fn find_format(
+    place: &Place,
+    source: &DiskSource,
+    reported: Option<DiskFormat>,
+    media: bool,
+) -> Option<DiskFormat> {
+    let found = place.libvirt(|libvirt| libvirt.image_format(source)).await;
+    let found = found.ok().flatten().or(reported);
+    let verdict = judge(format_of_name(source), found.clone(), media);
+    tracing::info!(
+        found = found.as_ref().map(DiskFormat::as_str),
+        ?verdict,
+        "checked the format of the image"
+    );
+    match verdict {
+        Verdict::Certain(format) => Some(format),
+        Verdict::Ask {
+            named,
+            other,
+            is_read,
+            // The dialog can be closed by now.
+        } if place
+            .parent
+            .upgrade()
+            .is_some_and(|parent| parent.is_mapped()) =>
+        {
+            ask_format(place, named, other, is_read).await
+        }
+        Verdict::Ask { .. } => None,
+        Verdict::Unsupported => {
+            let error = VcError::new(
+                ErrorKind::Unsupported,
+                gettext(
+                    "Virtual machines cannot run from a VHDX image. Convert it to another format first, such as qcow2.",
+                ),
+            );
+            if let Some(parent) = place.parent.upgrade() {
+                errors::show_with_heading(&parent, &gettext("This Image Cannot Be Used"), &error);
+            }
+            None
+        }
+    }
+}
+
 /// Without a format when the one that libvirt found is not certain. The list
 /// shows the others, so the user knows them.
 fn image(volume: &VolumeDef) -> (DiskSource, Option<DiskFormat>) {
@@ -612,7 +684,7 @@ fn image(volume: &VolumeDef) -> (DiskSource, Option<DiskFormat>) {
 /// Asks how to read an image when its name and its content do not agree, or
 /// when neither says it.
 async fn ask_format(
-    editor: &VcHardwareEditor,
+    place: &Place,
     named: DiskFormat,
     other: DiskFormat,
     is_read: bool,
@@ -649,7 +721,7 @@ async fn ask_format(
     dialog.add_response("cancel", &gettext("_Cancel"));
     dialog.add_response("named", &fill(gettext("Read as {named}")));
     dialog.add_response("other", &fill(gettext("Read as {other}")));
-    let answer = dialog.choose_future(Some(editor)).await;
+    let answer = dialog.choose_future(place.parent.upgrade().as_ref()).await;
     let chosen = match answer.as_str() {
         "named" => Some(named),
         "other" => Some(other),
@@ -657,11 +729,15 @@ async fn ask_format(
     };
     let step = Step::new("vm.choose-format", N_("Question: which image format?"));
     let shown = chosen.as_ref().map_or("cancel", DiskFormat::as_str);
-    step.vm(editor.vm()).answer(shown).start();
+    let step = match &place.vm {
+        Some(vm) => step.vm(vm),
+        None => step,
+    };
+    step.answer(shown).start();
     chosen
 }
 
-async fn browse_files(editor: &VcHardwareEditor, media: bool) -> Option<DiskSource> {
+pub async fn browse_files(place: &Place, media: bool) -> Option<DiskSource> {
     let dialog = gtk::FileDialog::builder()
         .title(if media {
             gettext("Insert Media")
@@ -687,7 +763,8 @@ async fn browse_files(editor: &VcHardwareEditor, media: bool) -> Option<DiskSour
     filters.append(&filter);
     filters.append(&all);
     dialog.set_filters(Some(&filters));
-    let window = editor.root().and_downcast::<gtk::Window>();
+    let window = place.parent.upgrade().and_then(|parent| parent.root());
+    let window = window.and_downcast::<gtk::Window>();
     let file = dialog.open_future(window.as_ref()).await.ok()?;
     let path = file.path()?;
     Some(DiskSource::File(path.to_str()?.to_owned()))
@@ -712,8 +789,7 @@ impl List {
             volume
         });
         let pool = Rc::clone(&self.pools.borrow()[0]);
-        let editor = self.editor.upgrade().unwrap();
-        self.show_volumes(&editor, &pool, Ok(volumes.collect()));
+        self.show_volumes(&pool, Ok(volumes.collect()));
     }
 
     /// The current one has a star.

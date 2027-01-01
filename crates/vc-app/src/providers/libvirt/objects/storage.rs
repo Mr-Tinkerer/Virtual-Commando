@@ -300,6 +300,10 @@ impl VcStoragePage {
         self.insert_action_group("volume", Some(&volumes));
     }
 
+    pub fn add(&self) {
+        storage_dialogs::add_pool(self);
+    }
+
     fn set_up_header(&self) {
         let imp = self.imp();
         let add = add_button(
@@ -309,7 +313,7 @@ impl VcStoragePage {
                 self,
                 move || {
                     let step = Step::new("pool.add", N_("Open Add Pool"));
-                    step.run(|| storage_dialogs::add_pool(&page));
+                    step.run(|| page.add());
                 }
             ),
         );

@@ -19,6 +19,8 @@ pub struct Capabilities {
     /// Start with the host only the next time it boots.
     pub autostart_once: bool,
 
+    /// Has a wizard for new VMs.
+    pub create: bool,
     pub rename: bool,
     /// Besides VMs, it can also delete their disks.
     pub delete: bool,

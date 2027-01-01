@@ -188,10 +188,14 @@ impl VcNetworksPage {
             self,
             move |_| {
                 let step = Step::new("network.add", N_("Open Add Network"));
-                step.run(|| network_dialogs::add(&page));
+                step.run(|| page.add());
             }
         ));
         add
+    }
+
+    pub fn add(&self) {
+        network_dialogs::add(self);
     }
 
     fn set_up_actions(&self) {

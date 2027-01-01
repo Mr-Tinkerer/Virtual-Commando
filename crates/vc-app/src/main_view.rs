@@ -12,10 +12,12 @@ use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gettextrs::{gettext, ngettext};
 use gtk::{CompositeTemplate, gdk, gio, glib};
-use virtual_commando_core::{ErrorKind, VcError};
+use virtual_commando_core::{Capabilities, ErrorKind, VcError};
 
 use crate::first_run::VcFirstRun;
-use crate::library::{ConnectionState, Library, LibraryTree, Node, VcJob, VcVm, items, watch};
+use crate::library::{
+    ConnectionState, Library, LibraryTree, Node, VcConnection, VcJob, VcVm, items, watch,
+};
 use crate::logging::steps::{self, N_, Step};
 use crate::logs_page::Show;
 use crate::preferences::VcPreferences;
@@ -186,6 +188,10 @@ impl VcMainView {
         self.set_up_tab_menu();
         self.set_up_dragging();
         self.set_up_actions();
+        for connection in self.library().iter() {
+            watch(&connection, "changed", self, Self::update_new_actions);
+        }
+        self.update_new_actions();
         vm_actions::add_context_menus(self);
     }
 
@@ -838,6 +844,29 @@ impl VcMainView {
             ));
             self.imp().actions.add_action(&action);
         };
+        add("new-vm", |view| {
+            let Some(connection) = view.target(|has| has.create) else {
+                return;
+            };
+            let step = Step::new("vm.new", N_("Open the wizard for new VMs"));
+            step.target(connection.uri()).run(|| {
+                if let Some(ui) = connection.provider_id().and_then(providers::ui) {
+                    ui.new_vm(view, &connection);
+                }
+            });
+        });
+        add("new-network", |view| {
+            if let Some(connection) = view.target(|has| has.networks) {
+                let step = Step::new("network.add", N_("Open Add Network"));
+                step.run(|| view.add_object(Node::Networks(connection)));
+            }
+        });
+        add("new-pool", |view| {
+            if let Some(connection) = view.target(|has| has.storage_pools) {
+                let step = Step::new("pool.add", N_("Open Add Pool"));
+                step.run(|| view.add_object(Node::Storage(connection)));
+            }
+        });
         add("search", |view| {
             let main = view.main();
             main.present();
@@ -931,6 +960,39 @@ impl VcMainView {
             }
         ));
         self.imp().actions.add_action(&toast);
+    }
+
+    /// The connection for something new: that of the current page if it is
+    /// about one, or else the one from the preferences, or the first one that
+    /// works.
+    fn target(&self, can: fn(&Capabilities) -> bool) -> Option<VcConnection> {
+        let works = |connection: &VcConnection| {
+            connection.state() == ConnectionState::Connected && can(&connection.capabilities())
+        };
+        let node = self.current_tab().map(|tab| tab.node());
+        let here = node
+            .filter(|node| !matches!(node, Node::Vm(_)))
+            .and_then(|node| node.connection());
+        let preferred = settings::app().string("new-vm-connection");
+        here.into_iter()
+            .chain(self.library().connection(&preferred))
+            .chain(self.library().iter())
+            .find(works)
+    }
+
+    /// Greys out what no connection can do now.
+    fn update_new_actions(&self) {
+        let has = |can| self.target(can).is_some();
+        self.enable("new-vm", has(|has| has.create));
+        self.enable("new-network", has(|has| has.networks));
+        self.enable("new-pool", has(|has| has.storage_pools));
+    }
+
+    fn add_object(&self, node: Node) {
+        let view = self.open(node, true);
+        if let Some(tab) = view.current_tab() {
+            tab.add_object();
+        }
     }
 
     pub fn close_tab(&self, page: &adw::TabPage) {
