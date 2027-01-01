@@ -78,6 +78,7 @@ pub fn log_changes(is_by_user: impl Fn() -> bool + 'static) {
         let has_button = [
             "show-sidebar",
             "vm-view",
+            "snapshot-view",
             "xml-scope",
             "detailed-logging",
             "console-scaling",

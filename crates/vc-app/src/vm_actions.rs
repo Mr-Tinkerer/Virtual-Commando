@@ -21,7 +21,10 @@ use crate::logs_page::Show;
 use crate::main_view::{VcMainView, settings_ui};
 use crate::sidebar_row::VcSidebarRow;
 use crate::widgets::{VcOsTile, VcVmCard};
-use crate::{delete_dialog, errors, folders, group_actions, icon_dialog, rename_dialog, settings};
+use crate::{
+    delete_dialog, errors, folders, group_actions, icon_dialog, rename_dialog, settings,
+    snapshot_actions,
+};
 
 /// Everything in the group but `vm.run`, which depends on the state.
 const POWER: [(&str, PowerAction); 9] = [
@@ -76,6 +79,24 @@ pub fn group(vm: &VcVm, view: &VcMainView) -> gio::SimpleActionGroup {
     add(&group, "vm.snapshots", snapshots, vm, view, |view, vm| {
         view.open_vm_at(vm, "snapshots");
     });
+    let take = plain("vm.take-snapshot", N_("Open the snapshot dialog"));
+    add(
+        &group,
+        "vm.take-snapshot",
+        take,
+        vm,
+        view,
+        snapshot_actions::ask_to_take,
+    );
+    let revert = plain("vm.revert-to-current", N_("Revert to the current snapshot"));
+    add(
+        &group,
+        "vm.revert-to-current",
+        revert,
+        vm,
+        view,
+        snapshot_actions::ask_to_revert_to_current,
+    );
     let start = |vm: &VcVm| step(run_action(vm).unwrap_or(PowerAction::Start), vm);
     add(&group, "vm.run", start, vm, view, run);
     for (name, action) in POWER {
@@ -122,6 +143,12 @@ pub fn group(vm: &VcVm, view: &VcMainView) -> gio::SimpleActionGroup {
                 "snapshots",
                 has(&vm, |capabilities| capabilities.snapshots.is_some()),
             );
+            enable("take-snapshot", snapshot_actions::can_take(&vm));
+            let can_revert = snapshot_actions::can_revert(&vm);
+            enable(
+                "revert-to-current",
+                can_revert && vm.current_snapshot().is_some(),
+            );
             let renames = has(&vm, |capabilities| capabilities.rename);
             enable("change-icon", is_ready(&vm));
             enable("rename", is_ready(&vm) && renames);
@@ -139,6 +166,7 @@ pub fn group(vm: &VcVm, view: &VcMainView) -> gio::SimpleActionGroup {
     if let Some(connection) = vm.connection() {
         watch(&connection, "changed", &group, update.clone());
     }
+    watch(vm, "snapshots-changed", &group, update.clone());
     watch(vm, "changed", &group, update);
     group
 }
@@ -410,18 +438,25 @@ pub fn request(
     }
     let forced_off = vm.forced_off();
     let provider = vm.connection().and_then(|connection| connection.provider());
-    let work = provider.map(|provider| {
-        (
-            vm.mark_busy_with(work(action, is_saved), busy),
-            provider.power(&vm.id(), action),
-        )
-    });
+    let busy = vm.mark_busy_with(work(action, is_saved), busy);
+    let id = vm.id();
+    // Afterwards, nobody can see its screen any more.
+    let has_last_screen = action == PowerAction::Save;
+    let started = provider.as_ref().filter(|_| !has_last_screen);
+    let started = started.map(|provider| provider.power(&id, action));
     let vm = vm.clone();
     async move {
-        let Some((busy, work)) = work else {
-            return Err(None);
+        let provider = provider.ok_or(None)?;
+        if has_last_screen {
+            vm.keep_screen().await;
+            if vm.forced_off() != forced_off {
+                return Err(None);
+            }
+        }
+        let result = match started {
+            Some(work) => work.await,
+            None => provider.power(&id, action).await,
         };
-        let result = work.await;
         drop(busy);
         if let Err(error) = result {
             if vm.forced_off() != forced_off {
@@ -617,6 +652,10 @@ pub fn menu(vm: &VcVm, view: &VcMainView, is_open: bool) -> gio::Menu {
     }
     if view.has_window_action("vm-settings") {
         edit.append(Some(&gettext("Se_ttings")), Some("vm.settings"));
+    }
+    if snapshot_actions::has_snapshots(vm) {
+        let text = gettext("Take Snapsho_t…");
+        edit.append(Some(&text), Some("vm.take-snapshot"));
     }
     if has(vm, |capabilities| capabilities.rename) {
         edit.append(Some(&gettext("Re_name…")), Some("vm.rename"));

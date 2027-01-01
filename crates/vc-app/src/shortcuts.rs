@@ -70,6 +70,9 @@ fn groups() -> [(String, Vec<Shortcut>); 4] {
                 shortcut("vm.save", &["<Control><Shift>s"], || {
                     gettext("Suspend to disk")
                 }),
+                shortcut("vm.take-snapshot", &["<Control>m"], || {
+                    gettext("Take a snapshot")
+                }),
                 shortcut("win.fullscreen", &["<Control><Alt>Return", "F11"], || {
                     gettext("Fullscreen")
                 }),

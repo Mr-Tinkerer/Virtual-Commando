@@ -15,6 +15,7 @@ crates/vc-app/resources/preferences.blp
 crates/vc-app/resources/rename-dialog.blp
 crates/vc-app/resources/sidebar-row.blp
 crates/vc-app/resources/sidebar.blp
+crates/vc-app/resources/snapshots-page.blp
 crates/vc-app/resources/vm-details.blp
 crates/vc-app/resources/vm-page.blp
 crates/vc-app/resources/xml-view.blp
@@ -77,7 +78,6 @@ crates/vc-app/src/providers/libvirt/objects/network_form.rs
 crates/vc-app/src/providers/libvirt/objects/networks.rs
 crates/vc-app/src/providers/libvirt/objects/storage.rs
 crates/vc-app/src/providers/libvirt/objects/storage_dialogs.rs
-crates/vc-app/src/providers/libvirt/objects/table.rs
 crates/vc-app/src/providers/libvirt/review.rs
 crates/vc-app/src/providers/libvirt/status.rs
 crates/vc-app/src/recent_tabs.rs
@@ -87,6 +87,10 @@ crates/vc-app/src/restart.rs
 crates/vc-app/src/settings.rs
 crates/vc-app/src/shortcuts.rs
 crates/vc-app/src/sidebar_row.rs
+crates/vc-app/src/snapshot_actions.rs
+crates/vc-app/src/snapshots_page.rs
+crates/vc-app/src/snapshots_page/card.rs
+crates/vc-app/src/snapshots_page/tree.rs
 crates/vc-app/src/tab.rs
 crates/vc-app/src/vm_actions.rs
 crates/vc-app/src/vm_details.rs
@@ -98,6 +102,7 @@ crates/vc-app/src/widgets/job_row.rs
 crates/vc-app/src/widgets/jobs_card.rs
 crates/vc-app/src/widgets/notes_group.rs
 crates/vc-app/src/widgets/power_buttons.rs
+crates/vc-app/src/widgets/table.rs
 crates/vc-app/src/widgets/xml_view.rs
 crates/vc-console/src/spice.rs
 crates/vc-core/src/error.rs

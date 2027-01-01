@@ -263,6 +263,11 @@ impl VcMainView {
         self.imp().toasts.add_toast(toast);
     }
 
+    /// One that needs more than a text.
+    pub fn add_toast(&self, toast: adw::Toast) {
+        self.imp().toasts.add_toast(toast);
+    }
+
     /// Tells how a job ended, on the desktop if the user is in another app
     /// and wants that.
     fn job_finished(&self, job: &VcJob, result: &Result<(), VcError>) {

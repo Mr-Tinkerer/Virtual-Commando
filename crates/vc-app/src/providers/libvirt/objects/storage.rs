@@ -19,12 +19,12 @@ use virtual_commando_xml::{DiskFormat, PoolType};
 
 use super::table::{Table, code, dot, pill, short_text, text};
 use super::{
-    Frame, add_button, call, confirm, find_vms, heading, is_local, show_xml, stack_when_narrow,
+    Frame, add_button, call, confirm, find_vms, heading, is_local, stack_when_narrow,
     storage_dialogs, toast,
 };
 use crate::library::{Library, VcConnection, VcVm, watch};
 use crate::logging::steps::{self, N_, Step};
-use crate::widgets::{VcMeter, VcOsTile, while_mapped};
+use crate::widgets::{VcMeter, VcOsTile, VcXmlView, while_mapped};
 use crate::{errors, format};
 
 /// There are no events for volumes.
@@ -236,7 +236,7 @@ impl VcStoragePage {
         add("xml", |page, pool| {
             let step = Step::new("pool.xml", N_("Show the XML of a storage pool"));
             step.target(&pool.name)
-                .run(|| show_xml(page, &pool.name, &pool.definition.xml()));
+                .run(|| VcXmlView::show_read_only(page, &pool.name, &pool.definition.xml()));
         });
         let autostart = gio::SimpleAction::new_stateful("autostart", None, &false.to_variant());
         autostart.connect_activate(glib::clone!(
@@ -295,7 +295,7 @@ impl VcStoragePage {
         add("xml", |page, _, volume| {
             let step = Step::new("volume.xml", N_("Show the XML of a volume"));
             step.target(target(volume))
-                .run(|| show_xml(page, volume.name(), &volume.definition.xml()));
+                .run(|| VcXmlView::show_read_only(page, volume.name(), &volume.definition.xml()));
         });
         self.insert_action_group("volume", Some(&volumes));
     }

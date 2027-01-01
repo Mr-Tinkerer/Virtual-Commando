@@ -10,7 +10,6 @@ mod network_form;
 mod networks;
 mod storage;
 mod storage_dialogs;
-mod table;
 #[cfg(test)]
 mod tests;
 
@@ -28,7 +27,7 @@ use virtual_commando_xml::{DomainDef, NicSource};
 use crate::errors;
 use crate::library::{ConnectionState, VcConnection, VcVm, items, watch};
 use crate::logging::steps::{self, Step};
-use crate::widgets::VcXmlView;
+use crate::widgets::table;
 
 pub use networks::VcNetworksPage;
 pub use storage::VcStoragePage;
@@ -489,20 +488,6 @@ fn read_only_row(title: &str, value: &str) -> adw::ActionRow {
         .subtitle_selectable(true)
         .css_classes(["property", "read-only"])
         .build()
-}
-
-/// Shows the XML of something that has no form for it.
-fn show_xml(parent: &impl IsA<gtk::Widget>, title: &str, xml: &str) {
-    let view = VcXmlView::new_read_only(xml);
-    let content = adw::ToolbarView::builder().content(&view).build();
-    content.add_top_bar(&adw::HeaderBar::new());
-    let dialog = adw::Dialog::builder()
-        .title(title)
-        .content_width(720)
-        .content_height(560)
-        .child(&content)
-        .build();
-    dialog.present(Some(parent));
 }
 
 /// What is wrong with the name of a new network or pool.

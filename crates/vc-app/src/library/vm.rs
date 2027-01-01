@@ -2,14 +2,23 @@
 // SPDX-FileCopyrightText: 2026 Virtual Commando contributors
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, prelude::*};
-use virtual_commando_core::{ConsoleLogin, GuestAddresses, PowerAction, VmId, VmSummary};
+use virtual_commando_core::{
+    ConsoleLogin, GuestAddresses, PowerAction, Snapshot, VcError, VmId, VmSummary,
+};
 
-use super::{ConnectionState, Status, VcConnection, pictures};
+use super::pictures::{self, Kind};
+use super::snapshots::PictureKey;
+use super::{ConnectionState, Deletion, Status, VcConnection};
 use crate::os;
+
+/// For changes that come after the end of what caused them.
+const LATE_NEWS: Duration = Duration::from_secs(2);
 
 /// What the app does with a VM while it is busy, which decides whether the VM
 /// can still be forced off or reset.
@@ -25,6 +34,9 @@ pub enum Work {
     Saving,
     /// The same, while its memory comes back from there.
     Restoring,
+    /// It takes a snapshot, or goes back to one. Meanwhile, its state changes in
+    /// ways that are of no interest to the user.
+    Snapshot,
     /// The guest was asked to shut down or to restart, and may not listen.
     Asking,
     /// The same, and the app starts the VM again after that.
@@ -35,11 +47,27 @@ impl Work {
     fn allows(self, action: PowerAction) -> bool {
         match self {
             Self::Exclusive => false,
-            Self::Changing | Self::Saving | Self::Restoring => action == PowerAction::ForceOff,
+            Self::Changing | Self::Saving | Self::Restoring | Self::Snapshot => {
+                action == PowerAction::ForceOff
+            }
             Self::Asking | Self::Restarting => {
                 matches!(action, PowerAction::ForceOff | PowerAction::ForceReset)
             }
         }
+    }
+}
+
+/// Suspending waits for its picture, but not longer than this.
+const LONGEST_SCREENSHOT: Duration = Duration::from_secs(3);
+
+/// Whether a picture of its screen is worth reading. `is_of_now` is whether the
+/// one that the app has is from after the last change of `status`.
+fn wants_screen(status: Status, is_of_now: bool) -> bool {
+    match status {
+        Status::Running | Status::ShuttingDown | Status::Unknown => true,
+        // It does not change until the VM goes on.
+        Status::Paused | Status::Asleep | Status::Preserved => !is_of_now,
+        Status::Suspended | Status::Off | Status::Crashed => false,
     }
 }
 
@@ -62,6 +90,26 @@ mod imp {
         pub(super) is_reading: Cell<bool>,
         /// The last picture of its screen, and the `VmSummary::run` it is of.
         pub(super) last_picture: RefCell<Option<(Option<String>, gdk::Texture)>>,
+        /// A small picture of its screen, for its card.
+        pub(super) screen: RefCell<Option<gdk::Texture>>,
+        /// How often its status has changed.
+        pub(super) changes: Cell<u32>,
+        /// What `changes` and `runs` were when `screen` was made.
+        pub(super) screen_of: Cell<Option<(u32, u32)>>,
+        pub(super) is_reading_screen: Cell<bool>,
+        pub(super) has_loaded_screen: Cell<bool>,
+        /// When it last was done with a snapshot.
+        pub(in crate::library) snapshot_work: Cell<Option<Instant>>,
+        /// As the host has them. See `snapshots.rs`.
+        pub(in crate::library) snapshots: RefCell<Option<Vec<Snapshot>>>,
+        pub(in crate::library) snapshots_error: RefCell<Option<VcError>>,
+        pub(in crate::library) deletion: RefCell<Option<Deletion>>,
+        pub(in crate::library) snapshot_pictures:
+            RefCell<HashMap<PictureKey, Option<gdk::Texture>>>,
+        pub(in crate::library) is_reading_snapshots: Cell<bool>,
+        pub(in crate::library) snapshot_reads: Cell<u32>,
+        /// The number of the read that `snapshots` is from.
+        pub(in crate::library) newest_snapshots: Cell<u32>,
         /// Never on the disk or in the log.
         pub(super) console_login: RefCell<Option<ConsoleLogin>>,
     }
@@ -81,6 +129,9 @@ mod imp {
                     glib::subclass::Signal::builder("removed").build(),
                     // The user has looked at what another program changed.
                     glib::subclass::Signal::builder("outside-seen").build(),
+                    // There is another picture of its screen.
+                    glib::subclass::Signal::builder("screen-changed").build(),
+                    glib::subclass::Signal::builder("snapshots-changed").build(),
                 ]
             })
         }
@@ -118,6 +169,15 @@ impl VcVm {
         self.update_saved_picture(Status::of(&old));
         if !self.status().has_picture() {
             self.imp().last_picture.take();
+        }
+        if self.status() != Status::of(&old) {
+            self.imp().changes.set(self.imp().changes.get() + 1);
+            if old.state.is_active() && !self.with(|vm| vm.state.is_active()) {
+                self.save_screen();
+            } else if self.status() == Status::Paused {
+                // Later, it would have to be read again for every card.
+                self.read_screen();
+            }
         }
         self.emit_by_name::<()>("changed", &[]);
         old
@@ -179,6 +239,13 @@ impl VcVm {
 
     /// Shows a spinner on it until the result is dropped. Nothing can be done
     /// with it meanwhile.
+    /// Whether changes of its state come from a snapshot. The host tells about
+    /// the last of them when the work is already done.
+    pub(super) fn is_at_snapshot(&self) -> bool {
+        let last = self.imp().snapshot_work.get();
+        self.is_doing(Work::Snapshot) || last.is_some_and(|last| last.elapsed() < LATE_NEWS)
+    }
+
     pub fn mark_busy(&self, text: String) -> BusyGuard {
         self.mark_busy_with(Work::Exclusive, text)
     }
@@ -255,20 +322,20 @@ impl VcVm {
             self.imp().last_picture.take();
         }
         if let Some(connection) = self.connection() {
-            pictures::forget(connection.uri(), &self.id());
+            pictures::forget(Kind::Suspended, connection.uri(), &self.id());
         }
     }
 
     fn save_picture(&self) {
         if let (Some(connection), Some(picture)) = (self.connection(), self.last_picture()) {
-            pictures::save(connection.uri(), &self.id(), &picture);
+            pictures::save(Kind::Suspended, connection.uri(), &self.id(), &picture);
         }
     }
 
     /// Reads the picture of a suspended VM from the last time the app ran.
     pub async fn load_picture(&self) -> Option<gdk::Texture> {
         let connection = self.connection()?;
-        let picture = pictures::load(connection.uri(), &self.id()).await?;
+        let picture = pictures::load(Kind::Suspended, connection.uri(), &self.id()).await?;
         // It can have changed meanwhile.
         if self.status() != Status::Suspended {
             return None;
@@ -290,6 +357,143 @@ impl VcVm {
         if self.status() == Status::Suspended {
             self.save_picture();
         }
+    }
+
+    /// A small picture of its screen: of now while it runs, and the last one
+    /// while it does not. `None` if the app has never seen it.
+    pub fn screen(&self) -> Option<gdk::Texture> {
+        self.imp().screen.borrow().clone()
+    }
+
+    fn set_screen(&self, screen: Option<gdk::Texture>) {
+        let imp = self.imp();
+        imp.screen_of
+            .set(screen.is_some().then(|| (imp.changes.get(), self.runs())));
+        let old = imp.screen.replace(screen);
+        if old.is_some() || imp.screen.borrow().is_some() {
+            self.emit_by_name::<()>("screen-changed", &[]);
+        }
+    }
+
+    /// Gets a new picture for `screen`, if that is old. There are no events for
+    /// what a VM draws, so whoever shows it calls this from time to time.
+    pub fn read_screen(&self) {
+        let imp = self.imp();
+        let Some(connection) = self.connection() else {
+            return;
+        };
+        if !self.with(|vm| vm.state.is_active()) {
+            return self.load_screen();
+        }
+        let is_of_now = imp
+            .screen_of
+            .get()
+            .is_some_and(|(changes, _)| changes == imp.changes.get());
+        // The host would have to wait until it is done with the other thing.
+        let is_free = imp
+            .busy
+            .borrow()
+            .iter()
+            .all(|(_, work, _)| matches!(work, Work::Asking | Work::Restarting));
+        if is_free
+            && wants_screen(self.status(), is_of_now)
+            && connection.state() == ConnectionState::Connected
+            && !imp.is_reading_screen.replace(true)
+        {
+            connection.read_screen_of(self);
+        }
+    }
+
+    pub(super) async fn read_screen_now(&self) {
+        let imp = self.imp();
+        let of = (imp.changes.get(), self.runs());
+        let screen = self.take_screenshot().await;
+        imp.is_reading_screen.set(false);
+        if of != (imp.changes.get(), self.runs()) {
+            // It can be of the time before or after that.
+            return self.read_screen();
+        }
+        match screen {
+            Some((_, small)) => self.set_screen(Some(small)),
+            // A picture of another run would be wrong.
+            None if imp.screen_of.get().is_none_or(|(_, runs)| runs != of.1) => {
+                self.set_screen(None);
+            }
+            None => {}
+        }
+    }
+
+    /// `None` if it has no screen, or if that failed. The call logs why.
+    pub async fn take_screenshot(&self) -> Option<pictures::Both> {
+        let provider = self.connection()?.provider()?;
+        let screenshot = provider.screenshot(&self.id()).await.ok()??;
+        pictures::read(screenshot).await
+    }
+
+    /// Keeps what is on its screen, because that is over in a moment.
+    pub async fn keep_screen(&self) {
+        let run = self.with(|vm| vm.run.clone());
+        // Nobody should have to wait long for a picture.
+        let screenshot = glib::future_with_timeout(LONGEST_SCREENSHOT, self.take_screenshot());
+        let Ok(Some((full, small))) = screenshot.await else {
+            return;
+        };
+        if self.with(|vm| vm.run == run) {
+            self.keep_picture(run, full);
+            self.set_screen(Some(small));
+        }
+    }
+
+    /// The same with what its console shows, which has stopped just now.
+    pub fn keep_last_screen(&self, picture: &gdk::Texture) {
+        let small = pictures::shrink(picture);
+        let changes = self.imp().changes.get();
+        glib::spawn_future_local(glib::clone!(
+            #[weak(rename_to = vm)]
+            self,
+            async move {
+                let small = small.await;
+                if small.is_some() && vm.imp().changes.get() == changes {
+                    vm.set_screen(small);
+                    vm.save_screen();
+                }
+            }
+        ));
+    }
+
+    fn save_screen(&self) {
+        if let (Some(connection), Some(screen)) = (self.connection(), self.screen()) {
+            pictures::save(Kind::Last, connection.uri(), &self.id(), &screen);
+        }
+    }
+
+    /// Reads the last one from the time before the app started.
+    fn load_screen(&self) {
+        let imp = self.imp();
+        let Some(connection) = self.connection() else {
+            return;
+        };
+        if imp.screen.borrow().is_some() || imp.has_loaded_screen.replace(true) {
+            return;
+        }
+        glib::spawn_future_local(glib::clone!(
+            #[weak(rename_to = vm)]
+            self,
+            async move {
+                let (uri, id) = (connection.uri(), vm.id());
+                let mut screen = pictures::load(Kind::Last, uri, &id).await;
+                if screen.is_none() {
+                    let full = pictures::load(Kind::Suspended, uri, &id).await;
+                    if let Some(full) = full {
+                        screen = pictures::shrink(&full).await;
+                    }
+                }
+                let is_wanted = vm.screen().is_none() && !vm.with(|vm| vm.state.is_active());
+                if is_wanted && screen.is_some() {
+                    vm.set_screen(screen);
+                }
+            }
+        ));
     }
 
     /// What the user entered for its screen, until the app closes.
@@ -368,8 +572,33 @@ pub struct BusyGuard {
 impl Drop for BusyGuard {
     fn drop(&mut self) {
         if let Some(vm) = self.vm.upgrade() {
+            if vm.is_doing(Work::Snapshot) {
+                vm.imp().snapshot_work.set(Some(Instant::now()));
+            }
             vm.imp().busy.borrow_mut().retain(|(id, ..)| *id != self.id);
             vm.emit_by_name::<()>("changed", &[]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_screen_that_changes_is_read_again() {
+        for (status, old, new) in [
+            (Status::Running, true, true),
+            (Status::ShuttingDown, true, true),
+            (Status::Paused, true, false),
+            (Status::Asleep, true, false),
+            (Status::Preserved, true, false),
+            (Status::Suspended, false, false),
+            (Status::Off, false, false),
+            (Status::Crashed, false, false),
+        ] {
+            assert_eq!(wants_screen(status, false), old, "{status:?}");
+            assert_eq!(wants_screen(status, true), new, "{status:?}");
         }
     }
 }

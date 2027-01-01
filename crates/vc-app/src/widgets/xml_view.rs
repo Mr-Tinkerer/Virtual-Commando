@@ -118,6 +118,21 @@ impl VcXmlView {
         view
     }
 
+    /// A dialog with the XML of something that has no form for it.
+    pub fn show_read_only(parent: &impl IsA<gtk::Widget>, title: &str, xml: &str) {
+        let content = adw::ToolbarView::builder()
+            .content(&Self::new_read_only(xml))
+            .build();
+        content.add_top_bar(&adw::HeaderBar::new());
+        let dialog = adw::Dialog::builder()
+            .title(title)
+            .content_width(720)
+            .content_height(560)
+            .child(&content)
+            .build();
+        dialog.present(Some(parent));
+    }
+
     /// The text below the XML.
     pub fn set_note(&self, text: &str) {
         self.imp().note.set_label(text);

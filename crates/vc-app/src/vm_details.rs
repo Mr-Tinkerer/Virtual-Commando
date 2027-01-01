@@ -37,6 +37,8 @@ mod imp {
         #[template_child]
         pub os_row: TemplateChild<adw::ActionRow>,
         #[template_child]
+        pub snapshot_row: TemplateChild<adw::ActionRow>,
+        #[template_child]
         pub agent_row: TemplateChild<adw::ActionRow>,
         #[template_child]
         pub provider_row: TemplateChild<adw::ActionRow>,
@@ -118,6 +120,7 @@ impl VcVmDetails {
             &imp.name_row,
             &imp.os_row,
             &imp.agent_row,
+            &imp.snapshot_row,
             &imp.provider_row,
         ] {
             // Names can contain "&".
@@ -128,6 +131,7 @@ impl VcVmDetails {
         imp.notes.set_vm(vm);
         watch(vm, "changed", self, Self::update);
         watch(vm, "outside-seen", self, Self::update);
+        watch(vm, "snapshots-changed", self, Self::update);
         if let Some(connection) = vm.connection() {
             watch(&connection, "changed", self, Self::update);
         }
@@ -194,6 +198,15 @@ impl VcVmDetails {
         } else {
             gettext("Not connected")
         });
+        imp.snapshot_row
+            .set_visible(connection.capabilities().snapshots.is_some());
+        let current = vm.current_snapshot().map(|snapshot| snapshot.title);
+        imp.snapshot_row
+            .set_subtitle(&match (current, vm.snapshots()) {
+                (Some(title), _) => title,
+                (None, Some(_)) => gettext("None"),
+                (None, None) => "…".into(),
+            });
         imp.provider_row.set_subtitle(&connection.provider_name());
 
         let has_news = provider.is_some_and(|provider| provider.has_outside_changes(&summary));
@@ -208,6 +221,7 @@ impl VcVmDetails {
         let Some(vm) = self.imp().vm.get() else {
             return;
         };
+        vm.read_snapshots();
         let provider = vm.connection().and_then(|host| host.provider_id());
         if let Some(ui) = provider.and_then(providers::ui) {
             ui.refresh_devices(vm);

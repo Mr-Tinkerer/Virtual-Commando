@@ -7,13 +7,16 @@ use std::cell::{Cell, OnceCell};
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
+use gettextrs::gettext;
 use gtk::{CompositeTemplate, glib};
 
 use crate::console::VcConsolePage;
-use crate::library::{VcConnection, VcVm, watch};
+use crate::library::{ConnectionState, VcConnection, VcVm, watch};
 use crate::logging::steps::{N_, Step};
+use crate::snapshots_page::VcSnapshotsPage;
 use crate::vm_details::VcVmDetails;
 use crate::widgets::{PowerButtons, VcNotesGroup};
+use crate::{shortcuts, snapshot_actions};
 
 mod imp {
     use super::*;
@@ -32,6 +35,8 @@ mod imp {
         #[template_child]
         pub snapshots_page: TemplateChild<adw::ViewStackPage>,
         #[template_child]
+        pub snapshots: TemplateChild<VcSnapshotsPage>,
+        #[template_child]
         pub details: TemplateChild<VcVmDetails>,
         #[template_child]
         pub switcher_bar: TemplateChild<adw::ViewSwitcherBar>,
@@ -39,6 +44,8 @@ mod imp {
         pub title: adw::WindowTitle,
         /// The header bar shows these, so they are not in the template.
         pub power: PowerButtons,
+        pub start: gtk::Box,
+        pub snapshot_buttons: gtk::Box,
         pub is_narrow: Cell<bool>,
         pub vm: OnceCell<VcVm>,
     }
@@ -51,6 +58,7 @@ mod imp {
 
         fn class_init(klass: &mut Self::Class) {
             VcConsolePage::ensure_type();
+            VcSnapshotsPage::ensure_type();
             VcVmDetails::ensure_type();
             klass.bind_template();
         }
@@ -80,6 +88,37 @@ impl VcVmPage {
         imp.switcher.set_policy(adw::ViewSwitcherPolicy::Wide);
         imp.console.set_vm(vm);
         imp.details.set_vm(vm);
+        imp.snapshots.set_vm(vm);
+        imp.start.set_spacing(6);
+        imp.start.append(&imp.power.widget);
+        imp.start.append(&imp.snapshot_buttons);
+        for (icon, text, action) in [
+            (
+                "camera-photo-symbolic",
+                gettext("Take Snapshot"),
+                "vm.take-snapshot",
+            ),
+            (
+                "edit-undo-symbolic",
+                gettext("Revert to Current Snapshot"),
+                "vm.revert-to-current",
+            ),
+        ] {
+            let keys = shortcuts::keys_of(action);
+            let tooltip = match keys.as_str() {
+                "" => text.clone(),
+                _ => format!("{text} ({keys})"),
+            };
+            let button = gtk::Button::builder()
+                .icon_name(icon)
+                .tooltip_text(tooltip)
+                .action_name(action)
+                // The console keeps the focus.
+                .focus_on_click(false)
+                .build();
+            button.update_property(&[gtk::accessible::Property::Label(&text)]);
+            imp.snapshot_buttons.append(&button);
+        }
         imp.stack.connect_visible_child_name_notify(glib::clone!(
             #[weak]
             page,
@@ -118,8 +157,14 @@ impl VcVmPage {
         let capabilities = connection.capabilities();
         let has_console = !capabilities.consoles.is_empty() || capabilities.serial_console;
         imp.console_page.set_visible(has_console);
-        imp.snapshots_page
-            .set_visible(capabilities.snapshots.is_some());
+        let has_snapshots = capabilities.snapshots.is_some();
+        imp.snapshots_page.set_visible(has_snapshots);
+        self.update_snapshot_buttons();
+        // The button for reverting needs to know whether there is one.
+        let is_open = connection.state() == ConnectionState::Connected;
+        if is_open && has_snapshots && vm.snapshots().is_none() && vm.snapshots_error().is_none() {
+            vm.read_snapshots();
+        }
 
         let old = Some(&connection).filter(|connection| connection.shows_old_state());
         if let Some(text) = old.map(VcConnection::banner_text) {
@@ -132,6 +177,7 @@ impl VcVmPage {
     pub fn title_widget(&self, is_narrow: bool) -> gtk::Widget {
         let imp = self.imp();
         imp.is_narrow.set(is_narrow);
+        self.update_snapshot_buttons();
         imp.console.set_narrow(is_narrow);
         self.update_switcher_bar();
         if is_narrow {
@@ -141,9 +187,17 @@ impl VcVmPage {
         }
     }
 
-    /// The power buttons.
+    /// On a narrow window, they are only on the Snapshots page.
+    fn update_snapshot_buttons(&self) {
+        let imp = self.imp();
+        let vm = imp.vm.get().expect("set by new()");
+        let is_shown = !imp.is_narrow.get() && snapshot_actions::has_snapshots(vm);
+        imp.snapshot_buttons.set_visible(is_shown);
+    }
+
+    /// The buttons for power and snapshots.
     pub fn start_widget(&self) -> gtk::Widget {
-        self.imp().power.widget.clone().upcast()
+        self.imp().start.clone().upcast()
     }
 
     /// The buttons of the console.

@@ -10,6 +10,8 @@ mod detached;
 mod header;
 mod logs;
 mod password;
+mod screens;
+mod snapshots;
 mod vm_actions;
 mod vm_details;
 

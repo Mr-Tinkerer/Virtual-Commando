@@ -22,6 +22,7 @@
     <file>sidebar-row.ui</file>
     <file>style.css</file>
     <file>vm-card.ui</file>
+    <file>snapshots-page.ui</file>
     <file>vm-details.ui</file>
     <file>vm-page.ui</file>
     <file>xml-view.ui</file>

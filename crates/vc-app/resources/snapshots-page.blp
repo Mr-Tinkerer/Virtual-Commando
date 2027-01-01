@@ -1,0 +1,394 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+using Gtk 4.0;
+using Adw 1;
+
+template $VcSnapshotsPage: Adw.Bin {
+  child: Adw.BreakpointBin {
+    width-request: 300;
+    height-request: 200;
+
+    child: Stack stack {
+      StackPage {
+        name: "loading";
+
+        child: Adw.Spinner {
+          width-request: 32;
+          height-request: 32;
+          halign: center;
+          valign: center;
+        };
+      }
+
+      StackPage {
+        name: "error";
+
+        child: Adw.StatusPage error_page {
+          icon-name: "dialog-error-symbolic";
+          title: _("Could Not Read the Snapshots");
+
+          child: Button try_again {
+            label: _("_Try Again");
+            use-underline: true;
+            halign: center;
+
+            styles [
+              "pill",
+            ]
+          };
+        };
+      }
+
+      StackPage {
+        name: "empty";
+
+        child: Adw.StatusPage {
+          icon-name: "camera-photo-symbolic";
+          title: _("No Snapshots Yet");
+          description: _(
+            "A snapshot keeps the state that the virtual machine is in now, so that you can go back to it later."
+          );
+
+          child: Button empty_take {
+            label: _("_Take Snapshot…");
+            use-underline: true;
+            halign: center;
+            action-name: "vm.take-snapshot";
+
+            styles [
+              "pill",
+              "suggested-action",
+            ]
+          };
+        };
+      }
+
+      StackPage {
+        name: "content";
+
+        child: Box {
+          orientation: vertical;
+
+          Box {
+            spacing: 6;
+            margin-start: 12;
+            margin-end: 12;
+            margin-top: 9;
+            margin-bottom: 9;
+
+            Button take {
+              label: _("_Take Snapshot…");
+              use-underline: true;
+              action-name: "vm.take-snapshot";
+
+              styles [
+                "suggested-action",
+              ]
+            }
+
+            Button revert_to_current {
+              label: _("_Revert…");
+              use-underline: true;
+              tooltip-text: _("Revert to Current Snapshot");
+              action-name: "vm.revert-to-current";
+            }
+
+            Adw.ToggleGroup view_switch {
+              hexpand: true;
+              halign: end;
+
+              Adw.Toggle {
+                name: "tree";
+                label: _("Tree");
+              }
+
+              Adw.Toggle {
+                name: "list";
+                label: _("List");
+              }
+            }
+          }
+
+          Separator {}
+
+          Box columns {
+            vexpand: true;
+
+            Stack views {
+              hexpand: true;
+              vexpand: true;
+
+              StackPage {
+                name: "tree";
+
+                child: Box {
+                  orientation: vertical;
+
+                  $VcSnapshotTree tree {
+                    vexpand: true;
+                  }
+
+                  Separator {}
+
+                  Box {
+                    spacing: 12;
+                    margin-start: 12;
+                    margin-end: 6;
+                    margin-top: 3;
+                    margin-bottom: 3;
+
+                    Box legend {
+                      spacing: 12;
+
+                      Box {
+                        spacing: 6;
+
+                        Box {
+                          valign: center;
+
+                          styles [
+                            "branch-line",
+                            "current",
+                          ]
+                        }
+
+                        Label {
+                          label: _("Current branch");
+
+                          styles [
+                            "caption",
+                          ]
+                        }
+                      }
+
+                      Box other_branches {
+                        spacing: 6;
+
+                        Box {
+                          valign: center;
+
+                          styles [
+                            "branch-line",
+                          ]
+                        }
+
+                        Label {
+                          label: _("Other branches");
+
+                          styles [
+                            "caption",
+                          ]
+                        }
+                      }
+                    }
+
+                    Label counts {
+                      hexpand: true;
+                      xalign: 0;
+                      ellipsize: end;
+
+                      styles [
+                        "caption",
+                        "dimmed",
+                      ]
+                    }
+
+                    Box {
+                      spacing: 2;
+
+                      Button zoom_out {
+                        icon-name: "zoom-out-symbolic";
+                        tooltip-text: _("Zoom Out");
+
+                        styles [
+                          "flat",
+                        ]
+                      }
+
+                      Label zoom {
+                        width-chars: 5;
+
+                        styles [
+                          "caption",
+                          "numeric",
+                        ]
+                      }
+
+                      Button zoom_in {
+                        icon-name: "zoom-in-symbolic";
+                        tooltip-text: _("Zoom In");
+
+                        styles [
+                          "flat",
+                        ]
+                      }
+
+                      Button fit {
+                        icon-name: "zoom-fit-best-symbolic";
+                        tooltip-text: _("Fit");
+
+                        styles [
+                          "flat",
+                        ]
+                      }
+                    }
+                  }
+                };
+              }
+
+              StackPage {
+                name: "list";
+
+                child: ScrolledWindow list {};
+              }
+            }
+
+            Separator {}
+
+            ScrolledWindow panel {
+              hscrollbar-policy: never;
+              width-request: 300;
+
+              child: Box {
+                orientation: vertical;
+                spacing: 12;
+                margin-start: 18;
+                margin-end: 18;
+                margin-top: 18;
+                margin-bottom: 18;
+
+                Overlay screen {
+                  height-request: 165;
+                  overflow: hidden;
+
+                  styles [
+                    "card",
+                    "vm-screen",
+                  ]
+
+                  child: Box {
+                    orientation: vertical;
+                    spacing: 6;
+                    valign: center;
+
+                    Image no_picture {
+                      pixel-size: 48;
+
+                      styles [
+                        "dimmed",
+                      ]
+                    }
+                  };
+
+                  [overlay]
+                  Picture picture {
+                    content-fit: contain;
+                    alternative-text: _("The screen when the snapshot was taken");
+                  }
+                }
+
+                Box {
+                  orientation: vertical;
+                  spacing: 3;
+
+                  Label name {
+                    xalign: 0;
+                    wrap: true;
+                    wrap-mode: word_char;
+                    selectable: true;
+
+                    styles [
+                      "title-3",
+                    ]
+                  }
+
+                  Label date {
+                    xalign: 0;
+                    wrap: true;
+
+                    styles [
+                      "dimmed",
+                    ]
+                  }
+                }
+
+                Adw.WrapBox pills {
+                  child-spacing: 6;
+                  line-spacing: 6;
+                }
+
+                Label description {
+                  xalign: 0;
+                  wrap: true;
+                  wrap-mode: word_char;
+                  selectable: true;
+                }
+
+                Button revert {
+                  label: _("_Revert to This Snapshot…");
+                  use-underline: true;
+
+                  styles [
+                    "suggested-action",
+                  ]
+                }
+
+                Box {
+                  spacing: 6;
+                  homogeneous: true;
+
+                  Button delete {
+                    use-underline: true;
+
+                    styles [
+                      "destructive-action",
+                    ]
+                  }
+
+                  Button show_xml {
+                    label: _("Show _XML");
+                    use-underline: true;
+                  }
+                }
+
+                Label {
+                  xalign: 0;
+                  wrap: true;
+                  label: _("Reverting keeps all snapshots, also those of other branches.");
+
+                  styles [
+                    "caption",
+                    "dimmed",
+                  ]
+                }
+              };
+            }
+          }
+        };
+      }
+    };
+
+    Adw.Breakpoint {
+      condition ("max-width: 760sp")
+
+      setters {
+        columns.orientation: vertical;
+        panel.height-request: 240;
+        screen.visible: false;
+        legend.visible: false;
+      }
+    }
+
+    Adw.Breakpoint {
+      condition ("max-width: 460sp")
+
+      setters {
+        columns.orientation: vertical;
+        panel.height-request: 240;
+        screen.visible: false;
+        legend.visible: false;
+        revert_to_current.visible: false;
+      }
+    }
+  };
+}

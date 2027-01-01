@@ -11,6 +11,7 @@ mod job;
 mod pictures;
 mod renames;
 mod search;
+mod snapshots;
 mod status;
 #[cfg(test)]
 mod tests;
@@ -26,6 +27,9 @@ pub use activity::{ActivityLog, VcActivity};
 pub use connection::{ConnectionState, VcConnection};
 pub use job::{JobStore, StepState, VcJob};
 pub use search::Query;
+#[cfg(test)]
+pub use snapshots::tests::snapshots as test_snapshots;
+pub use snapshots::{Deletion, below};
 pub use status::Status;
 pub use tree::{LibraryTree, Node, VcTreeItem, folder_key, sort_key, sort_vms};
 pub use vm::{BusyGuard, VcVm, Work};
@@ -93,7 +97,8 @@ pub fn items<T: IsA<glib::Object>>(model: &impl IsA<gio::ListModel>) -> Vec<T> {
 /// Calls `react` whenever `source` emits `signal`, until `owner` is gone. For
 /// widgets that show the same object for as long as they live.
 ///
-/// - `VcVm`: `changed`, and `removed` when the host no longer has it.
+/// - `VcVm`: `changed`, `removed` when the host no longer has it,
+///   `screen-changed`, and `snapshots-changed`.
 /// - `VcConnection`: `changed` for its state, error and capabilities,
 ///   `vms-changed` for anything about its VMs, `host-changed`, and
 ///   `networks-changed` and `storage-changed` when the host said so.

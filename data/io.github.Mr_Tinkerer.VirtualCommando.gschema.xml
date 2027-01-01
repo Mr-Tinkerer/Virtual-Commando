@@ -48,6 +48,14 @@
       <default>"grid"</default>
       <summary>How Home and the connection pages show VMs</summary>
     </key>
+    <key name="snapshot-view" type="s">
+      <choices>
+        <choice value="tree"/>
+        <choice value="list"/>
+      </choices>
+      <default>"tree"</default>
+      <summary>How the snapshots of a VM show</summary>
+    </key>
     <key name="reopen-tabs" type="b">
       <default>true</default>
       <summary>Whether to open the tabs from last time</summary>

@@ -32,6 +32,8 @@ mod settings;
 mod shortcuts;
 mod sidebar;
 mod sidebar_row;
+mod snapshot_actions;
+mod snapshots_page;
 mod tab;
 #[cfg(test)]
 mod ui_tests;

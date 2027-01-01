@@ -12,6 +12,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::LazyLock;
 
 use regex::Regex;
+use virtual_commando_core::snapshot_name;
 use virtual_commando_libvirt::{is_usual_channel, qemu_log};
 
 use super::record::Record;
@@ -460,6 +461,12 @@ impl Private {
                 "vm.move-to-folder" => self.learn(target, "folder"),
                 _ if action.starts_with("network.") => self.learn(target, "net"),
                 _ if action.starts_with("pool.") => self.learn(target, "pool"),
+                _ if action.starts_with("snapshot.") => {
+                    let stand_in = self.next("snapshot");
+                    self.learn_other(target, stand_in.clone());
+                    // What the host calls it.
+                    self.learn_other(&snapshot_name(target), stand_in);
+                }
                 // Jobs have the name of the file in their titles.
                 _ if action.starts_with("volume.") && target.starts_with('/') => {
                     self.learn_path(target, true);
@@ -1363,6 +1370,26 @@ mod tests {
             "failed for host-1:10809, serial-1, channel-1",
             "qemu+ssh://user@host-1/system",
         ] {
+            assert!(report.contains(kept), "{kept} not in {report}");
+        }
+    }
+
+    #[test]
+    fn names_of_snapshots_are_hidden() {
+        const LOG: &str = r#"
+2026-12-24T10:00:00.000Z DEBUG - libvirt: VM found vm=web
+2026-12-24T10:00:01.000Z INFO  #1 step: Take a snapshot action=snapshot.take vm=web target="Before Secret Visit" answer=take
+2026-12-24T10:00:02.000Z WARN  #1 libvirt: call failed
+    domain snapshot Before_Secret_Visit already exists
+2026-12-24T10:00:03.000Z INFO  #2 step: Delete a snapshot action=snapshot.delete vm=web target=payday
+2026-12-24T10:00:04.000Z WARN  #2 libvirt: call failed
+    no domain snapshot with matching name 'payday'
+"#;
+        let report = report(LOG);
+        for secret in ["Secret", "Visit", "payday", "web"] {
+            assert!(!report.contains(secret), "{secret} in {report}");
+        }
+        for kept in ["domain snapshot snapshot-1 already", "'snapshot-2'"] {
             assert!(report.contains(kept), "{kept} not in {report}");
         }
     }

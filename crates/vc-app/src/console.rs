@@ -23,7 +23,7 @@ pub use self::recorder::{Recorded, Texts, record};
 use crate::library::{ConnectionState, Status, VcVm, Work, watch};
 use crate::logging::steps::{self, N_, Step};
 use crate::widgets::{PowerButtons, while_mapped};
-use crate::{settings, vm_actions};
+use crate::{settings, snapshot_actions, vm_actions};
 
 /// How often to ask what the devices do.
 const ACTIVITY_INTERVAL: Duration = Duration::from_secs(1);
@@ -78,6 +78,8 @@ mod imp {
         pub toolbar_title: TemplateChild<gtk::Label>,
         #[template_child]
         pub toolbar_power: TemplateChild<adw::Bin>,
+        #[template_child]
+        pub toolbar_snapshot: TemplateChild<gtk::Button>,
         #[template_child]
         pub toolbar_keys: TemplateChild<gtk::MenuButton>,
         #[template_child]
@@ -542,7 +544,11 @@ impl VcConsolePage {
         if status.has_picture() {
             self.keep_picture();
         }
-        imp.run.take();
+        if imp.run.take().is_some()
+            && let Some(picture) = imp.screen.screenshot()
+        {
+            self.vm().keep_last_screen(&picture);
+        }
         if !status.has_picture() || (was_suspended && !is_suspended) {
             imp.screen.clear_picture();
         }
@@ -628,6 +634,8 @@ impl VcConsolePage {
     // What the user sees
 
     fn update(&self) {
+        let has_snapshots = snapshot_actions::has_snapshots(self.vm());
+        self.imp().toolbar_snapshot.set_visible(has_snapshots);
         let imp = self.imp();
         self.sync();
         self.follow_save();

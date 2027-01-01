@@ -200,7 +200,11 @@ fn icon_of(action: &str) -> &'static str {
         }
         "vm.apply" => "object-select-symbolic",
         "vm.undo-change" | "vm.revert-changes" => "edit-undo-symbolic",
-        "vm.delete" | "vm.remove-device" | "logs.delete" => "user-trash-symbolic",
+        "vm.take-snapshot" | "snapshot.take" => "camera-photo-symbolic",
+        "vm.revert-to-current" | "snapshot.revert" | "snapshot.undo-delete" => "edit-undo-symbolic",
+        "snapshot.delete" | "vm.delete" | "vm.remove-device" | "logs.delete" => {
+            "user-trash-symbolic"
+        }
         "vm.add-device" | "vm.create-disk" => "list-add-symbolic",
         "vm.rename" | "vm.notes" | "vm.change-icon" => "document-edit-symbolic",
         "vm.settings" | "app.preferences" | "app.setting" | "vm.change-setting" => {

@@ -2,6 +2,11 @@
 
 Every release of Virtual Commando, newest first.
 
+## Unreleased
+
+- **Snapshots:** Save the state of a VM with Ctrl+M, with its memory if it runs, and go back to it later. The Snapshots page shows all of them as a tree with a picture of the screen for each one, or as a table. Go back to an older one and take another, and a new branch starts, while the old one stays. Before a VM goes back, the app offers to take a snapshot of the state that it is in now. A deleted snapshot can be brought back for five seconds.
+- **Screens of VMs:** The cards on Home and the connection pages show what is on the screen of each VM. A VM that is off shows what was last on it, and a suspended one still has its picture after you close the app.
+
 ## 0.2.0 (alpha) - 2027-01-01
 
 This release manages virtual networks and storage pools, and makes the sidebar, the tabs and the settings easier to use. It can't create VMs yet. The [known limits of 0.1.0](https://github.com/Mr-Tinkerer/virtual-commando/releases/tag/v0.1.0) still apply, except for networks and storage pools.

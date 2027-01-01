@@ -13,6 +13,7 @@ mod meter;
 mod notes_group;
 mod os_tile;
 mod power_buttons;
+pub mod table;
 mod vm_card;
 mod xml_view;
 
@@ -65,6 +66,27 @@ pub fn while_mapped<W: IsA<gtk::Widget>>(widget: &W, every: Duration, read: impl
             timer.remove();
         }
     });
+}
+
+/// Whether the user can see a part of it: it is not scrolled away, and the
+/// window is not hidden.
+pub fn is_on_screen(widget: &impl IsA<gtk::Widget>) -> bool {
+    let is_hidden = widget
+        .root()
+        .and_downcast::<gtk::Window>()
+        .is_none_or(|window| window.is_suspended());
+    if is_hidden || !widget.is_mapped() {
+        return false;
+    }
+    let Some(window) = widget.ancestor(gtk::ScrolledWindow::static_type()) else {
+        return true;
+    };
+    let Some(bounds) = widget.compute_bounds(&window) else {
+        return false;
+    };
+    let (width, height) = (window.width() as f32, window.height() as f32);
+    let visible = gtk::graphene::Rect::new(0.0, 0.0, width, height);
+    visible.intersection(&bounds).is_some()
 }
 
 /// Lets a dropdown of texts cut off the chosen one where it has no room. By

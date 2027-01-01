@@ -74,6 +74,23 @@ template $VcVmDetails: Adw.Bin {
                 ]
               }
 
+              Adw.ActionRow snapshot_row {
+                title: _("Current Snapshot");
+
+                [suffix]
+                Button {
+                  label: _("_Manage");
+                  use-underline: true;
+                  tooltip-text: _("Show the snapshots");
+                  valign: center;
+                  action-name: "vm.snapshots";
+                }
+
+                styles [
+                  "property",
+                ]
+              }
+
               $VcAddressRow address_row {}
 
               Adw.ActionRow agent_row {

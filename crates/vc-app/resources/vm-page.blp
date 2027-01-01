@@ -32,11 +32,7 @@ template $VcVmPage: Adw.Bin {
         title: _("Snapshots");
         icon-name: "camera-photo-symbolic";
 
-        child: Adw.StatusPage {
-          icon-name: "camera-photo-symbolic";
-          title: _("No Snapshots Yet");
-          description: _("This version can't show or take snapshots.");
-        };
+        child: $VcSnapshotsPage snapshots {};
       }
     };
 

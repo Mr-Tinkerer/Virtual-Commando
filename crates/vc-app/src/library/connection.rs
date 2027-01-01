@@ -4,6 +4,7 @@
 //! A connection in the sidebar, and the task that keeps its VMs up to date.
 
 use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -16,7 +17,8 @@ use virtual_commando_core::{
     ProviderId, ProviderRegistry, Uri, VcError, VmId, VmSummary,
 };
 
-use super::{ActivityLog, Status, VcVm, items, pictures};
+use super::pictures::{self, Kind};
+use super::{ActivityLog, Status, VcVm, items};
 use crate::logging::steps;
 
 const FIRST_RETRY: Duration = Duration::from_secs(1);
@@ -55,6 +57,9 @@ mod imp {
         pub(super) host: RefCell<HostInfo>,
         pub(super) cpu_load: Cell<Option<f64>>,
         pub(super) reading_host: Cell<bool>,
+        /// The VMs whose screens somebody wants to see, oldest first.
+        pub(super) screens: RefCell<VecDeque<glib::WeakRef<VcVm>>>,
+        pub(super) reading_screens: Cell<bool>,
     }
 
     impl Default for VcConnection {
@@ -72,6 +77,8 @@ mod imp {
                 host: RefCell::default(),
                 cpu_load: Cell::default(),
                 reading_host: Cell::default(),
+                screens: RefCell::default(),
+                reading_screens: Cell::default(),
             }
         }
     }
@@ -357,7 +364,9 @@ impl VcConnection {
                 let mut vms: Vec<VcVm> = items(self.vms());
                 vms.retain(|vm| vm.status() == Status::Suspended);
                 let suspended: Vec<VmId> = vms.iter().map(VcVm::id).collect();
-                pictures::forget_others(self.uri(), &suspended);
+                pictures::forget_others(Kind::Suspended, self.uri(), &suspended);
+                let all: Vec<_> = items(self.vms()).iter().map(VcVm::id).collect();
+                pictures::forget_others(Kind::Last, self.uri(), &all);
                 self.read_host();
             }
             ModelUpdate::ConnectionLost(error) => {
@@ -390,7 +399,8 @@ impl VcConnection {
         };
         let new = Status::of(&summary);
         let old = Status::of(&vm.update(summary));
-        if old != new && self.state() == ConnectionState::Connected {
+        let is_news = old != new && !vm.is_at_snapshot();
+        if is_news && self.state() == ConnectionState::Connected {
             let activity = self.imp().activity.get().expect("set by new()");
             activity.status_changed(self.uri(), &vm.display_name(), old, new);
         }
@@ -402,7 +412,7 @@ impl VcConnection {
             return;
         };
         self.vms().remove(position);
-        pictures::forget(self.uri(), id);
+        pictures::forget_vm(self.uri(), id);
         let text = gettext("{vm} removed").replace("{vm}", &vm.display_name());
         self.log("list-remove-symbolic", &text);
         vm.emit_removed();
@@ -410,7 +420,7 @@ impl VcConnection {
     }
 
     /// Leaves out the first list, and what happened while disconnected.
-    fn log(&self, icon: &'static str, text: &str) {
+    pub fn log(&self, icon: &'static str, text: &str) {
         if self.state() == ConnectionState::Connected {
             let activity = self.imp().activity.get().expect("set by new()");
             activity.add(self.uri(), icon, text.into());
@@ -468,6 +478,29 @@ impl VcConnection {
                 if let Ok(host) = result {
                     this.set_host(host);
                 }
+            }
+        ));
+    }
+
+    /// Reads the screen of `vm` when it has its turn. One at a time, so that
+    /// many VMs or a slow one don't hold up what the user wants to do.
+    pub(super) fn read_screen_of(&self, vm: &VcVm) {
+        let imp = self.imp();
+        imp.screens.borrow_mut().push_back(vm.downgrade());
+        if imp.reading_screens.replace(true) {
+            return;
+        }
+        glib::spawn_future_local(glib::clone!(
+            #[weak(rename_to = this)]
+            self,
+            async move {
+                let next = || this.imp().screens.borrow_mut().pop_front();
+                while let Some(vm) = next() {
+                    if let Some(vm) = vm.upgrade() {
+                        vm.read_screen_now().await;
+                    }
+                }
+                this.imp().reading_screens.set(false);
             }
         ));
     }

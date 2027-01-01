@@ -26,7 +26,7 @@ fn app_with_vm(state: VmState, capabilities: Capabilities) -> (App, VcVm) {
     (app, vm)
 }
 
-fn answer(app: &App, response: &str) {
+pub fn answer(app: &App, response: &str) {
     let dialog = app.dialog().and_downcast::<adw::AlertDialog>();
     let dialog = dialog.expect("a question");
     // What a click on the button does.
@@ -595,7 +595,13 @@ fn only_what_can_be_deleted_offers_it() {
     let menu = || entries(&vm_actions::menu(&vm, &app.view, true));
     assert_eq!(
         menu(),
-        ["Settings", "Move to Folder", "Change Icon…", "Show Logs"]
+        [
+            "Settings",
+            "Take Snapshot…",
+            "Move to Folder",
+            "Change Icon…",
+            "Show Logs"
+        ]
     );
     assert!(!app.vm_action("delete").is_enabled());
     app.host.set_capabilities(FakeProvider::full_capabilities());
@@ -604,6 +610,7 @@ fn only_what_can_be_deleted_offers_it() {
         menu()
             == [
                 "Settings",
+                "Take Snapshot…",
                 "Rename…",
                 "Move to Folder",
                 "Change Icon…",
@@ -614,6 +621,7 @@ fn only_what_can_be_deleted_offers_it() {
     app.host.change_vm(&vm.id(), |vm| vm.persistent = false);
     let kept = [
         "Settings",
+        "Take Snapshot…",
         "Rename…",
         "Move to Folder",
         "Change Icon…",

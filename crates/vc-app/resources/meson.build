@@ -20,6 +20,7 @@ blueprint_names = [
   'sidebar-row',
   'sidebar',
   'vm-card',
+  'snapshots-page',
   'vm-details',
   'vm-page',
   'xml-view',

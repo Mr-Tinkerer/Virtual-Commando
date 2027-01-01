@@ -6,7 +6,7 @@
 
 This document turns the **P1 (Phase 1)** rows of doc 02 into an ordered list of milestones. Each milestone says what it builds, which crates it touches, which mockups it implements, how it is tested, and when it counts as done. The last section maps every P1 row in doc 02 to its milestone, so nothing falls through.
 
-**M0 to M8 are done (2026-12-28).** M9 is next.
+**M0 to M8 (2026-12-28) and M10 (2027-01-01) are done.** M9 is next.
 
 ---
 
@@ -301,7 +301,7 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 
 **Done 2026-12-28,** except for the checks with real guests below. What later milestones need to know:
 
-- **The pages** are in `vc-app/src/providers/libvirt/objects/`. `ProviderUi::networks_page` and `storage_page` return an `ObjectPage`: the content and what goes into the header bar. `table.rs` is a table for things that are read again and again, with rows below others and columns that the user can resize and hide, and `FormDialog` is a small form with a check while typing.
+- **The pages** are in `vc-app/src/providers/libvirt/objects/`. `ProviderUi::networks_page` and `storage_page` return an `ObjectPage`: the content and what goes into the header bar. `widgets/table.rs` is a table for things that are read again and again, with rows below others and columns that the user can resize and hide, and `FormDialog` is a small form with a check while typing.
 - **For the wizard (M9),** `LibvirtConnection` has `networks()`, `storage_pools()`, `create_volume()` and `free_subnet()`.
 - **The settings of a network are a draft until Apply,** in a dialog like the one of a VM (`network_editor.rs`). libvirt only takes over DHCP ranges and static leases while a network runs. Everything else is listed as waiting for a restart, and can be undone. `review.rs` has the list for both dialogs.
 - **Moving a volume to another pool** (`move_volume.rs`) works like renaming the files of a VM, and changes the paths in all VMs, snapshots and overlays that use it.
@@ -352,6 +352,18 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 **Exit:** flow 4.1 in under a minute from Home to a booting installer, for each test ISO, with UEFI and TPM where recommended. One click on the first-run page gives the VMs their logos, and the packages contain none. Credits names everything the app links, runs or shows from others.
 
 ### M10 · Snapshots and Home thumbnails
+
+**Done 2027-01-01,** except for the checks on a real machine below. What later milestones need to know:
+
+- **`Connection::snapshots()`** returns the `SnapshotOps` of a provider, or `None`. libvirt has no events for snapshots, so the page reads them again every 5 seconds while it shows, and after everything that the app does with them.
+- **The title and the name of a snapshot differ.** QEMU refuses names with spaces or special characters while a VM runs (doc 04 §4.1). So libvirt gets a plain name made from the title, and the title is the first line of the description. Everything that works with a snapshot needs the name, and the user sees the title.
+- **`snapshot_actions.rs`** has the dialogs for taking, reverting and deleting. A deletion first only hides the snapshot (`library/snapshots.rs`), and happens when the toast with Undo goes away, or before the next thing that the app does with the snapshots of that VM. If the app closes before that, the snapshot stays.
+- **The size** in the side panel and the table is that of the saved memory. Nobody knows what the disks take up for a snapshot, because they share their data.
+- **The tree** (`snapshots_page/`) has a layout without widgets, `layout.rs`, and a widget that places a card for each snapshot, so that the keyboard and screen readers find them.
+- **The screens** on the cards come from `VcVm::screen()`. The app reads them one at a time for each host, only for cards that the user can see, and `library/pictures.rs` stores them.
+- **For the wizard (M9):** a running VM whose UEFI settings are in a raw file can't have a snapshot. Choose the qcow2 format for them where the firmware offers it, as Fedora's does.
+
+**Still to check on a real machine:** snapshots with memory on KVM, with a large guest, and of a VM with UEFI and a TPM.
 
 **Builds:** the Snapshots view (doc 03 §3.5), `SnapshotOps` in `vc-libvirt`, and the thumbnails on the VM cards of Home and the connection view (doc 03 §3.1, §3.1b). Mockups: 07, 07-dark, 01, 01-dark, 01c.
 

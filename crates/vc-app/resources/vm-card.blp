@@ -15,14 +15,30 @@ template $VcVmCard: Adw.Bin {
         orientation: vertical;
 
         Overlay {
-          child: $VcOsTile tile {
-            height-request: 120;
+          styles [
+            "vm-screen",
+          ]
 
-            styles [
-              "large",
-              "vm-screen",
-            ]
+          child: Box {
+            height-request: 140;
+
+            $VcOsTile tile {
+              hexpand: true;
+
+              styles [
+                "large",
+              ]
+            }
           };
+
+          // The size of the picture must not change that of the card.
+          [overlay]
+          Picture screen {
+            content-fit: cover;
+            visible: false;
+            // What is on it is only in the picture.
+            accessible-role: presentation;
+          }
 
           [overlay]
           Label pill {
@@ -38,34 +54,44 @@ template $VcVmCard: Adw.Bin {
         }
 
         Box {
-          orientation: vertical;
+          spacing: 10;
           margin-start: 12;
           margin-end: 12;
           margin-top: 10;
           margin-bottom: 10;
 
-          Label name {
-            xalign: 0;
-            ellipsize: end;
-            max-width-chars: 22;
-
-            styles [
-              "heading",
-            ]
+          $VcOsTile small_tile {
+            visible: false;
+            valign: center;
           }
 
-          // The widest card sets the number of columns, so this line gives all
-          // cards the same width, whatever their texts are.
-          Label hardware {
-            xalign: 0;
-            ellipsize: end;
-            width-chars: 30;
-            max-width-chars: 30;
+          Box {
+            orientation: vertical;
+            hexpand: true;
 
-            styles [
-              "caption",
-              "dimmed",
-            ]
+            Label name {
+              xalign: 0;
+              ellipsize: end;
+              max-width-chars: 22;
+
+              styles [
+                "heading",
+              ]
+            }
+
+            // The widest card sets the number of columns, so this line gives all
+            // cards the same width, whatever their texts are.
+            Label hardware {
+              xalign: 0;
+              ellipsize: end;
+              width-chars: 30;
+              max-width-chars: 30;
+
+              styles [
+                "caption",
+                "dimmed",
+              ]
+            }
           }
         }
       };

@@ -230,8 +230,8 @@ For a VM that is shut off, the performance column is replaced by "Last run" info
 
 - **Tree view** (default) draws snapshots left to right as thumbnail cards linked by curves, like Workstation's Snapshot Manager. The path from the root to "You are here" is drawn in the accent color; other branches are grey. A List view toggle shows the same data as a sortable table.
 - **"You are here"** is a dashed node after the snapshot the VM is currently based on. Reverting to another snapshot moves it there and the next snapshot starts a new branch (doc 02, §7 "Branching snapshots").
-- **Side panel** for the selected snapshot: screenshot, name, date, size, pills (with memory / disk-only, internal / external, child count), editable description, and actions: Revert (suggested), Clone to New VM… (linked or full, P2), Export…, Delete… (asks whether to delete just this snapshot or its children too).
-- **Unsaved state guard:** if the VM has changed since the last snapshot, Revert asks: "Take a snapshot of the current state first?" with Snapshot and Revert / Revert Without Saving / Cancel.
+- **Side panel** for the selected snapshot: screenshot, name, date, size, pills (with memory / disk-only, internal / external, child count), description (editing it is P2), and actions: Revert (suggested), Show XML, Clone to New VM… (linked or full, P2), Export… (P2), Delete… (asks whether to delete just this snapshot or its children too, if it has any). The size is that of the saved memory.
+- **Unsaved state guard:** Revert asks: "Take a snapshot of the current state first?" with Snapshot and Revert / Revert Without Saving / Cancel. It always asks, because nobody can tell whether the VM has changed since its last snapshot. The question can be turned off in it and in the preferences.
 - Pan with drag, zoom with Ctrl+scroll or the zoom buttons, "Fit" to see the whole tree.
 
 ### 3.6 Create VM wizard
@@ -450,7 +450,7 @@ Where it makes sense these match VMware Workstation (Ctrl+B, Ctrl+M, Ctrl+D, Ctr
 
 ## 7. Adaptive layout, dark mode and accessibility
 
-- **Widths:** above 1200 px everything is as shown. Between 900 and 1200 px the Details view drops to two columns and the Snapshots side panel becomes a bottom sheet. Below 900 px the sidebar becomes an overlay with a toggle button in the header, and the view switcher moves to a bottom `AdwViewSwitcherBar`.
+- **Widths:** above 1200 px everything is as shown. Between 900 and 1200 px the Details view drops to two columns and the Snapshots side panel moves below the tree, without its picture. Below 900 px the sidebar becomes an overlay with a toggle button in the header, and the view switcher moves to a bottom `AdwViewSwitcherBar`.
 - **Below 450 px,** the header has to fit into the smallest window (360 px) next to three window buttons. The title of a VM tab goes, because the tab has the name too. In a detached window, which has no tab bar for a single tab, the title stays, and VM Settings and Move Back to Main Window are only in the "⋮" menu. On the Logs page, the title goes and Save Report moves into the menu. No action may be lost.
 - **Dark mode** follows the system style (`AdwStyleManager`), with an override in Preferences. The console backdrop is always near-black. All colors come from libadwaita named colors, so the user's accent color is respected; state colors use the libadwaita success/warning/error colors.
 - **Accessibility:** every icon-only button has a tooltip and an accessible label; state is never shown by color alone (dots come with text in rows, pills have words); the snapshot tree is keyboard navigable (arrow keys move between nodes, Enter reverts after confirmation) and has the List view as a fully accessible alternative.
