@@ -1522,8 +1522,11 @@ name = "virtual-commando-libvirt"
 version = "0.2.0"
 dependencies = [
  "async-channel",
+ "futures",
  "gettext-rs",
+ "gio",
  "libc",
+ "libosinfo",
  "tracing",
  "tracing-subscriber",
  "virt",

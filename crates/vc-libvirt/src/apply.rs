@@ -664,7 +664,10 @@ fn change_live(domain: &Domain, before: &DomainDef, after: &DomainDef) -> Result
 }
 
 /// All or none of them.
-fn create_volumes(connect: &Connect, edit: &DomainEdit) -> Result<Vec<StorageVol>, VcError> {
+pub(crate) fn create_volumes(
+    connect: &Connect,
+    edit: &DomainEdit,
+) -> Result<Vec<StorageVol>, VcError> {
     let mut created = Vec::new();
     for volume in edit.new_volumes() {
         match create_volume(connect, volume) {
@@ -699,7 +702,7 @@ fn create_volume(connect: &Connect, volume: &NewVolume) -> Result<StorageVol, Vc
 }
 
 /// Only for volumes that this call created, so that nothing is in them.
-fn delete_volumes(volumes: &[StorageVol]) {
+pub(crate) fn delete_volumes(volumes: &[StorageVol]) {
     for volume in volumes {
         if let Err(error) = volume.delete(0) {
             tracing::warn!("Could not delete an unused disk image: {error}");
@@ -765,12 +768,27 @@ fn store(
         }
         return Ok(());
     }
+    let stored = define(connect, wanted, changes, validate)?;
+    let result = use_new_nvram(connect, &stored, current, wanted);
+    if result.is_err() {
+        // All or nothing. It worked with these before.
+        let _ = connect.define_domain_xml_flags(&current.xml(), 0);
+    }
+    result
+}
+
+fn define(
+    connect: &Connect,
+    wanted: &DomainDef,
+    changes: &[Change],
+    validate: bool,
+) -> Result<Domain, VcError> {
     let flags = if validate {
         sys::VIR_DOMAIN_DEFINE_VALIDATE
     } else {
         0
     };
-    let stored = connect
+    connect
         .define_domain_xml_flags(&wanted.xml(), flags)
         .map_err(|error| {
             use ErrorNumber as E;
@@ -793,11 +811,29 @@ fn store(
                     .map_or_else(|| from_virt(&error), |new| new.with_detail(detail(&error))),
                 _ => from_virt(&error),
             }
-        })?;
-    let result = use_new_nvram(connect, &stored, current, wanted);
-    if result.is_err() {
-        // All or nothing. It worked with these before.
-        let _ = connect.define_domain_xml_flags(&current.xml(), 0);
+        })
+}
+
+/// Stores a VM that does not exist yet, or nothing.
+pub(crate) fn define_new(
+    connect: &Connect,
+    wanted: &DomainDef,
+    validate: bool,
+) -> Result<(), VcError> {
+    // As if all of it was changed, so that the errors can say what is wrong.
+    let firmware = Change {
+        item: Item::Setting("os".into()),
+        values: Vec::new(),
+    };
+    let stored = define(connect, wanted, &[firmware], validate)?;
+    let name = wanted.name().unwrap_or_default();
+    let empty = Element::new("domain").with("name", name).to_string();
+    let empty = DomainDef::parse(empty).map_err(|error| VcError::internal(error.to_string()))?;
+    let result = use_new_nvram(connect, &stored, &empty, wanted);
+    if result.is_err()
+        && let Err(error) = stored.undefine_flags(sys::VIR_DOMAIN_UNDEFINE_KEEP_NVRAM)
+    {
+        tracing::warn!("Could not remove the definition of a new VM: {error}");
     }
     result
 }

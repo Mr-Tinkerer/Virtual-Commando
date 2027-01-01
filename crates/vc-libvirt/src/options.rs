@@ -105,7 +105,6 @@ pub struct DiskSize {
 pub fn read(connect: &Connect, id: &VmId) -> Result<HostOptions, VcError> {
     let domain = lookup(connect, id).map_err(|error| from_virt(&error))?;
     let definition = definition(&domain, 0)?;
-    let text = |result: Option<&str>| result.map(str::to_owned);
     let capabilities = connect.domain_capabilities(
         definition.element().get("devices/emulator"),
         definition.architecture(),
@@ -114,6 +113,16 @@ pub fn read(connect: &Connect, id: &VmId) -> Result<HostOptions, VcError> {
         0,
     );
     let capabilities = or_default("the kinds of devices", capabilities.map(Some));
+    let capabilities = capabilities.and_then(|xml| DomainCapabilities::parse(&xml).ok());
+    Ok(with_capabilities(connect, capabilities))
+}
+
+/// Everything else does not depend on the kind of VM.
+pub fn with_capabilities(
+    connect: &Connect,
+    capabilities: Option<DomainCapabilities>,
+) -> HostOptions {
+    let text = |result: Option<&str>| result.map(str::to_owned);
     let node = connect.node_info().ok();
     let networks = or_default("the networks", networks(connect));
     let bridges = or_default("the bridges", bridges(connect));
@@ -121,8 +130,8 @@ pub fn read(connect: &Connect, id: &VmId) -> Result<HostOptions, VcError> {
         .iter()
         .filter_map(|(_, bridge)| text(bridge.as_deref()))
         .collect();
-    Ok(HostOptions {
-        capabilities: capabilities.and_then(|xml| DomainCapabilities::parse(&xml).ok()),
+    HostOptions {
+        capabilities,
         cpu_threads: node.as_ref().map(|node| node.cpus),
         memory: node.map(|node| node.memory * 1024),
         networks: networks.into_iter().map(|(network, _)| network).collect(),
@@ -134,7 +143,7 @@ pub fn read(connect: &Connect, id: &VmId) -> Result<HostOptions, VcError> {
         usb_devices: or_default("the USB devices", usb_devices(connect)),
         graphics_cards: or_default("the graphics cards", graphics_cards(connect)),
         addresses: addresses(connect),
-    })
+    }
 }
 
 /// A part of libvirt can be missing without the rest being useless.

@@ -601,6 +601,21 @@ pub fn random_serial() -> String {
     format!("{:016X}", random())
 }
 
+/// A new UUID for a VM.
+pub fn random_uuid() -> String {
+    // The bits that say that it is random (version 4).
+    let first = random() & !0xf000 | 0x4000;
+    let second = random() & !(0b11 << 62) | 0b10 << 62;
+    format!(
+        "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
+        first >> 32,
+        first >> 16 & 0xffff,
+        first & 0xffff,
+        second >> 48,
+        second & 0xffff_ffff_ffff
+    )
+}
+
 /// A new address in the range that QEMU uses.
 pub fn random_mac() -> String {
     let random = random().to_ne_bytes();

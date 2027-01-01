@@ -12,12 +12,14 @@ mod command;
 mod connection;
 mod console;
 pub mod crash_report;
+mod create;
 mod delete;
 mod domain;
 mod error;
 mod event_loop;
 mod events;
 mod host;
+mod image_access;
 mod image_format;
 mod manage;
 mod move_volume;
@@ -25,6 +27,7 @@ mod networks;
 mod object_error;
 mod open;
 mod options;
+pub mod osinfo;
 mod outside;
 mod past;
 mod private_names;
@@ -46,6 +49,7 @@ pub use apply::{ApplyReport, DomainEdit, NewVolume, Outcome, can_hot_plug};
 pub use connection::LibvirtConnection;
 pub use domain::DomainState;
 pub use error::{FIX_JOIN_GROUP, FIX_SETTINGS, FIX_START_SERVICE};
+pub use image_access::BlockedFolders;
 pub use networks::{
     Lease, NetworkState, add_subnet, clone_network, is_same_network, is_static, move_subnet,
     new_network,

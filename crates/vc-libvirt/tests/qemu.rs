@@ -3300,3 +3300,65 @@ fn new_volumes_can_be_based_on_others_or_full() {
     block_on(libvirt.delete_pool(&uuid)).unwrap();
     std::fs::remove_dir_all(&folder).unwrap();
 }
+
+/// Made in the way of the wizard, for each kind of firmware.
+#[test]
+#[ignore = "needs QEMU"]
+fn a_new_vm_starts_and_goes_again() {
+    let (connection, mut model) = connect();
+    let libvirt: &LibvirtConnection = connection.as_any().downcast_ref().unwrap();
+    let options = block_on(libvirt.new_vm_options()).unwrap();
+    let host = options.capabilities.expect("the capabilities");
+    let images = Images::new();
+    let windows = OsSupport {
+        is_windows: true,
+        ..OsSupport::unknown()
+    };
+    let old = OsSupport {
+        q35: false,
+        ..OsSupport::unknown()
+    };
+    let linux = OsSupport {
+        virtio_disk: true,
+        virtio_network: true,
+        virtio_graphics: true,
+        virtio_rng: true,
+        ..OsSupport::unknown()
+    };
+    for (os, firmware, tpm) in [
+        (windows, Firmware::Uefi { secure_boot: true }, true),
+        (linux, Firmware::Uefi { secure_boot: false }, false),
+        (old, Firmware::Bios, false),
+    ] {
+        let disk = images.file("new");
+        let new = NewVm {
+            name: NAME.into(),
+            title: None,
+            os,
+            vcpus: 2,
+            memory: 256 << 20,
+            firmware,
+            tpm,
+            disk: Some(NewDisk {
+                source: disk,
+                format: DiskFormat::Raw,
+                discard: true,
+            }),
+            cdrom: None,
+            network: Some(NicSource::User(UserBackend::Slirp)),
+        };
+        let edit = DomainEdit::for_new_vm(new.definition(&host));
+        let id = block_on(libvirt.create_vm(edit)).unwrap();
+        let connect = Connect::open(Some(uri().as_str())).unwrap();
+        let vm = TestVm(connect.lookup_domain_by_name(NAME).unwrap());
+        assert_eq!(vm.id(), id);
+        model.wait_for("the new VM", |model, _| model.vms.contains_key(&id));
+        // The app made it, so nobody else changed it.
+        let state = model.vms[&id].data.get::<DomainState>().unwrap();
+        assert!(state.known.is_none() || state.known == state.inactive);
+        block_on(connection.power(&id, PowerAction::Start)).unwrap();
+        model.wait_for_state(&id, VmState::Running);
+        drop(vm);
+        model.wait_for("the end", |model, _| !model.vms.contains_key(&id));
+    }
+}

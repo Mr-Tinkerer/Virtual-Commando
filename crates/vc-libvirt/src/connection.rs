@@ -183,7 +183,7 @@ impl LibvirtConnection {
     /// Runs `work` on a worker, when nothing else changes this VM, because that
     /// reads its definition first. Reads the VM again afterwards, because not
     /// every change has an event.
-    fn change<T: Send + 'static>(
+    pub(crate) fn change<T: Send + 'static>(
         &self,
         name: &'static str,
         vm: &VmId,

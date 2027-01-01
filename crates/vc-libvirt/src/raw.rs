@@ -210,3 +210,29 @@ pub fn is_writable(path: &std::path::Path) -> bool {
     // SAFETY: the text ends with a zero, and `access` only reads it.
     unsafe { libc::access(path.as_ptr(), libc::W_OK) == 0 }
 }
+
+/// The ID of the user of this app.
+pub fn own_user() -> u32 {
+    // SAFETY: it only returns a number.
+    unsafe { libc::geteuid() }
+}
+
+/// The value of the attribute with the access list of a file. `None` when it
+/// has none.
+pub fn access_list(path: &std::path::Path) -> Option<Vec<u8>> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut value = vec![0_u8; 4096];
+    // SAFETY: both texts end with a zero, and it writes at most the length of
+    // `value`.
+    let length = unsafe {
+        libc::getxattr(
+            path.as_ptr(),
+            c"system.posix_acl_access".as_ptr(),
+            value.as_mut_ptr().cast(),
+            value.len(),
+        )
+    };
+    value.truncate(usize::try_from(length).ok()?);
+    Some(value)
+}
