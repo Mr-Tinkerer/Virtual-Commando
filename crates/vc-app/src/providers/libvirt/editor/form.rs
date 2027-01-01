@@ -16,6 +16,7 @@ use gtk::glib;
 use virtual_commando_libvirt::DomainEdit;
 use virtual_commando_xml::{Change, DeviceRef, DomainDef, Element, Item};
 
+use super::changes::is_about_console;
 use super::changes::touches_boot_order;
 use super::{Mark, VcHardwareEditor};
 use crate::logging::steps::{self, N_, Step};
@@ -29,6 +30,8 @@ pub enum Key {
     Device(DeviceRef, &'static [&'static str]),
     BootOrder,
     Vcpus,
+    /// The console that the user chose, and the display that it needs.
+    Console,
     /// The new size of the disk at this place.
     DiskSize(DeviceRef),
 }
@@ -44,6 +47,7 @@ impl Key {
             })
         };
         changes.iter().any(|change| match (self, &change.item) {
+            (Self::Console, _) => is_about_console(change, definition),
             (Self::None, _) => false,
             (Self::Setting(name, paths), Item::Setting(other)) => {
                 name == other && touches(change, paths)

@@ -5,6 +5,7 @@
 //! virtual one of `xvfb-run`, and the blueprint compiler.
 
 mod console;
+mod console_backend;
 mod crash;
 mod detached;
 mod header;
@@ -161,12 +162,16 @@ struct App {
 impl App {
     /// With a connection that is not open yet.
     fn new(capabilities: Capabilities) -> Self {
+        Self::at(URI, capabilities)
+    }
+
+    fn at(uri: &str, capabilities: Capabilities) -> Self {
         let provider = FakeProvider::new(capabilities);
         let host = Arc::clone(provider.connection());
         let mut registry = ProviderRegistry::new();
         registry.register(Arc::new(provider));
         let library = Rc::new(Library::new(registry));
-        let connection = library.add(Uri::parse(URI).unwrap());
+        let connection = library.add(Uri::parse(uri).unwrap());
         let view = VcMainView::new(Rc::clone(&library));
         let window = APPLICATION.with(|app| window::new(app, &view));
         window.present();

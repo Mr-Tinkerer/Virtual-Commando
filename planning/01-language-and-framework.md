@@ -102,15 +102,15 @@ Checked against the libmks (Beta) source (main branch, last commit 2026-09-09, v
 
 **libmks (Beta) stability (checked 2026-12-21):** 0.1.5 was tagged 2023-09-14. The project was nearly idle from 2024-01 to 2026-05, then got about 50 commits from May to September 2026, mostly from its original author (Christian Hergert) and Bilal Elmoussaoui, a gtk-rs maintainer. Clipboard and audio landed on 2026-05-31, and fixes followed through 2026-09-09, including a use-after-free fix in speaker teardown. The version is now `1.0.alpha`, with no release date. The core display and input code is the oldest and most tested part. Clipboard and audio are about six months old. GNOME Boxes' GTK4/libmks port was shown as a 51 beta, but its stable 50.2 release (2026-12-09) still uses SPICE.
 
-**Plan:** pin libmks (Beta) to a known-good commit from main (as a Meson subproject) instead of waiting for a release. Keep all libmks (Beta) calls inside the `ConsoleView` backend so API changes before 1.0 only touch one module. Re-check for a 1.0 tag before we reach the console milestone. SPICE stays as the fallback.
+**Plan:** pin libmks (Beta) to a known-good commit from main (a Meson wrap in `subprojects/`) instead of waiting for a release. Keep all libmks (Beta) calls inside the `ConsoleView` backend so API changes before 1.0 only touch one module. Re-check for a 1.0 tag before we reach the console milestone. SPICE stays as the fallback.
 
 **Requirement: manual console backend switch (requested 2026-12-21).** Users must be able to pick libmks (Beta) or SPICE themselves.
 
-- **Preferences > Console > Default backend for local VMs:** `SPICE (compatible)` (default) or `libmks (Beta)`.
-- **VM Settings > Display > Console backend:** `Use default`, `SPICE` or `libmks (Beta)`. This overrides the global setting for one VM.
+- **Preferences > Console > Console Type:** `Compatible (SPICE)` (default) or `Fast · libmks (Beta)`, for all local VMs.
+- **VM Settings > Display > Console type:** the app's default, `Compatible (SPICE)` or `Fast · libmks (Beta)`. This overrides the global setting for one VM.
 - Remote connections always use SPICE, and the option is shown greyed out with a note explaining why.
-- Turning on libmks (Beta) adds a `<graphics type='dbus'>` device next to the VM's SPICE one, so it applies the next time the VM starts. If the VM is running, the setting shows "Applies after the VM restarts" and offers a Restart button. **Checked in M0 (2026-12-21): both devices work at the same time,** so after that restart, switching either way is instant (doc 04 §7.2).
-- When a user tries a feature libmks (Beta) lacks (USB redirection, drag-and-drop file copy, smartcard), the UI tells them and offers a one-click "Switch this VM to SPICE".
+- Turning on libmks (Beta) adds a `<graphics type='dbus'>` device next to the VM's SPICE one, so it applies the next time the VM starts. If the VM is running, the change waits for a shutdown like any other one in the hardware editor. **Checked in M0 (2026-12-21): both devices work at the same time,** so after that restart, switching either way is instant (doc 04 §7.2).
+- When a user tries a feature libmks (Beta) lacks (USB redirection, drag-and-drop file copy, smartcard), the UI tells them and offers a one-click "Switch this VM to SPICE". This comes with those features, because the app has none of them yet.
 
 ## Sources
 

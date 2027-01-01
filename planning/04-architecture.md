@@ -63,6 +63,7 @@ This document covers how the code is organised before any of it is written: how 
 virtual-commando/
 ├── Cargo.toml                 # [workspace]
 ├── meson.build                # builds the app, resources, translations, desktop files
+├── subprojects/               # pinned libmks (Beta) and libdex, downloaded while building
 ├── crates/
 │   ├── vc-xml/                # crate: virtual-commando-xml
 │   ├── vc-core/               # crate: virtual-commando-core (generic, provider contract)
@@ -71,7 +72,7 @@ virtual-commando/
 │   └── vc-app/                # crate + binary: virtual-commando
 │                              # future: vc-pve/ (Proxmox VE provider), …
 ├── bindings/
-│   ├── libmks/  libmks-sys/   # generated with gir from Mks-1.gir
+│   ├── libmks/  libmks-sys/   # generated with gir from Mks-1.gir, not in the workspace
 │   └── libosinfo/ libosinfo-sys/  # generated with gir from Libosinfo-1.0.gir
 ├── data/                      # .desktop, metainfo, icons, GSettings schema, MIME types
 ├── po/                        # translations
@@ -510,7 +511,16 @@ The app reads `features` to show or hide menu items. That is how "USB redirectio
 - **It needs a newer system than the rest of the app:** GTK 4.20 and libdex 1.2, including libdex's `gdbus_codegen_extension`, which Ubuntu 26.10's package leaves out. That makes it an **optional build feature**, off on Debian 13 (see 10.1).
 - `gir` can generate the bindings: the introspection data builds with `-Dintrospection=enabled`.
 
-**A VM can have both consoles at once.** With `spice` and `dbus` graphics on one VM, in either order, both windows showed the same screen at the same time. So turning on libmks (Beta) adds the D-Bus device next to SPICE and doesn't replace it. That first change needs a VM restart, and switching is instant from then on. VMs that never use libmks (Beta) stay SPICE-only. Two things to check in M12: both devices with OpenGL turned on, and clipboard sharing, because the two consoles use different guest channels for it.
+**A VM can have both consoles at once.** With `spice` and `dbus` graphics on one VM, in either order, both windows showed the same screen at the same time. So turning on libmks (Beta) adds the D-Bus device next to SPICE and doesn't replace it. That first change needs a VM restart, and switching is instant from then on. VMs that never use libmks (Beta) stay SPICE-only.
+
+**What M12 does with that:**
+
+- **`MksConsole` is a `ConsoleViewImpl` like `SpiceConsole`.** libmks only brings the D-Bus session, the picture (an `MksPaintable`) and the input calls. The widget that libmks has for this isn't used, because the base class already captures the input, scales the picture and sends the keys.
+- **The console that opens** is the one of the VM's own setting (`<app><console>` in our metadata), or else the one in Preferences. A VM without a D-Bus display, a remote VM and a build without libmks get SPICE (`console/backend.rs`).
+- **The display is added before a start** (`Connection::add_display`) when the default in Preferences is libmks (Beta). Suspended and temporary VMs are left alone, and a host without `dbus` among its graphics types too.
+- **Only one of the two displays can use OpenGL.** QEMU has one OpenGL context per VM and doesn't start with a second display next to it. For a VM whose display uses OpenGL, the editor changes the kind of that display instead of adding one, and the default in Preferences leaves it on SPICE.
+- **Clipboard and sound are P2.** With both displays, the sound stays with SPICE, because libvirt connects a guest's sound card to one of them only.
+- **Link our own libdex and libmks.** The build script of `libmks-sys` links both statically and by name, because the linker would otherwise take a distro's older libdex.
 
 ### 7.3 Writing `SpiceConsole`
 
@@ -601,7 +611,7 @@ The provider returns a `SerialSource` (3.5): for libvirt, `vc-libvirt` opens `vi
 | Debian / Ubuntu | `.deb` via a PPA or our own apt repo | Debian 13 sets our minimum versions (below). Ubuntu support starts at 26.04 LTS. Depends on `libvirt-daemon-system`, QEMU and `qemu-system-modules-spice`, and recommends the programs for single features. |
 | Arch | `PKGBUILD` in the AUR | Depends on `qemu-desktop`, because Arch's libvirt only suggests QEMU and the app cannot run a VM without it. Programs for single features, such as `swtpm`, are optional dependencies. |
 
-Build with Meson (which calls Cargo), so packagers get the usual `meson setup && meson install`. Vendor Rust crates in release tarballs (`cargo vendor`) because distro builders run offline. libmks (Beta) is pinned to a known-good commit (doc 01) and built as a Meson subproject until distros ship 1.0.
+Build with Meson (which calls Cargo), so packagers get the usual `meson setup && meson install`. Vendor Rust crates in release tarballs (`cargo vendor`) because distro builders run offline. libmks (Beta) and libdex are pinned to known-good commits (doc 01). Until distros ship libmks 1.0, `build-aux/build-libmks.sh` builds both as static libraries, which become part of the app's binary, so the packages install no library of their own. Meson's option `libmks` turns this on wherever the dependencies are new enough, and the release tarball contains both sources.
 
 **Releases.** The version is in `Cargo.toml`, `Cargo.lock`, `meson.build`, the metainfo file and the three package recipes, and `CHANGELOG.md` has a section for it. Pushing a tag such as `v0.1.0` runs CI on it. When everything passes, `packaging/draft-release.sh` puts the packages, the release tarball with the vendored crates and their checksums into a draft release on GitHub, which a person or agent then checks and publishes. If the tag was made on GitHub's website together with a release, that release gets the files and the changelog instead.
 
@@ -619,7 +629,7 @@ Build with Meson (which calls Cargo), so packagers get the usual `meson setup &&
 | Blueprint compiler (build only) | **0.16** | 0.16.0 | 0.19.0 | not checked | not checked | not checked |
 | Rust (build only) | **1.92** | 1.85.1, too old | 1.93.1 | 1.100.1 | 1.100.1 | rolling |
 | *libmks (Beta) needs:* GTK 4.20 | optional | no | yes | yes | yes | yes |
-| *libmks (Beta) needs:* libdex 1.2 | optional | no | 1.1.0, bundle it | 1.1.0, bundle it | 1.2.0 | 1.2.1 |
+| *libmks (Beta) needs:* GLib 2.87 (for our libdex 1.2) | optional | no | yes | yes | yes | yes |
 
 - **Ubuntu 24.04 LTS isn't supported.** It has GTK 4.14, libadwaita 1.5 and libvirt 10.0.
 - **Rust 1.92 is what gtk4-rs 0.11 requires.** Our Debian 13 package has to be built with a newer Rust from rustup.

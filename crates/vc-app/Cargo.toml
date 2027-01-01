@@ -11,6 +11,10 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# The console for libmks (Beta). See build-aux/build-libmks.sh.
+libmks = ["virtual-commando-console/libmks"]
+
 [dependencies]
 adw.workspace = true
 async-channel.workspace = true

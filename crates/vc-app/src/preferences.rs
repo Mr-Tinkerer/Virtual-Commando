@@ -7,6 +7,7 @@ use gettextrs::gettext;
 use gtk::{CompositeTemplate, glib};
 use virtual_commando_console::{CaptureSettings, KeyCombo};
 
+use crate::console::backend;
 use crate::library::watch;
 use crate::{console, settings, shortcuts};
 
@@ -38,6 +39,12 @@ mod imp {
         pub ask_close: TemplateChild<adw::SwitchRow>,
         #[template_child]
         pub rename_others: TemplateChild<adw::ComboRow>,
+        #[template_child]
+        pub backend_spice: TemplateChild<gtk::CheckButton>,
+        #[template_child]
+        pub backend_libmks_row: TemplateChild<adw::ActionRow>,
+        #[template_child]
+        pub backend_libmks: TemplateChild<gtk::CheckButton>,
         #[template_child]
         pub capture_row: TemplateChild<adw::ActionRow>,
         #[template_child]
@@ -115,6 +122,7 @@ mod imp {
                 &["ask", "always", "never"],
             );
             bind_choices("console-scaling", &self.scaling, &["fit", "one-to-one"]);
+            self.obj().set_up_backend();
             self.obj().set_up_shortcuts();
         }
     }
@@ -153,6 +161,34 @@ const MOUSE_LOCK: &str = "console-mouse-lock-shortcut";
 
 #[gtk::template_callbacks]
 impl VcPreferences {
+    fn set_up_backend(&self) {
+        let imp = self.imp();
+        if !backend::is_built_in() {
+            imp.backend_libmks_row.set_sensitive(false);
+            imp.backend_libmks_row.set_subtitle(&gettext(
+                "This build of the app does not have it, because it needs GTK 4.20 or newer",
+            ));
+        }
+        let (spice, fast) = (&*imp.backend_spice, &*imp.backend_libmks);
+        spice
+            .bind_property("active", fast, "active")
+            .bidirectional()
+            .invert_boolean()
+            .sync_create()
+            .build();
+        settings::app()
+            .bind(backend::SETTING, fast, "active")
+            .mapping(|value, _| {
+                let is_fast = backend::is_built_in() && value.str() == Some("libmks");
+                Some(is_fast.to_value())
+            })
+            .set_mapping(|value, _| {
+                let is_fast = value.get::<bool>().ok()?;
+                Some(if is_fast { "libmks" } else { "spice" }.to_variant())
+            })
+            .build();
+    }
+
     fn set_up_shortcuts(&self) {
         let imp = self.imp();
         for (key, other, row) in [

@@ -50,7 +50,7 @@ fn call<T: Send + 'static>(
 
 /// Whether the files of the host are those of this computer.
 fn is_local(connection: &VcConnection) -> bool {
-    connection.uri().contains(":///")
+    connection.is_local()
 }
 
 fn toast(widget: &impl IsA<gtk::Widget>, text: &str) {

@@ -239,7 +239,7 @@ pub fn choose(
     let is_local = editor
         .vm()
         .connection()
-        .is_some_and(|connection| connection.uri().contains(":///"));
+        .is_some_and(|connection| connection.is_local());
     if is_local {
         header.pack_start(&list.browse_button());
     }

@@ -12,6 +12,7 @@ use gtk::{gdk, gio, glib};
 use virtual_commando_core::job::CancelToken;
 use virtual_commando_core::{Capabilities, ErrorKind, PowerAction, VcError, VmState};
 
+use crate::console::backend;
 use crate::detached::Place;
 use crate::group_actions::VmGroup;
 use crate::guest_wait::{GuestWait, PATIENCE};
@@ -413,15 +414,19 @@ pub fn request(
     let work = provider.map(|provider| {
         (
             vm.mark_busy_with(work(action, is_saved), busy),
-            provider.power(&vm.id(), action),
+            backend::prepare(vm, &*provider, action),
+            provider,
         )
     });
     let vm = vm.clone();
     async move {
-        let Some((busy, work)) = work else {
+        let Some((busy, preparing, provider)) = work else {
             return Err(None);
         };
-        let result = work.await;
+        if let Some(preparing) = preparing {
+            preparing.await;
+        }
+        let result = provider.power(&vm.id(), action).await;
         drop(busy);
         if let Err(error) = result {
             if vm.forced_off() != forced_off {

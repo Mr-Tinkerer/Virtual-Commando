@@ -1023,7 +1023,7 @@ fn a_display_has_its_server_settings() {
         .set_active(false);
     settle();
     setup.row::<adw::SpinRow>("Port").set_value(5907.0);
-    choose("Console type", 0);
+    choose("Display type", 0);
     let graphics = setup.device("graphics");
     assert_eq!(graphics.attribute("type"), Some("spice"));
     assert_eq!(graphics.get("listen@address"), Some("0.0.0.0"));
@@ -1044,14 +1044,14 @@ fn a_display_has_its_server_settings() {
     assert_eq!(graphics.attribute("port"), None);
 
     // libmks (Beta) has no server.
-    choose("Console type", 1);
+    choose("Display type", 1);
     let graphics = setup.device("graphics");
     assert_eq!(graphics.attribute("type"), Some("dbus"));
     assert_eq!(graphics.get("gl@enable"), Some("yes"));
     assert!(!is_visible("Listen type") && !is_visible("Password (empty for none)"));
     assert!(is_visible("OpenGL"));
 
-    choose("Console type", 0);
+    choose("Display type", 0);
     choose("Listen type", 0);
     let hosts = setup.editor.options().addresses.clone();
     assert!(!is_visible("Interface"));
@@ -1194,7 +1194,7 @@ fn a_graphics_card_only_has_the_settings_of_its_model() {
     let acceleration: adw::SwitchRow = setup.row("3D acceleration");
     assert!(!acceleration.is_sensitive());
     setup.show(Page::Device(DeviceRef::new("graphics", 0)));
-    choose(&setup.row("Console type"), "libmks (Beta)");
+    choose(&setup.row("Display type"), "libmks (Beta)");
     setup.row::<adw::SwitchRow>("OpenGL").set_active(true);
     setup.show(Page::Device(DeviceRef::new("video", 0)));
     let acceleration: adw::SwitchRow = setup.row("3D acceleration");
@@ -1884,10 +1884,10 @@ fn the_old_console_type_brings_everything_back() {
     assert!(glib::MainContext::default().block_on(setup.editor.apply()));
     setup.show(Page::Device(graphics));
     let before = setup.definition().xml();
-    choose(&setup.row("Console type"), "libmks (Beta)");
+    choose(&setup.row("Display type"), "libmks (Beta)");
     assert_ne!(setup.definition().xml(), before);
     assert_eq!(setup.device("audio").get("@type"), Some("none"));
-    choose(&setup.row("Console type"), "SPICE");
+    choose(&setup.row("Display type"), "SPICE");
     assert_eq!(setup.definition().xml(), before);
     assert!(!setup.editor.has_changes());
 }
@@ -2082,4 +2082,50 @@ fn a_change_to_the_saved_settings_from_outside_has_a_dot_too() {
     assert_eq!(editor.page_mark(&Page::Memory), Mark::OutsideWaits);
     setup.show(Page::Memory);
     assert_eq!(editor.page_mark(&Page::Memory), Mark::Waits);
+}
+
+#[gtk::test]
+fn the_console_type_brings_the_display_that_it_needs() {
+    let setup = Setup::new(None);
+    setup.show(Page::Device(DeviceRef::new("graphics", 0)));
+    let kinds = || -> Vec<String> {
+        let vm = setup.definition();
+        vm.graphics_types().into_iter().map(Into::into).collect()
+    };
+    let chosen = || setup.definition().app_data().console;
+    let apply = || assert!(glib::MainContext::default().block_on(setup.editor.apply()));
+    let before = setup.definition().xml();
+
+    let row: adw::ComboRow = setup.row("Console type");
+    assert!(choose(&row, "Fast · libmks (Beta)").contains("second display"));
+    assert_eq!(chosen().as_deref(), Some("libmks"));
+    assert_eq!(kinds(), ["vnc", "dbus"]);
+    let labels: Vec<_> = lines_of(&setup)
+        .into_iter()
+        .map(|line| line.label)
+        .collect();
+    assert_eq!(labels, ["Console type", "Added"]);
+    choose(&row, "App default");
+    assert_eq!(setup.definition().xml(), before);
+    assert!(!setup.editor.has_changes());
+
+    choose(&row, "Fast · libmks (Beta)");
+    apply();
+    choose(&setup.row("Console type"), "Compatible (SPICE)");
+    assert_eq!(chosen().as_deref(), Some("spice"));
+    assert_eq!(kinds(), ["vnc", "dbus", "spice"]);
+    apply();
+    // Now that it has both, going back only changes what the app remembers.
+    choose(&setup.row("Console type"), "Fast · libmks (Beta)");
+    assert_eq!(kinds(), ["vnc", "dbus", "spice"]);
+    assert_eq!(setup.editor.imp().unsaved.borrow().len(), 1);
+}
+
+fn lines_of(setup: &Setup) -> Vec<changes::Line> {
+    let unsaved = setup.editor.imp().unsaved.borrow().clone();
+    let read = |edit: &DomainEdit| {
+        let groups = changes::groups(edit.original(), &edit.definition, &unsaved);
+        groups.into_iter().flat_map(|group| group.lines).collect()
+    };
+    setup.editor.read(read).unwrap()
 }

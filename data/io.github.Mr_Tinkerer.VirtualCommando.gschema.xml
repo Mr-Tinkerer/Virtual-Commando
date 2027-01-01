@@ -117,6 +117,14 @@
       <default>true</default>
       <summary>Whether the VM also gets keys that the desktop would use itself, such as Alt+Tab</summary>
     </key>
+    <key name="console-backend" type="s">
+      <choices>
+        <choice value="spice"/>
+        <choice value="libmks"/>
+      </choices>
+      <default>"spice"</default>
+      <summary>What shows the VMs on this computer that have no choice of their own. libmks (Beta) needs a display of its own in the VM</summary>
+    </key>
     <key name="console-scaling" type="s">
       <choices>
         <choice value="fit"/>

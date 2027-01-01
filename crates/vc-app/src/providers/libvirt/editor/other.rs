@@ -8,23 +8,30 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
+use virtual_commando_core::ConsoleKind;
 use virtual_commando_libvirt::DomainEdit;
 use virtual_commando_xml::{
-    AccessMode, Channel, Controller, DeviceRef, Filesystem, FilesystemDriver, Graphics,
-    GraphicsType, HostDevice, HostGraphicsCard, HostUsbDevice, PCR_BANKS, Rng, RngBackend, Tpm,
-    TpmBackend, TpmModel, TpmStorage, TpmVersion, USB3_PORTS, UsbDevice, VNC_PASSWORD,
+    AccessMode, AppData, Channel, Controller, DeviceRef, DomainDef, Filesystem, FilesystemDriver,
+    Graphics, GraphicsType, HostDevice, HostGraphicsCard, HostUsbDevice, PCR_BANKS, Rng,
+    RngBackend, Tpm, TpmBackend, TpmModel, TpmStorage, TpmVersion, USB3_PORTS, UsbDevice,
+    VNC_PASSWORD,
 };
 
 use super::super::devices;
 use super::form::{self, Form, Key, get, or_default, set, set_to};
 use super::help;
 use super::{VcHardwareEditor, controller};
+use crate::console::backend;
 use crate::logging::steps;
 
 pub fn device(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
+    if place.tag == "graphics" {
+        console_type(form, editor);
+        form.group(&gettext("This Display"), "");
+        return graphics(form, editor, place);
+    }
     form.group("", "");
     match place.tag.as_str() {
-        "graphics" => graphics(form, editor, place),
         "tpm" => tpm(form, editor, place),
         "rng" => rng(form, editor, place),
         "channel" => channel(form, place),
@@ -99,6 +106,86 @@ fn is_usb(editor: &VcHardwareEditor, place: &DeviceRef) -> bool {
         .unwrap_or(false)
 }
 
+/// The console that the user chose for the VM, if it is not the app's default.
+pub fn console(domain: &DomainDef) -> Option<ConsoleKind> {
+    match domain.app_data().console.as_deref() {
+        Some(AppData::SPICE) => Some(ConsoleKind::Spice),
+        Some(AppData::LIBMKS) => Some(ConsoleKind::DBus),
+        _ => None,
+    }
+}
+
+pub fn console_name(kind: &Option<ConsoleKind>) -> String {
+    match kind {
+        None => gettext("App default"),
+        Some(ConsoleKind::DBus) => gettext("Fast · libmks (Beta)"),
+        Some(_) => gettext("Compatible (SPICE)"),
+    }
+}
+
+/// Which console shows the VM. The display that it needs comes with it, and
+/// the other one stays, so that the user can go back at once.
+fn console_type(form: &Rc<Form>, editor: &VcHardwareEditor) {
+    form.group(&gettext("Console"), "");
+    let connection = editor.vm().connection();
+    let is_local = connection.is_some_and(|connection| connection.is_local());
+    let has_gl = editor
+        .read(|edit| edit.definition.has_gl())
+        .unwrap_or_default();
+    let help = move |kind: &Option<ConsoleKind>| match kind {
+        _ if !is_local => {
+            gettext("Virtual machines on other computers always use Compatible (SPICE)")
+        }
+        None => gettext("{console}, as set in Preferences › Console")
+            .replace("{console}", &console_name(&Some(backend::app_default()))),
+        Some(ConsoleKind::DBus) if has_gl => gettext(
+            "The best performance, but still in beta. With OpenGL, a virtual machine can only have one display, so this one changes its type.",
+        ),
+        Some(ConsoleKind::DBus) => gettext(
+            "The best performance, but still in beta. The virtual machine gets a second display for it.",
+        ),
+        Some(_) => gettext("Stable, and works everywhere"),
+    };
+    let row = form.choice(
+        &gettext("Console type"),
+        help,
+        Key::Console,
+        vec![None, Some(ConsoleKind::Spice), Some(ConsoleKind::DBus)],
+        console_name,
+        |edit| console(&edit.definition),
+        |edit, kind| {
+            let mut data = edit.definition.app_data();
+            let (name, graphics) = match kind {
+                Some(ConsoleKind::DBus) => (Some(AppData::LIBMKS), Some(GraphicsType::DBus)),
+                Some(_) => (Some(AppData::SPICE), Some(GraphicsType::Spice)),
+                None => (None, None),
+            };
+            data.console = name.map(str::to_owned);
+            edit.definition.set_app_data(&data);
+            if let Some(graphics) = graphics {
+                edit.definition.add_graphics_kind(&graphics);
+            }
+        },
+    );
+    let options = editor.options();
+    let lacks_it = options.capabilities.as_ref().is_some_and(|host| {
+        let types = host.graphics_types();
+        !types.is_empty() && !types.contains(&"dbus")
+    });
+    let reason = if !backend::is_built_in() {
+        Some(gettext("not in this build of the app"))
+    } else if lacks_it {
+        Some(gettext("QEMU on the host does not support it"))
+    } else {
+        None
+    };
+    if !is_local {
+        row.set_sensitive(false);
+    } else if let Some(reason) = reason {
+        form::grey_out(&row, [(2, reason)].into());
+    }
+}
+
 fn graphics(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
     let key = |paths| Key::Device(place.clone(), paths);
     let options = editor.options();
@@ -115,13 +202,13 @@ fn graphics(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
     let is_local = editor
         .vm()
         .connection()
-        .is_some_and(|connection| connection.uri().contains(":///"));
+        .is_some_and(|connection| connection.is_local());
     let dbus = kinds.iter().position(|kind| {
         // Nothing sends it over a network.
         *kind == Some(GraphicsType::DBus) && !is_local
     });
     let row = form.choice(
-        &gettext("Console type"),
+        &gettext("Display type"),
         help::graphics,
         key(&["@type"]),
         kinds,
@@ -933,7 +1020,7 @@ fn filesystem(form: &Rc<Form>, editor: &VcHardwareEditor, place: &DeviceRef) {
     let is_local = editor
         .vm()
         .connection()
-        .is_some_and(|connection| connection.uri().contains(":///"));
+        .is_some_and(|connection| connection.is_local());
     if is_local {
         let weak = folder.downgrade();
         form.button(&folder, &gettext("_Browse…"), move |editor| {

@@ -135,6 +135,34 @@ template $VcPreferences: Adw.PreferencesDialog {
     icon-name: "video-display-symbolic";
 
     Adw.PreferencesGroup {
+      title: _("Console Type");
+      description: _("Default for VMs on this computer. Each VM can override it in its Display settings, and remote VMs always use Compatible. Fast needs a display of its own, which a VM gets the next time it starts.");
+
+      Adw.ActionRow {
+        title: _("Compatible");
+        subtitle: _("SPICE · works everywhere");
+        activatable-widget: backend_spice;
+
+        [prefix]
+        CheckButton backend_spice {
+          valign: center;
+        }
+      }
+
+      Adw.ActionRow backend_libmks_row {
+        title: _("Fast · libmks (Beta)");
+        subtitle: _("Best performance for VMs on this computer, but still in beta");
+        activatable-widget: backend_libmks;
+
+        [prefix]
+        CheckButton backend_libmks {
+          valign: center;
+          group: backend_spice;
+        }
+      }
+    }
+
+    Adw.PreferencesGroup {
       title: _("Input Capture");
       description: _("Without capturing, the VM gets the mouse and what you type while the mouse is over the console. Fullscreen captures by itself.");
 

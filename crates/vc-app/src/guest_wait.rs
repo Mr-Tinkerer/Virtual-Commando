@@ -16,6 +16,7 @@ use gtk::glib;
 use virtual_commando_core::job::CancelToken;
 use virtual_commando_core::{ErrorKind, PowerAction, VcError, VmState};
 
+use crate::console::backend;
 use crate::detached::Place;
 use crate::library::{ConnectionState, VcVm};
 use crate::logging::steps::{N_, Step};
@@ -136,6 +137,9 @@ pub fn exists(vm: &VcVm) -> bool {
 pub async fn power(vm: &VcVm, action: PowerAction) -> Result<(), VcError> {
     let provider = vm.connection().and_then(|connection| connection.provider());
     let provider = provider.ok_or_else(VcError::connection_lost)?;
+    if let Some(preparing) = backend::prepare(vm, &*provider, action) {
+        preparing.await;
+    }
     provider.power(&vm.id(), action).await
 }
 

@@ -6,7 +6,7 @@
 
 This document turns the **P1 (Phase 1)** rows of doc 02 into an ordered list of milestones. Each milestone says what it builds, which crates it touches, which mockups it implements, how it is tested, and when it counts as done. The last section maps every P1 row in doc 02 to its milestone, so nothing falls through.
 
-**M0 to M8 are done (2026-12-28).** M9 is next.
+**M0 to M8 are done (2026-12-28), and so is M12 (2027-01-01).** M9 is next.
 
 ---
 
@@ -400,12 +400,20 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 
 - **Stats sampler** per connection (`virConnectGetAllDomainStats` for running VMs at the Preferences interval), sleeping when nothing on screen shows stats; ring buffer per VM in the view-model.
 - Performance column in Details: CPU, memory, disk I/O, network I/O for the last 60 s, current value large. "Last run" info and storage for shut-off VMs. The bigger graph with time range is P2.
-- Preferences › Monitoring page, including the refresh rate of the Home thumbnails (M10) and their pause for remote connections.
-- **libmks (Beta)**: re-check for a libmks 1.0 tag first (doc 01). Pin a known-good commit as a Meson subproject, generate `libmks` / `libmks-sys` with `gir`, write `MksConsole` as the second `ConsoleView` subclass (`ConsoleSource::Fd` → `gio::DBusConnection` → libmks). Preferences › Console default backend and VM Settings › Display › Console type become live: turning it on adds `<graphics type='dbus' p2p='yes'/>` and shows "Applies after the VM restarts" with Restart the first time, greys out for remote, and falls back to SPICE for a local VM without a D-Bus display. Every label reads "libmks (Beta)". Features libmks lacks (USB redirection, drag-and-drop, smartcard) offer "Switch this VM to SPICE" using the `capabilities` flags. M0 showed both graphics devices can coexist, so the D-Bus device is added next to SPICE and later switches are instant.
+- Preferences › Monitoring page. The refresh rate of the Home thumbnails and their pause for remote connections are added to it by M10.
+- **libmks (Beta)**: re-check for a libmks 1.0 tag first (doc 01). Pin a known-good commit, generate `libmks` / `libmks-sys` with `gir`, write `MksConsole` as the second `ConsoleView` subclass (`ConsoleSource::Fd` → `gio::DBusConnection` → libmks). Preferences › Console default backend and VM Settings › Display › Console type become live: turning it on adds `<graphics type='dbus' p2p='yes'/>` and waits for a shutdown the first time, greys out for remote, and falls back to SPICE for a local VM without a D-Bus display. Every label reads "libmks (Beta)". Features libmks lacks (USB redirection, drag-and-drop, smartcard) offer "Switch this VM to SPICE" using the `features` flags once the app has them (P2). M0 showed both graphics devices can coexist, so the D-Bus device is added next to SPICE and later switches are instant.
 
 **Tests:** sampler on `test:///`; the console KVM checks from M6 repeated with libmks (Beta).
 
 **Exit:** graphs update live without stutter with ten running VMs; a local VM switched to libmks (Beta) and back keeps working after each restart.
+
+**Done 2027-01-01.** What later milestones need to know:
+
+- **Stats:** `Connection::stats` measures all running VMs with one call, and only while something on screen asks for it (`library/sampler.rs`). `library/history.rs` keeps the last minute of each VM. The bigger graph (P2) needs a longer one.
+- **Two kinds of console:** `ConsolePage` swaps its `ConsoleView` with `use_console`, so nothing may keep a reference to an old one. Ask `screen()` each time.
+- **Building with libmks (Beta):** run `build-aux/build-libmks.sh DIR` and build with `--features libmks` and `PKG_CONFIG_PATH=DIR/lib/pkgconfig`. Meson does this by itself. CI checks the app both with and without it.
+- **Checked with a real guest without KVM, on X11:** picture, typing, mouse, guest resize, fullscreen, Send Keys, pause, suspend, restart of libvirtd and switching back and forth while running.
+- **Still to check on a KVM machine:** libmks (Beta) with OpenGL (dmabuf frames, and a VM whose SPICE display has OpenGL), on Wayland (KDE Plasma and Niri), with a desktop in the guest (relative mouse, guest resize with an agent) and with Windows; the graphs of a VM under load.
 
 ### M13 · P1 hardening and packages
 

@@ -133,6 +133,11 @@ impl VcConnection {
         self.uri_ref().as_str()
     }
 
+    /// Whether its VMs run on this computer.
+    pub fn is_local(&self) -> bool {
+        self.uri().contains(":///")
+    }
+
     /// Such as "This Computer".
     pub fn label(&self) -> String {
         let (transport, host, path) = self.uri_parts();

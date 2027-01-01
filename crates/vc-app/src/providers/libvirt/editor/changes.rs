@@ -7,9 +7,9 @@ use adw::prelude::*;
 use gettextrs::{gettext, ngettext};
 use virtual_commando_libvirt::is_usual_channel;
 use virtual_commando_xml::{
-    Audio, Change, CharDevice, Controller, DeviceRef, Disk, DomainDef, Element, Filesystem,
-    Graphics, GraphicsType, HostDevice, Input, Interface, Item, MemoryBalloon, PCR_BANKS, Rng,
-    Sound, Tpm, TpmBackend, TpmStorage, Video, Watchdog, pending_changes,
+    AppData, Audio, Change, CharDevice, Controller, DeviceRef, Disk, DomainDef, Element,
+    Filesystem, Graphics, GraphicsType, HostDevice, Input, Interface, Item, MemoryBalloon,
+    PCR_BANKS, Rng, Sound, Tpm, TpmBackend, TpmStorage, Video, Watchdog, pending_changes,
 };
 
 use super::super::{devices, review};
@@ -75,6 +75,8 @@ pub struct Group {
 }
 
 const CPU: &[&str] = &["vcpu", "vcpus", "cpu", "cputune"];
+/// Where the app stores the console that the user chose.
+const CONSOLE: &str = ":console";
 const MEMORY: &[&str] = &[
     "memory",
     "currentMemory",
@@ -99,6 +101,39 @@ pub fn touches_boot_order(change: &Change, _: &DomainDef) -> bool {
     }
 }
 
+/// Whether another console was chosen, or added the display that it needs.
+pub fn is_about_console(change: &Change, definition: &DomainDef) -> bool {
+    match &change.item {
+        Item::Metadata(_) => is_console_choice(change),
+        Item::Device {
+            old: None,
+            new: Some(new),
+        } => {
+            let kind = definition.device(new).map(Graphics);
+            new.tag == "graphics"
+                && kind.and_then(|graphics| graphics.kind()) == Some(GraphicsType::DBus)
+        }
+        _ => false,
+    }
+}
+
+fn is_console_choice(change: &Change) -> bool {
+    change.item == Item::Metadata(AppData::NAMESPACE.into())
+        && change
+            .values
+            .iter()
+            .any(|value| value.path.ends_with(CONSOLE))
+}
+
+/// What the app stores about a VM first also has the address of its format.
+fn is_only_console_choice(change: &Change) -> bool {
+    is_console_choice(change)
+        && change
+            .values
+            .iter()
+            .all(|value| value.path.ends_with(CONSOLE) || value.path.starts_with("@xmlns"))
+}
+
 /// Whether a page gets a dot because of `change`. The places of the devices
 /// are those of the new definition.
 pub fn is_on_page(change: &Change, page: &Page, definition: &DomainDef) -> bool {
@@ -115,7 +150,10 @@ pub fn is_on_page(change: &Change, page: &Page, definition: &DomainDef) -> bool 
             let is_boot = name == "os" && change.only_touches(BOOT);
             !has_page && !is_boot
         }
-        (Item::Metadata(_), Page::Overview) => true,
+        (Item::Metadata(_), Page::Device(device)) => {
+            device.tag == "graphics" && is_console_choice(change)
+        }
+        (Item::Metadata(_), Page::Overview) => !is_only_console_choice(change),
         (Item::Device { new: Some(new), .. }, Page::Device(device)) => {
             new == device && !change.only_touches(&["boot"])
         }
@@ -377,6 +415,21 @@ pub fn groups(running: &DomainDef, wanted: &DomainDef, changes: &[Change]) -> Ve
                     add(title, Some(page), lines);
                 }
             },
+            Item::Metadata(_) if is_only_console_choice(change) => {
+                let name = |domain: &DomainDef| other::console_name(&other::console(domain));
+                let line = Line {
+                    label: gettext("Console type"),
+                    old: name(running),
+                    new: name(wanted),
+                    names: Vec::new(),
+                    undo: Undo::Values(vec![(change.clone(), None)]),
+                };
+                let page = wanted
+                    .graphics()
+                    .next()
+                    .map(|_| Page::Device(DeviceRef::new("graphics", 0)));
+                add(gettext("Console"), page, vec![line]);
+            }
             Item::Metadata(namespace) => {
                 let line = Line {
                     label: namespace.clone(),
@@ -421,7 +474,7 @@ pub fn groups(running: &DomainDef, wanted: &DomainDef, changes: &[Change]) -> Ve
                             kind.map_or_else(String::new, |kind| devices::graphics_name(&kind))
                         };
                         let names = Vec::new();
-                        let line = whole(gettext("Console type"), name(old), name(new));
+                        let line = whole(gettext("Display type"), name(old), name(new));
                         vec![Line { names, ..line }]
                     }
                     (Some(_), Some(_)) => {
@@ -1748,7 +1801,7 @@ mod tests {
             let name = |kind| devices::graphics_name(&kind);
             assert_eq!(
                 [&line.label, &line.old, &line.new],
-                ["Console type", &name(Spice), &name(kind)]
+                ["Display type", &name(Spice), &name(kind)]
             );
             let Undo::Values(parts) = &line.undo else {
                 panic!("{line:#?}");

@@ -205,12 +205,12 @@ impl VcConsolePage {
     pub(super) fn is_checking_login(&self) -> bool {
         let imp = self.imp();
         imp.login.progress.get() == Progress::Answered
-            && (imp.is_opening.get() || imp.screen.state() == ConsoleState::Connecting)
+            && (imp.is_opening.get() || self.screen().state() == ConsoleState::Connecting)
     }
 
     pub(super) fn login_cover(&self) -> Option<Cover> {
         let imp = self.imp();
-        let is_asking = matches!(imp.screen.state(), ConsoleState::NeedsPassword { .. })
+        let is_asking = matches!(self.screen().state(), ConsoleState::NeedsPassword { .. })
             && !imp.is_opening.get()
             && imp.login.progress.get() != Progress::Cancelled;
         // It stays for a moment, because it comes back if the answer is wrong.
@@ -241,7 +241,7 @@ impl VcConsolePage {
         let Some(root) = self.root().filter(|_| self.is_mapped()) else {
             return;
         };
-        match imp.screen.state() {
+        match self.screen().state() {
             ConsoleState::NeedsPassword { user_name } => {
                 // Not away from a text, a menu or a dialog that is in use.
                 let is_busy = root.focus().is_some_and(|focus| {
@@ -264,7 +264,7 @@ impl VcConsolePage {
                     && form.progress.replace(Progress::Open) == Progress::Answered
                     && root.focus().is_none_or(|focus| focus.is_ancestor(self)) =>
             {
-                imp.screen.grab_focus();
+                self.screen().grab_focus();
             }
             _ => {}
         }

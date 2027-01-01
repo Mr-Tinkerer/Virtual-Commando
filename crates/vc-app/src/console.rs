@@ -4,6 +4,7 @@
 //! The Console view of a VM: its screen, what covers that while there is
 //! nothing to see, the status bar, and the toolbar in fullscreen.
 
+pub mod backend;
 pub mod devices;
 mod login;
 mod recorder;
@@ -16,7 +17,7 @@ use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gettextrs::{gettext, ngettext};
 use gtk::{CompositeTemplate, gdk, gio, glib};
-use virtual_commando_console::{CaptureSettings, ConsoleState, KeyCombo, Scaling, SpiceConsole};
+use virtual_commando_console::{CaptureSettings, ConsoleState, ConsoleView, KeyCombo, Scaling};
 use virtual_commando_core::{ConsoleKind, VcError};
 
 pub use self::recorder::{Recorded, Texts, record};
@@ -49,7 +50,7 @@ mod imp {
         #[template_child]
         pub banner: TemplateChild<adw::Banner>,
         #[template_child]
-        pub screen: TemplateChild<SpiceConsole>,
+        pub screen_place: TemplateChild<gtk::Viewport>,
         #[template_child]
         pub cover: TemplateChild<gtk::Box>,
         #[template_child]
@@ -102,6 +103,9 @@ mod imp {
         pub agent_icon: TemplateChild<gtk::Image>,
 
         pub vm: OnceCell<VcVm>,
+        /// The console in `screen_place`, and what it can show.
+        pub screen: RefCell<Option<ConsoleView>>,
+        pub kind: Cell<Option<ConsoleKind>>,
         pub actions: gio::SimpleActionGroup,
         pub icons: devices::DeviceIcons,
         pub login: login::LoginForm,
@@ -142,7 +146,6 @@ mod imp {
         type ParentType = adw::Bin;
 
         fn class_init(klass: &mut Self::Class) {
-            SpiceConsole::ensure_type();
             klass.bind_template();
         }
 
@@ -153,6 +156,7 @@ mod imp {
 
     impl ObjectImpl for VcConsolePage {
         fn dispose(&self) {
+            self.screen.take();
             if let Some(timer) = self.toolbar_timer.take() {
                 timer.remove();
             }
@@ -246,27 +250,8 @@ impl VcConsolePage {
         self.set_up_actions();
         self.set_up_toolbar();
         self.set_up_login();
+        self.use_console(backend::choose(vm).unwrap_or(ConsoleKind::Spice));
 
-        imp.screen.connect_changed(glib::clone!(
-            #[weak(rename_to = page)]
-            self,
-            move |_| page.screen_changed()
-        ));
-        imp.screen.connect_grab_changed(glib::clone!(
-            #[weak(rename_to = page)]
-            self,
-            move |screen| {
-                let (is_captured, is_mouse_locked) =
-                    (screen.is_grabbed(), screen.is_mouse_locked());
-                tracing::info!(is_captured, is_mouse_locked, "input");
-                page.input_changed();
-            }
-        ));
-        imp.screen.connect_has_focus_notify(glib::clone!(
-            #[weak(rename_to = page)]
-            self,
-            move |_| page.input_changed()
-        ));
         imp.banner.connect_button_clicked(glib::clone!(
             #[weak(rename_to = page)]
             self,
@@ -291,18 +276,76 @@ impl VcConsolePage {
             let signal = format!("changed::{key}");
             watch(&settings, &signal, self, Self::apply_settings);
         }
+        let backend = format!("changed::{}", backend::SETTING);
+        watch(&settings, &backend, self, Self::update);
         self.apply_settings();
         // Looking at a VM is what connects to its screen.
         self.connect_map(Self::update);
         // The tab can close now, and the next one starts with this picture.
         self.connect_unmap(Self::keep_picture);
         if let Some(picture) = vm.last_picture() {
-            imp.screen.show_picture(&picture);
+            self.screen().show_picture(&picture);
         } else if vm.status() == Status::Suspended {
             self.load_picture();
         }
         while_mapped(self, ACTIVITY_INTERVAL, Self::read_activity);
         self.update();
+    }
+
+    /// Shows the VM with a console for this kind of display from now on.
+    fn use_console(&self, kind: ConsoleKind) {
+        let imp = self.imp();
+        if imp.kind.replace(Some(kind)) == Some(kind) {
+            return;
+        }
+        let old = imp.screen.borrow().clone();
+        let picture = old.as_ref().and_then(ConsoleView::screenshot);
+        let had_focus = old.as_ref().is_some_and(|old| old.has_focus());
+        let screen = backend::create(kind);
+        if let Some(picture) = picture {
+            screen.show_picture(&picture);
+        }
+        // Before anything can react to it.
+        imp.screen.replace(Some(screen.clone()));
+        screen.connect_changed(glib::clone!(
+            #[weak(rename_to = page)]
+            self,
+            move |_| page.screen_changed()
+        ));
+        screen.connect_grab_changed(glib::clone!(
+            #[weak(rename_to = page)]
+            self,
+            move |screen| {
+                let (is_captured, is_mouse_locked) =
+                    (screen.is_grabbed(), screen.is_mouse_locked());
+                tracing::info!(is_captured, is_mouse_locked, "input");
+                page.input_changed();
+            }
+        ));
+        screen.connect_has_focus_notify(glib::clone!(
+            #[weak(rename_to = page)]
+            self,
+            move |_| page.input_changed()
+        ));
+        imp.screen_place.set_child(Some(&screen));
+        let Some(old) = old else { return };
+        // Only now, because the page must not react to it any more.
+        old.close();
+        imp.last_state.take();
+        imp.error.take();
+        imp.is_lost.set(false);
+        self.apply_settings();
+        if had_focus {
+            screen.grab_focus();
+        }
+        let vm = self.vm().with(|vm| vm.name.clone());
+        tracing::info!(vm, ?kind, "another console");
+    }
+
+    /// The console that shows the VM right now.
+    pub fn screen(&self) -> ConsoleView {
+        let screen = self.imp().screen.borrow();
+        screen.clone().expect("set by set_vm()")
     }
 
     fn vm(&self) -> &VcVm {
@@ -358,7 +401,7 @@ impl VcConsolePage {
                 let step = Step::new("console.send-keys", N_("Send keys"));
                 step.vm(page.vm())
                     .target(name)
-                    .run(|| page.imp().screen.send_keys(&keys));
+                    .run(|| page.screen().send_keys(&keys));
             }
         ));
         imp.actions.add_action(&keys);
@@ -409,25 +452,24 @@ impl VcConsolePage {
     }
 
     fn apply_settings(&self) {
-        let imp = self.imp();
         let settings = settings::app();
-        imp.screen.set_capture_settings(capture_settings());
+        self.screen().set_capture_settings(capture_settings());
         // The window has the same shortcut, and it has to work always.
         let fullscreen = KeyCombo::parse("<Control><Alt>Return");
-        imp.screen
+        self.screen()
             .set_reserved_shortcuts(fullscreen.into_iter().collect());
         let mode = settings.string("console-scaling");
         let scaling = match mode.as_str() {
             "one-to-one" => Scaling::OneToOne,
             _ => Scaling::Fit,
         };
-        if imp.screen.scaling() != scaling {
-            imp.screen.set_scaling(scaling);
+        if self.screen().scaling() != scaling {
+            self.screen().set_scaling(scaling);
         }
         self.action("scaling").set_state(&mode.to_variant());
         let resizes = settings.boolean("console-resize-guest");
-        if imp.screen.resizes_guest() != resizes {
-            imp.screen.set_resizes_guest(resizes);
+        if self.screen().resizes_guest() != resizes {
+            self.screen().set_resizes_guest(resizes);
         }
         self.update_hint();
         self.update_status();
@@ -438,8 +480,7 @@ impl VcConsolePage {
 
     /// Whether the VM has a screen that this app can show.
     fn can_show(&self) -> bool {
-        self.vm()
-            .with(|vm| vm.displays.contains(&ConsoleKind::Spice))
+        backend::choose(self.vm()).is_some()
     }
 
     fn is_active(&self) -> bool {
@@ -448,12 +489,15 @@ impl VcConsolePage {
 
     fn sync(&self) {
         let imp = self.imp();
-        let state = imp.screen.state();
+        if let Some(kind) = backend::choose(self.vm()) {
+            self.use_console(kind);
+        }
+        let state = self.screen().state();
         if !self.is_active() {
             imp.error.take();
             imp.is_lost.set(false);
             if state != ConsoleState::Closed {
-                imp.screen.close();
+                self.screen().close();
             }
             return;
         }
@@ -490,22 +534,27 @@ impl VcConsolePage {
         imp.is_lost.set(false);
         imp.is_slow.set(false);
         imp.login.reset();
-        imp.screen.set_login(self.vm().console_login());
+        self.screen().set_login(self.vm().console_login());
         self.later(CONNECTING_IS_SLOW, |page| {
             page.imp().is_slow.set(true);
             page.update_cover();
         });
         let vm = self.vm().with(|vm| vm.name.clone());
-        tracing::info!(vm, "connecting to the screen");
-        let source = provider.console_source(&self.vm().id(), ConsoleKind::Spice);
+        let kind = imp.kind.get().unwrap_or(ConsoleKind::Spice);
+        tracing::info!(vm, ?kind, "connecting to the screen");
+        let source = provider.console_source(&self.vm().id(), kind);
         steps::spawn(glib::clone!(
             #[weak(rename_to = page)]
             self,
             async move {
                 let source = source.await;
                 page.imp().is_opening.set(false);
+                if page.imp().kind.get() != Some(kind) {
+                    // The user switched meanwhile.
+                    return page.sync();
+                }
                 match source {
-                    Ok(source) if page.is_active() => page.imp().screen.open(source),
+                    Ok(source) if page.is_active() => page.screen().open(source),
                     Ok(_) => {}
                     Err(error) => {
                         tracing::warn!(vm, "no screen to connect to\n{}", error.log_text());
@@ -523,7 +572,7 @@ impl VcConsolePage {
             self,
             async move {
                 if let Some(picture) = page.vm().load_picture().await {
-                    page.imp().screen.show_picture(&picture);
+                    page.screen().show_picture(&picture);
                 }
             }
         ));
@@ -544,7 +593,7 @@ impl VcConsolePage {
         }
         imp.run.take();
         if !status.has_picture() || (was_suspended && !is_suspended) {
-            imp.screen.clear_picture();
+            self.screen().clear_picture();
         }
     }
 
@@ -554,7 +603,7 @@ impl VcConsolePage {
         if imp.run.borrow().is_none() {
             return;
         }
-        if let Some(picture) = imp.screen.screenshot() {
+        if let Some(picture) = self.screen().screenshot() {
             self.vm().keep_picture(imp.run.borrow().clone(), picture);
         }
     }
@@ -579,7 +628,7 @@ impl VcConsolePage {
         self.later(VM_MAY_BE_OFF, |page| {
             let imp = page.imp();
             page.sync();
-            let is_gone = matches!(imp.screen.state(), ConsoleState::Disconnected(_))
+            let is_gone = matches!(page.screen().state(), ConsoleState::Disconnected(_))
                 || imp.error.borrow().is_some();
             if is_gone && !imp.is_opening.get() && page.is_active() {
                 imp.is_lost.set(true);
@@ -591,7 +640,7 @@ impl VcConsolePage {
 
     fn screen_changed(&self) {
         let imp = self.imp();
-        let state = imp.screen.state();
+        let state = self.screen().state();
         let old = imp.last_state.replace(state.clone());
         let is_new = old != state;
         if is_new {
@@ -602,7 +651,7 @@ impl VcConsolePage {
                 ConsoleState::Connected => {
                     tracing::info!(vm, "connected to the screen");
                     if imp.is_fullscreen.get() {
-                        imp.screen.grab_input();
+                        self.screen().grab_input();
                     }
                 }
                 ConsoleState::Disconnected(None) => {
@@ -729,7 +778,8 @@ impl VcConsolePage {
                 ..Cover::default()
             });
         }
-        let is_connecting = imp.is_opening.get() || imp.screen.state() == ConsoleState::Connecting;
+        let is_connecting =
+            imp.is_opening.get() || self.screen().state() == ConsoleState::Connecting;
         (is_connecting && imp.is_slow.get()).then(|| Cover {
             is_dim: true,
             is_busy: true,
@@ -745,9 +795,9 @@ impl VcConsolePage {
         let has_login = cover.as_ref().is_some_and(|cover| cover.has_login);
         imp.login.show(has_login, self.is_checking_login());
         if cover.as_ref().is_some_and(|cover| cover.is_gray) {
-            imp.screen.add_css_class("paused");
+            self.screen().add_css_class("paused");
         } else {
-            imp.screen.remove_css_class("paused");
+            self.screen().remove_css_class("paused");
         }
         let Some(cover) = cover else { return };
         if cover.is_dim {
@@ -791,7 +841,7 @@ impl VcConsolePage {
             connection.is_some_and(|connection| connection.state() == ConnectionState::Connected);
         let is_lost = imp.is_lost.get() && host_is_there && self.is_active();
         if is_lost {
-            let state = imp.screen.state();
+            let state = self.screen().state();
             let title = if let ConsoleState::NeedsPassword { .. } = state {
                 gettext("The screen needs a password")
             } else {
@@ -827,7 +877,7 @@ impl VcConsolePage {
     /// How to give the input to the VM, or how to get it back.
     fn update_hint(&self) {
         let imp = self.imp();
-        let screen = &*imp.screen;
+        let screen = &self.screen();
         let settings = screen.capture_settings();
         let is_mouse_locked = screen.is_mouse_locked();
         let is_captured = screen.is_grabbed() || is_mouse_locked;
@@ -852,7 +902,7 @@ impl VcConsolePage {
         }
         let plain = text.replace("{keys}", &keys.join("+"));
         imp.hint.set_tooltip_text(Some(&plain));
-        let is_connected = imp.screen.is_connected();
+        let is_connected = self.screen().is_connected();
         imp.hint.set_visible(is_connected);
         let is_narrow = imp.is_narrow.get();
         imp.hint_window.set_visible(!is_narrow || is_captured);
@@ -864,31 +914,32 @@ impl VcConsolePage {
         let imp = self.imp();
         let vm = self.vm();
         let is_active = self.is_active();
-        let is_connected = imp.screen.is_connected();
+        let is_connected = self.screen().is_connected();
         let is_narrow = imp.is_narrow.get();
         imp.status_bar
             .set_visible(is_active && !imp.is_fullscreen.get());
 
         let resize = self.action("resize-guest");
-        let can_resize = imp.screen.features().resize_guest && imp.screen.scaling() == Scaling::Fit;
-        let resizes = can_resize && imp.screen.resizes_guest();
+        let can_resize =
+            self.screen().features().resize_guest && self.screen().scaling() == Scaling::Fit;
+        let resizes = can_resize && self.screen().resizes_guest();
         resize.set_enabled(can_resize);
         resize.set_state(&resizes.to_variant());
         for name in ["send-keys", "custom-keys", "paste"] {
             self.action(name).set_enabled(is_connected);
         }
 
-        let mode = match imp.screen.scaling() {
+        let mode = match self.screen().scaling() {
             Scaling::OneToOne => gettext("100%"),
             Scaling::Fit if resizes => gettext("resize with window"),
             Scaling::Fit => gettext("fit to window"),
         };
         // How to get the input back is more important than the rest.
-        let is_captured = imp.screen.is_grabbed() || imp.screen.is_mouse_locked();
+        let is_captured = self.screen().is_grabbed() || self.screen().is_mouse_locked();
         let has_room = !is_narrow || !is_captured;
         imp.scaling.set_visible(is_connected && has_room);
         imp.devices.set_visible(has_room);
-        let (width, height) = imp.screen.guest_size();
+        let (width, height) = self.screen().guest_size();
         let text = match width {
             0 => mode,
             _ => format!("{width}×{height} · {mode}"),
@@ -1021,8 +1072,7 @@ impl VcConsolePage {
         keycode: u32,
         state: gdk::ModifierType,
     ) -> glib::Propagation {
-        let screen = &self.imp().screen;
-        screen.handle_key(is_pressed, key, keycode, state)
+        self.screen().handle_key(is_pressed, key, keycode, state)
     }
 
     fn ask_for_keys(&self) {
@@ -1042,7 +1092,7 @@ impl VcConsolePage {
                 let step = Step::new("console.send-keys", N_("Send keys"));
                 step.vm(page.vm())
                     .target("custom")
-                    .run(|| page.imp().screen.send_keys(&recorded.codes()));
+                    .run(|| page.screen().send_keys(&recorded.codes()));
             },
         );
     }
@@ -1069,7 +1119,7 @@ impl VcConsolePage {
 
     fn type_text(&self, text: &str) {
         let count = text.chars().count();
-        let missing = self.imp().screen.type_text(text);
+        let missing = self.screen().type_text(text);
         tracing::info!(count, missing, "typing");
         let seconds = count.div_ceil(TYPED_PER_SECOND);
         if missing > 0 {
@@ -1096,7 +1146,7 @@ impl VcConsolePage {
                 self,
                 move |_| {
                     let step = Step::new("console.stop-typing", N_("Stop typing the clipboard"));
-                    step.vm(page.vm()).run(|| page.imp().screen.type_text(""));
+                    step.vm(page.vm()).run(|| page.screen().type_text(""));
                 }
             ));
         }
@@ -1167,16 +1217,16 @@ impl VcConsolePage {
         }
         imp.toolbar_revealer.set_visible(is_fullscreen);
         if is_fullscreen {
-            imp.was_captured.set(imp.screen.is_grabbed());
-            imp.screen.grab_input();
+            imp.was_captured.set(self.screen().is_grabbed());
+            self.screen().grab_input();
         } else if !imp.was_captured.get() {
-            imp.screen.release_input();
+            self.screen().release_input();
         }
         self.update_status();
         // It shows itself once, so that the user knows about it.
         self.show_toolbar();
-        if imp.screen.is_connected() {
-            imp.screen.grab_focus();
+        if self.screen().is_connected() {
+            self.screen().grab_focus();
         }
     }
 
@@ -1280,13 +1330,5 @@ fn fill_hint(place: &gtk::Box, text: &str, keys: &[String], is_captured: bool) {
             widget.add_css_class("captured");
         }
         child = widget.next_sibling();
-    }
-}
-
-#[cfg(test)]
-impl VcConsolePage {
-    /// For the tests.
-    pub fn screen(&self) -> &SpiceConsole {
-        &self.imp().screen
     }
 }
