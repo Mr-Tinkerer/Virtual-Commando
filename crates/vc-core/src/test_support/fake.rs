@@ -12,8 +12,8 @@ use crate::job::{self, JobContext, JobHandle, JobSpec};
 use crate::{
     AppMetadata, AuthBroker, Autostart, BoxFuture, Capabilities, Connection, ConsoleKind,
     ConsoleSource, DeletePlan, DeviceActivity, ErrorKind, GuestAddresses, HostInfo, ModelUpdate,
-    NewName, OpenFd, PowerAction, Provider, ProviderData, ProviderId, RenameFile, Uri, VcError,
-    VmFile, VmId, VmState, VmSummary, renamed_file,
+    NewName, OpenFd, PowerAction, Provider, ProviderData, ProviderId, RenameFile, StatsRequest,
+    Uri, Usage, VcError, VmFile, VmId, VmState, VmStats, VmSummary, renamed_file,
 };
 
 /// A provider without a hypervisor. Tests choose what it can do and change its
@@ -126,6 +126,9 @@ struct HostState {
     addresses: BTreeMap<VmId, GuestAddresses>,
     activity: DeviceActivity,
     save_progress: Option<f64>,
+    stats: BTreeMap<VmId, VmStats>,
+    stats_requests: Vec<StatsRequest>,
+    disk_usage: Option<Usage>,
     /// Opens the displays of the VMs, if a test has any.
     display: Option<OpenFd>,
     deleted: Vec<VmFile>,
@@ -198,6 +201,7 @@ impl FakeConnection {
             pending_changes: false,
             vcpus: Some(2),
             memory: Some(4 << 30),
+            last_run: None,
             icon: None,
             folder: None,
             notes: None,
@@ -241,6 +245,21 @@ impl FakeConnection {
     /// Of every VM.
     pub fn set_save_progress(&self, fraction: Option<f64>) {
         self.host.lock().save_progress = fraction;
+    }
+
+    /// What the next measurements say.
+    pub fn set_stats(&self, id: &VmId, stats: VmStats) {
+        self.host.lock().stats.insert(id.clone(), stats);
+    }
+
+    /// Every measurement that the app asked for.
+    pub fn stats_requests(&self) -> Vec<StatsRequest> {
+        self.host.lock().stats_requests.clone()
+    }
+
+    /// Of every VM.
+    pub fn set_disk_usage(&self, usage: Option<Usage>) {
+        self.host.lock().disk_usage = usage;
     }
 
     /// What the consoles of all VMs talk to from now on.
@@ -525,6 +544,28 @@ impl Connection for FakeConnection {
         let result = self.check_vm(vm);
         let activity = self.host.lock().activity.clone();
         Box::pin(ready(result.map(|_| activity)))
+    }
+
+    fn stats(
+        &self,
+        request: StatsRequest,
+    ) -> BoxFuture<'static, Result<BTreeMap<VmId, VmStats>, VcError>> {
+        let mut state = self.host.lock();
+        state.stats_requests.push(request);
+        let result = if state.connected {
+            let is_active = |id: &VmId| state.vms.get(id).is_some_and(|vm| vm.state.is_active());
+            let stats = state.stats.iter().filter(|(id, _)| is_active(id));
+            Ok(stats.map(|(id, stats)| (id.clone(), *stats)).collect())
+        } else {
+            Err(VcError::connection_lost())
+        };
+        Box::pin(ready(result))
+    }
+
+    fn disk_usage(&self, vm: &VmId) -> BoxFuture<'static, Result<Option<Usage>, VcError>> {
+        let result = self.check_vm(vm);
+        let usage = self.host.lock().disk_usage;
+        Box::pin(ready(result.map(|_| usage)))
     }
 
     fn save_progress(&self, vm: &VmId) -> BoxFuture<'static, Result<Option<f64>, VcError>> {

@@ -292,6 +292,7 @@ mod tests {
 
     use super::*;
     use crate::DomainEdit;
+    use crate::past::Run;
 
     const XML: &str = r"<domain type='kvm' id='3'><name>a</name><vcpu current='1'>4</vcpu><devices>
       <disk type='file' device='cdrom'><driver name='qemu' type='raw'/><target dev='sda' bus='sata'/></disk>
@@ -338,13 +339,14 @@ mod tests {
             inactive: Some(inactive),
             outside: Vec::new(),
             known: None,
+            last_run: None,
         };
         sort_out(&mut state, before);
         state
     }
 
     fn past(state: &DomainState) -> Past {
-        Past::of(state, state.inactive.clone().unwrap()).unwrap()
+        Past::of(state, state.inactive.clone().unwrap(), Run::default()).unwrap()
     }
 
     /// How much is outside, and how much waits.

@@ -16,7 +16,7 @@ use std::process::Command;
 use gettextrs::gettext;
 use virt::connect::Connect;
 use virt::domain::Domain;
-use virtual_commando_core::{BoxFuture, ErrorDetail, ErrorKind, Time, VcError};
+use virtual_commando_core::{BoxFuture, ErrorDetail, ErrorKind, LastRun, Time, VcError};
 
 use crate::call::Call;
 use crate::connection::run_on_thread;
@@ -50,6 +50,41 @@ pub fn note(connect: &Connect, domain: &Domain, from: Option<Time>, to: Time) {
             target: "virtual_commando::qemu", vm, file, from, to = %to, "log locked"
         );
     }
+}
+
+/// When a User VM of this computer was last on. Only right while it is off.
+pub fn last_run(uri: &str, vm: &str) -> Option<LastRun> {
+    if uri != "qemu:///session" {
+        return None;
+    }
+    let text = std::fs::read(session_folder().join(format!("{vm}.log"))).ok()?;
+    last_run_in(&String::from_utf8_lossy(&text))
+}
+
+fn last_run_in(log: &str) -> Option<LastRun> {
+    let mut last = None;
+    let mut before = None;
+    for (time, text) in log.lines().filter_map(time_of) {
+        if text.starts_with("starting up") {
+            before = last;
+            // The end is missing if the host lost power.
+            last = Some(LastRun {
+                started: Some(time),
+                stopped: None,
+            });
+        } else if text.starts_with("shutting down") {
+            let is_open = last.is_some_and(|run| run.stopped.is_none());
+            if text.contains("reason=failed") {
+                last = if is_open { before } else { last };
+                continue;
+            }
+            last = Some(LastRun {
+                started: last.filter(|_| is_open).and_then(|run| run.started),
+                stopped: Some(time),
+            });
+        }
+    }
+    last
 }
 
 /// A VM also starts when QEMU cannot open its sound output. Only QEMU's log
@@ -412,6 +447,21 @@ third
         );
         let lines = part(LOG, None, time("13:30:00")).unwrap();
         assert_eq!(lines.len(), 2, "without empty lines at the end");
+    }
+
+    #[test]
+    fn the_last_run_is_not_one_that_failed() {
+        let runs = |log: &str| {
+            let run = last_run_in(log)?;
+            Some((run.started, run.stopped))
+        };
+        let (up_to_failure, _) = LOG.split_once("2026-12-24 13").unwrap();
+        let first = (Some(time("10:00:00")), Some(time("11:00:00")));
+        assert_eq!(runs(up_to_failure), Some(first));
+        assert_eq!(runs(LOG), Some((Some(time("13:00:00")), None)));
+        let end = "2026-12-24 14:00:00.000+0000: shutting down, reason=saved";
+        assert_eq!(runs(end), Some((None, Some(time("14:00:00")))));
+        assert_eq!(runs("nothing"), None);
     }
 
     #[test]

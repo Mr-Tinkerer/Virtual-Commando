@@ -28,6 +28,7 @@ mod options;
 mod outside;
 mod past;
 mod private_names;
+mod process;
 mod provider;
 pub mod qemu_log;
 mod raw;
@@ -40,6 +41,7 @@ mod storage;
 mod subnet;
 mod sync;
 mod usage;
+mod vm_stats;
 mod workers;
 
 pub use apply::{ApplyReport, DomainEdit, NewVolume, Outcome, can_hot_plug};

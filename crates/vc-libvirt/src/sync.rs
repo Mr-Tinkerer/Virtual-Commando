@@ -22,9 +22,9 @@ use crate::domain::{DomainState, lookup};
 use crate::error::from_virt;
 use crate::events::{CloseReason, DomainEvent, Event, Sink, Subscription};
 use crate::outside::{self, Before};
-use crate::past::{Past, PastVms};
+use crate::past::{Past, PastVms, Run};
 use crate::workers::{Class, WorkerPool};
-use crate::{options, private_names, qemu_log};
+use crate::{options, private_names, process, qemu_log, vm_stats};
 
 /// How long to collect events before reading what changed, so that a burst of
 /// them causes one update.
@@ -61,6 +61,8 @@ pub struct Shared {
     pub workers: WorkerPool,
     /// The VMs that the app changes at the moment, and how many times.
     pub changing: Mutex<HashMap<VmId, usize>>,
+    /// The VMs that report their memory use because of the app.
+    pub asked_for_memory: vm_stats::Asked,
 }
 
 impl Shared {
@@ -102,6 +104,11 @@ pub struct Sync {
     logged: HashSet<(&'static str, String, String)>,
     /// When a VM started, if we saw it.
     starts: HashMap<VmId, Time>,
+    /// The address of the connection.
+    uri: String,
+    /// Whether it reads what happened while it was not connected, so that it
+    /// cannot tell when.
+    is_late: bool,
 }
 
 /// What a batch of events says to read again.
@@ -120,6 +127,7 @@ impl Sync {
         updates: async_channel::Sender<ModelUpdate>,
         sender: Sender<Message>,
         past: PastVms,
+        uri: String,
     ) -> Self {
         Self {
             shared,
@@ -131,6 +139,8 @@ impl Sync {
             past,
             logged: HashSet::new(),
             starts: HashMap::new(),
+            uri,
+            is_late: false,
         }
     }
 
@@ -310,7 +320,9 @@ impl Sync {
             self.remove(&id);
         }
         self.past.keep_only(|id| listed.contains(id));
+        self.is_late = true;
         self.refresh(connect, ids);
+        self.is_late = false;
         self.log_objects(connect);
         Ok(())
     }
@@ -426,9 +438,38 @@ impl Sync {
         }
     }
 
+    /// Finds out since when a VM is on, or when it last was.
+    fn find_run(&self, new: &DomainState) -> Run {
+        let old = self.vms.get(&new.id);
+        // Otherwise it can have been on and off without the app.
+        let was_active = old.map(|old| old.live.is_some()).filter(|_| !self.is_late);
+        let past = self.past.get(&new.id).map(|past| past.run);
+        let past = past.unwrap_or_default();
+        match (was_active, new.live.is_some()) {
+            (Some(true), true) | (Some(false), false) => past,
+            (Some(false), true) => Run::on_since(Some(Time::now())),
+            (Some(true), false) => past.stopped(Some(Time::now())),
+            (None, true) => {
+                let is_local = self.uri.contains(":///");
+                Run::on_since(process::start_of_vm(&new.id).filter(|_| is_local))
+            }
+            (None, false) => match qemu_log::last_run(&self.uri, &new.name) {
+                Some(run) => Run {
+                    is_on: false,
+                    started: run.started,
+                    stopped: run.stopped,
+                },
+                None if past.is_on => past.stopped(None),
+                None => past,
+            },
+        }
+    }
+
     /// Finds out what another program changed, in the running VM and in the
     /// stored definition.
     fn sort_out(&mut self, new: &mut DomainState) {
+        let run = self.find_run(new);
+        new.last_run = run.last_run().filter(|_| new.live.is_none());
         let old = self.vms.get(&new.id);
         let past = self.past.get(&new.id);
         let is_active = new.live.is_some();
@@ -452,9 +493,10 @@ impl Sync {
             // It continues with how it ran.
             (Some(past), Some(known)) if !is_active && new.has_managed_save => Some(Past {
                 known,
+                run,
                 ..past.clone()
             }),
-            (_, Some(known)) => Past::of(new, known),
+            (_, Some(known)) => Past::of(new, known, run),
             (_, None) => None,
         };
         self.past.set(&new.id, next);

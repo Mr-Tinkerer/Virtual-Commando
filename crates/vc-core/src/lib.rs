@@ -26,7 +26,8 @@ pub use error::{ErrorDetail, ErrorKind, FixIt, VcError};
 pub use files::{DeletePlan, KeepReason, NewName, RenameFile, VmFile, VmFileKind};
 pub use model::{
     AddressSource, AppMetadata, Autostart, CpuTime, DeviceActivity, GuestAddresses, HostInfo,
-    ModelUpdate, ObjectKind, PoolUsage, PowerAction, ProviderData, Usage, VmId, VmState, VmSummary,
+    LastRun, MemoryUse, ModelUpdate, ObjectKind, PoolUsage, PowerAction, ProviderData,
+    StatsRequest, Usage, VmId, VmState, VmStats, VmSummary,
 };
 pub use name::{
     MAX_NAME_LENGTH, NameProblem, check_display_name, free_internal_name, internal_name,

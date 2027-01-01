@@ -15,10 +15,60 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use virtual_commando_core::VmId;
+use virtual_commando_core::{LastRun, Time, VmId};
 use virtual_commando_xml::{Change, DeviceRef, Document, DomainDef, Element, Item, ValueChange};
 
 use crate::domain::DomainState;
+
+/// When a VM was on, as far as the app can tell.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Run {
+    /// Whether it was still on.
+    pub is_on: bool,
+    pub started: Option<Time>,
+    pub stopped: Option<Time>,
+}
+
+impl Run {
+    pub fn on_since(started: Option<Time>) -> Self {
+        Self {
+            is_on: true,
+            started,
+            stopped: None,
+        }
+    }
+
+    pub fn stopped(self, stopped: Option<Time>) -> Self {
+        Self {
+            is_on: false,
+            stopped,
+            ..self
+        }
+    }
+
+    pub fn last_run(&self) -> Option<LastRun> {
+        let (started, stopped) = (self.started, self.stopped);
+        (started.is_some() || stopped.is_some()).then_some(LastRun { started, stopped })
+    }
+
+    fn write(&self) -> Option<Element> {
+        let mut element = Element::new("run");
+        element.set("@on", self.is_on.then_some("yes"));
+        for (name, time) in [("@started", self.started), ("@stopped", self.stopped)] {
+            element.set(name, time.map(|time| time.to_string()).as_deref());
+        }
+        (*self != Self::default()).then_some(element)
+    }
+
+    fn read(element: &Element) -> Self {
+        let time = |name| element.attribute(name).and_then(Time::parse);
+        Self {
+            is_on: element.attribute("on") == Some("yes"),
+            started: time("started"),
+            stopped: time("stopped"),
+        }
+    }
+}
 
 /// What the app knows about a VM from before.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,17 +80,20 @@ pub struct Past {
     pub known: DomainDef,
     /// What waited for the shutdown. Read from a file, it has no values.
     pub pending: Vec<Change>,
+    /// The last one that the app knows about.
+    pub run: Run,
 }
 
 impl Past {
     /// `None` for a VM that is not stored.
-    pub fn of(state: &DomainState, known: DomainDef) -> Option<Self> {
+    pub fn of(state: &DomainState, known: DomainDef, run: Run) -> Option<Self> {
         let inactive = state.inactive.clone()?;
         Some(Self {
             running: state.running.clone().unwrap_or_else(|| inactive.clone()),
             inactive,
             known,
             pending: state.pending.clone(),
+            run,
         })
     }
 
@@ -52,6 +105,9 @@ impl Past {
             ("known", &self.known),
         ] {
             root.push(Element::new(name).with_child(definition.element().clone()));
+        }
+        if let Some(run) = self.run.write() {
+            root.push(run);
         }
         for change in &self.pending {
             let mut element = Element::new("waits");
@@ -110,6 +166,7 @@ impl Past {
             inactive: definition("saved")?,
             known: definition("known").or_else(|| definition("saved"))?,
             pending: root.all("waits").map(change).collect(),
+            run: root.find("run").map(Run::read).unwrap_or_default(),
         })
     }
 }
@@ -284,6 +341,11 @@ mod tests {
                     "@type",
                 ),
             ],
+            run: Run {
+                is_on: true,
+                started: Some(Time(1_700_000_000_123)),
+                stopped: None,
+            },
         };
         let (vm, gone) = (VmId::new("6695eb01-f6a4"), VmId::new("6695eb01-f6a5"));
         let mut vms = PastVms::load_from(&folder, uri);
@@ -297,6 +359,7 @@ mod tests {
         let mut vms = PastVms::load_from(&folder, uri);
         let read = vms.get(&vm).unwrap();
         assert_eq!(read.pending, past.pending);
+        assert_eq!(read.run, past.run);
         assert_eq!(diff(&read.running, &past.running), []);
         assert_eq!(diff(&read.inactive, &past.inactive), []);
         assert_eq!(diff(&read.known, &past.known), []);

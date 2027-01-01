@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Virtual Commando contributors
 
 use std::any::Any;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -16,7 +17,8 @@ use virtual_commando_core::job::{self, JobContext, JobHandle, JobSpec};
 use virtual_commando_core::{
     AppMetadata, AuthBroker, Autostart, BoxFuture, Capabilities, Connection, ConsoleKind,
     ConsoleSource, DeletePlan, DeviceActivity, ErrorKind, GuestAddresses, HostInfo, ModelUpdate,
-    NewName, PowerAction, ProviderId, RenameFile, Time, Uri, VcError, VmFile, VmId, VmSummary,
+    NewName, PowerAction, ProviderId, RenameFile, StatsRequest, Time, Uri, Usage, VcError, VmFile,
+    VmId, VmStats, VmSummary,
 };
 use virtual_commando_xml::{Change, DiskFormat, DiskSource, DomainDef, VolumeDef};
 
@@ -31,7 +33,9 @@ use crate::provider::PROVIDER_ID;
 use crate::rename;
 use crate::sync::{Message, Shared, Sync};
 use crate::workers::{Class, WorkerPool};
-use crate::{console, delete, host, image_format, manage, open, private_names, qemu_log, ssd};
+use crate::{
+    console, delete, host, image_format, manage, open, private_names, qemu_log, ssd, vm_stats,
+};
 
 /// An open libvirt connection. Dropping it closes it in the background.
 pub struct LibvirtConnection {
@@ -95,6 +99,7 @@ impl LibvirtConnection {
             names: Mutex::default(),
             workers: WorkerPool::new().map_err(thread_error)?,
             changing: Mutex::default(),
+            asked_for_memory: Mutex::default(),
         });
         let (sync, inbox) = mpsc::channel();
         let (sender, updates) = async_channel::unbounded();
@@ -103,6 +108,7 @@ impl LibvirtConnection {
             sender,
             sync.clone(),
             PastVms::load(uri.as_str()),
+            uri.as_str().to_owned(),
         );
         // Before anyone else has the connection, so that calls work at once.
         *shared.connect.lock().unwrap() = Some(connect.clone());
@@ -608,6 +614,23 @@ impl Connection for LibvirtConnection {
         let id = vm.clone();
         let call = self.about(Call::poll("read activity"), vm);
         self.call(call, move |connect| manage::device_activity(connect, &id))
+    }
+
+    fn stats(
+        &self,
+        request: StatsRequest,
+    ) -> BoxFuture<'static, Result<BTreeMap<VmId, VmStats>, VcError>> {
+        let shared = Arc::downgrade(&self.shared);
+        self.call(Call::poll("read stats"), move |connect| {
+            let shared = shared.upgrade().ok_or_else(VcError::connection_lost)?;
+            vm_stats::read(connect, request, &shared.asked_for_memory)
+        })
+    }
+
+    fn disk_usage(&self, vm: &VmId) -> BoxFuture<'static, Result<Option<Usage>, VcError>> {
+        let id = vm.clone();
+        let call = self.about(Call::read("read disk usage"), vm);
+        self.call(call, move |connect| options::disk_usage(connect, &id))
     }
 
     fn save_progress(&self, vm: &VmId) -> BoxFuture<'static, Result<Option<f64>, VcError>> {

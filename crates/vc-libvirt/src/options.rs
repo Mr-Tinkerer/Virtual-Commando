@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use virt::connect::Connect;
 use virt::error::Error;
 use virt::sys;
-use virtual_commando_core::{VcError, VmId};
+use virtual_commando_core::{Usage, VcError, VmId};
 use virtual_commando_xml::{
     DiskSource, DomainCapabilities, Element, ForwardMode, HostGraphicsCard, HostUsbDevice,
     NetworkDef, PoolDef, PoolType, VolumeDef,
@@ -293,6 +293,25 @@ pub fn disk_sizes(connect: &Connect, id: &VmId) -> Result<Vec<DiskSize>, VcError
             })
         })
         .collect())
+}
+
+/// Of all hard disks that libvirt can measure.
+pub fn disk_usage(connect: &Connect, id: &VmId) -> Result<Option<Usage>, VcError> {
+    let domain = lookup(connect, id).map_err(|error| from_virt(&error))?;
+    let definition = definition(&domain, 0)?;
+    let disks = definition
+        .disks()
+        .filter(|disk| disk.source().is_some() && !disk.is_removable())
+        .filter_map(|disk| domain.block_info(disk.target()?, 0).ok());
+    Ok(disks
+        .map(|info| Usage {
+            used: info.physical.min(info.allocation),
+            total: info.capacity,
+        })
+        .reduce(|sum, disk| Usage {
+            used: sum.used + disk.used,
+            total: sum.total + disk.total,
+        }))
 }
 
 #[cfg(test)]

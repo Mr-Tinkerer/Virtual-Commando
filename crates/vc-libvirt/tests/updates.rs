@@ -11,7 +11,8 @@ use virt::connect::Connect;
 use virt::domain::Domain;
 use virtual_commando_core::test_support::{TIMEOUT, block_on, conformance::Model, recv_within};
 use virtual_commando_core::{
-    AuthBroker, Connection, ErrorKind, ModelUpdate, ObjectKind, Provider, Uri, VmId, VmState,
+    AuthBroker, Connection, ErrorKind, ModelUpdate, ObjectKind, Provider, StatsRequest, Uri, VmId,
+    VmState,
 };
 use virtual_commando_libvirt::{DomainState, LibvirtProvider};
 
@@ -173,4 +174,49 @@ fn a_host_that_does_not_exist_fails_to_connect() {
         .unwrap();
     assert_eq!(error.kind(), ErrorKind::ConnectionFailed);
     assert!(error.full_text().contains("exist.xml"));
+}
+
+/// The app runs on for these, so it sees both ends.
+#[test]
+fn a_vm_that_is_off_tells_when_it_was_on() {
+    let connection = connect("test:///default");
+    let mut model = Model::new(&connection);
+    model.sync();
+    let virsh = other_program();
+    let (domain, id) = define(&virsh, "last-run");
+    model.wait_for("the new VM", |model, _| model.vms.contains_key(&id));
+    assert_eq!(model.vms[&id].last_run, None);
+
+    domain.create().unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    assert_eq!(model.vms[&id].last_run, None);
+    domain.destroy().unwrap();
+    model.wait_for_state(&id, VmState::Off);
+    let run = model.vms[&id].last_run.unwrap();
+    assert!(run.started.unwrap() <= run.stopped.unwrap());
+
+    domain.undefine().unwrap();
+}
+
+#[test]
+fn only_running_vms_are_measured() {
+    let connection = connect("test:///default");
+    let mut model = Model::new(&connection);
+    model.sync();
+    let virsh = other_program();
+    let (domain, id) = define(&virsh, "measured");
+    let request = StatsRequest {
+        devices: true,
+        guest_memory: true,
+    };
+    let stats = || block_on(connection.stats(request)).unwrap();
+    assert!(!stats().contains_key(&id));
+    domain.create().unwrap();
+    let first = stats()[&id];
+    let second = stats()[&id];
+    assert!(second.time > first.time);
+    assert!(second.cpu_time >= first.cpu_time);
+    domain.destroy().unwrap();
+    assert!(!stats().contains_key(&id));
+    domain.undefine().unwrap();
 }

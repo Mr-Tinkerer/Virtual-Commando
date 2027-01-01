@@ -201,6 +201,13 @@ pub fn host_addresses() -> Vec<(String, IpAddr)> {
     found
 }
 
+/// The unit of the times in `/proc`, as a part of a second.
+pub fn clock_ticks() -> Option<i64> {
+    // SAFETY: it only returns a number.
+    let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    (ticks > 0).then_some(ticks)
+}
+
 /// Whether this process may write to a file or folder.
 pub fn is_writable(path: &std::path::Path) -> bool {
     use std::os::unix::ffi::OsStrExt;

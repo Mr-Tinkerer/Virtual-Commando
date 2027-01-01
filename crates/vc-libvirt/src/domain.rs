@@ -8,7 +8,7 @@ use virt::domain::{Domain, DomainState as State};
 use virt::error::{Error, ErrorNumber};
 use virt::sys;
 use virtual_commando_core::{
-    Autostart, ConsoleKind, PowerAction, ProviderData, VcError, VmId, VmState, VmSummary,
+    Autostart, ConsoleKind, LastRun, PowerAction, ProviderData, VcError, VmId, VmState, VmSummary,
 };
 use virtual_commando_xml::{
     Change, DomainDef, Firmware, Item, forget_host_choices, pending_changes, undo,
@@ -48,6 +48,8 @@ pub struct DomainState {
     /// `inactive` without what another program changed there and the user has
     /// not seen yet. `None` while the app itself changes it.
     pub known: Option<DomainDef>,
+    /// When it was on, if it is off. The sync thread finds out.
+    pub last_run: Option<LastRun>,
 }
 
 impl DomainState {
@@ -104,6 +106,7 @@ impl DomainState {
             // `outside::sort_out` finds them.
             outside: Vec::new(),
             known: None,
+            last_run: None,
         })
     }
 
@@ -147,6 +150,7 @@ impl DomainState {
             pending_changes: !self.pending.is_empty(),
             vcpus: definition.map(DomainDef::vcpus),
             memory: definition.and_then(DomainDef::memory),
+            last_run: self.last_run,
             icon: app_data.icon,
             folder: app_data.folder.filter(|folder| !folder.is_empty()),
             notes: text(described.and_then(DomainDef::description)).or(app_data.notes),

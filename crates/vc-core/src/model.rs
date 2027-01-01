@@ -6,8 +6,9 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use crate::{ConsoleKind, VcError};
+use crate::{ConsoleKind, Time, VcError};
 
 /// Identifies a VM within its connection, even after a rename. What is in it
 /// is up to the provider: libvirt uses the UUID.
@@ -192,6 +193,9 @@ pub struct VmSummary {
     pub vcpus: Option<u32>,
     /// In bytes.
     pub memory: Option<u64>,
+    /// The last time it was on, if it is off and the app knows something about
+    /// that.
+    pub last_run: Option<LastRun>,
     /// The icon the user picked instead of the one for its OS.
     pub icon: Option<String>,
     /// The user's folder for it. Without one, it is listed below the folders.
@@ -204,6 +208,13 @@ impl VmSummary {
     pub fn display_name(&self) -> &str {
         self.title.as_deref().unwrap_or(&self.name)
     }
+}
+
+/// When a VM was on. Either end can be unknown, because nobody may have seen it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LastRun {
+    pub started: Option<Time>,
+    pub stopped: Option<Time>,
 }
 
 /// Objects other than VMs that only some providers have.
@@ -270,6 +281,55 @@ impl CpuTime {
         let busy = self.busy.checked_sub(earlier.busy)?;
         (total > 0).then(|| (busy as f64 / total as f64).min(1.0))
     }
+}
+
+/// What `Connection::stats` should measure besides the processor. Each of them
+/// makes the hypervisor do more.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StatsRequest {
+    /// Disks and network cards.
+    pub devices: bool,
+    /// How much of its memory the guest uses.
+    pub guest_memory: bool,
+}
+
+/// One measurement of a running VM. The counters only grow, and two of them give
+/// the speed in between. Those that the host cannot tell are `None`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VmStats {
+    pub time: Instant,
+    /// How long it has used the host's processors, all together.
+    pub cpu_time: Option<Duration>,
+    pub memory: Option<MemoryUse>,
+    /// Bytes of all disks together.
+    pub disk_read: Option<u64>,
+    pub disk_written: Option<u64>,
+    /// Bytes of all network cards together, as the guest sees it.
+    pub received: Option<u64>,
+    pub sent: Option<u64>,
+}
+
+impl VmStats {
+    pub fn new(time: Instant) -> Self {
+        Self {
+            time,
+            cpu_time: None,
+            memory: None,
+            disk_read: None,
+            disk_written: None,
+            received: None,
+            sent: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryUse {
+    /// In bytes. The total is what the guest has at the moment.
+    pub usage: Usage,
+    /// Whether the guest says so. If not, it is what the VM takes up on the
+    /// host.
+    pub is_from_guest: bool,
 }
 
 /// One message in a connection's update stream.

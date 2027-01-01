@@ -26,7 +26,8 @@ use virtual_commando_core::test_support::{
 };
 use virtual_commando_core::{
     AppMetadata, AuthBroker, Connection, ConsoleKind, ConsoleSource, ErrorKind, KeepReason,
-    ModelUpdate, NewName, PowerAction, Provider, Uri, VcError, VmFileKind, VmId, VmState,
+    ModelUpdate, NewName, PowerAction, Provider, StatsRequest, Time, Uri, VcError, VmFileKind,
+    VmId, VmState,
 };
 use virtual_commando_libvirt::{
     ApplyReport, DomainEdit, DomainState, LibvirtConnection, LibvirtProvider, NetworkState,
@@ -120,6 +121,62 @@ fn spice_console_opens_several_times() {
     while recv_within(&updates, TIMEOUT).is_some() {}
     let error = block_on(open()).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::ConnectionLost, "{error:?}");
+}
+
+#[test]
+#[ignore = "needs QEMU"]
+fn a_running_vm_is_measured() {
+    let vm = TestVm::define();
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    let request = StatsRequest {
+        devices: true,
+        guest_memory: true,
+    };
+    let stats = || block_on(connection.stats(request)).unwrap();
+    assert!(!stats().contains_key(&id));
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+
+    let first = stats()[&id];
+    std::thread::sleep(Duration::from_millis(500));
+    let second = stats()[&id];
+    assert!(second.cpu_time.unwrap() > first.cpu_time.unwrap());
+    // Nothing in the guest says how much it uses.
+    let memory = second.memory.unwrap();
+    assert!(!memory.is_from_guest && memory.usage.used > 0);
+    assert_eq!(memory.usage.total, 64 << 20);
+
+    // The app asked the guest to report its memory use. That is no change of
+    // the settings, by nobody.
+    let connection = connection.as_any().downcast_ref::<LibvirtConnection>();
+    connection.unwrap().refresh(&id);
+    model.wait_for("the new definition", |model, _| {
+        let state = model.vms[&id].data.get::<DomainState>().unwrap();
+        let live = state.live.as_ref().unwrap();
+        live.balloons().next().unwrap().stats_period().is_some()
+    });
+    let state = model.vms[&id].data.get::<DomainState>().unwrap();
+    assert!(state.pending.is_empty() && state.outside.is_empty());
+}
+
+/// Another program could have started it long before the app.
+#[test]
+#[ignore = "needs QEMU"]
+fn the_start_of_a_vm_is_found_later() {
+    let vm = TestVm::define();
+    let id = vm.id();
+    let before = Time::now().0;
+    vm.0.create().unwrap();
+    let after = Time::now().0;
+    std::thread::sleep(Duration::from_secs(2));
+    let (_connection, mut model) = connect();
+    vm.0.destroy().unwrap();
+    model.wait_for_state(&id, VmState::Off);
+    let run = model.vms[&id].last_run.unwrap();
+    let start = run.started.unwrap().0;
+    assert!((before - 1100..after + 1100).contains(&start), "{start}");
+    assert!(run.stopped.unwrap().0 >= after + 2000);
 }
 
 /// What the console shows of a VM that is not running depends on this.

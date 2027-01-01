@@ -271,6 +271,8 @@ fn is_runtime_value(live: &Element, value: &ValueChange) -> bool {
                     .iter()
                     .any(|folder| old.starts_with(folder));
         }
+        // The app turns it on for its graphs, and only until the VM shuts down.
+        ("memballoon", "stats@period") => return true,
         _ => {}
     }
     let paths: &[&str] = match live.name() {
@@ -1800,6 +1802,21 @@ mod tests {
             describe(&pending_changes(&live, &other)),
             ["interface 0: source@network lab → home"]
         );
+    }
+
+    /// The app turns them on in the running VM for its graphs.
+    #[test]
+    fn reports_of_the_memory_use_are_no_change() {
+        let vm = |balloon: &str| {
+            format!(
+                "<domain><devices><memballoon model='virtio'>{balloon}</memballoon></devices></domain>"
+            )
+        };
+        let [live, saved] = running(&vm("<stats period='2'/>"), &vm(""));
+        assert_eq!(describe(&pending_changes(&live, &saved)), [""; 0]);
+        // That of the user waits.
+        let [live, saved] = running(&vm("<stats period='2'/>"), &vm("<stats period='5'/>"));
+        assert_eq!(pending_changes(&live, &saved).len(), 1);
     }
 
     /// libvirt refuses a number with a unit in the text, such as "4194304 KiB".

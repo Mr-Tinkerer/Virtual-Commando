@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Virtual Commando contributors
 
 use std::any::Any;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -11,8 +12,8 @@ use async_channel::Receiver;
 use crate::job::JobHandle;
 use crate::{
     AppMetadata, AuthBroker, Autostart, Capabilities, ConsoleKind, ConsoleSource, DeletePlan,
-    DeviceActivity, GuestAddresses, HostInfo, ModelUpdate, NewName, PowerAction, RenameFile, Uri,
-    VcError, VmFile, VmId, VmSummary,
+    DeviceActivity, GuestAddresses, HostInfo, ModelUpdate, NewName, PowerAction, RenameFile,
+    StatsRequest, Uri, Usage, VcError, VmFile, VmId, VmStats, VmSummary,
 };
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -130,6 +131,17 @@ pub trait Connection: Send + Sync {
     /// Reads how much a running VM's devices did so far. There are no events for
     /// this, so the UI asks again while it shows it.
     fn device_activity(&self, vm: &VmId) -> BoxFuture<'static, Result<DeviceActivity, VcError>>;
+
+    /// Measures all running VMs at once. There are no events for this, so the UI
+    /// asks again while it shows it.
+    fn stats(
+        &self,
+        request: StatsRequest,
+    ) -> BoxFuture<'static, Result<BTreeMap<VmId, VmStats>, VcError>>;
+
+    /// What all disks of a VM take up on the host, and how large they can get.
+    /// `None` if it has none that the host can measure.
+    fn disk_usage(&self, vm: &VmId) -> BoxFuture<'static, Result<Option<Usage>, VcError>>;
 
     /// Reads which part of a VM that is being suspended is on the disk, as a
     /// number between 0 and 1, or `None` if nobody knows. There are no events
