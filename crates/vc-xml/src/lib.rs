@@ -14,6 +14,7 @@ mod domain;
 mod fields;
 mod host;
 mod network;
+mod new_vm;
 mod snapshot;
 mod storage;
 mod tree;
@@ -33,6 +34,7 @@ pub use domain::{
 pub use fields::Coverage;
 pub use host::{DomainCapabilities, HostGraphicsCard, HostUsbDevice};
 pub use network::{AddressFamily, DhcpHost, ForwardMode, NetworkAddress, NetworkDef};
+pub use new_vm::{NewDisk, NewVm, OsSupport};
 pub use snapshot::{SnapshotDef, SnapshotDisk, SnapshotLocation};
 pub use storage::{PoolDef, PoolType, VolumeDef, VolumeType};
 pub use tree::{Document, Element, XmlError};

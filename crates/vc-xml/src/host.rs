@@ -21,6 +21,22 @@ impl DomainCapabilities {
         Ok(Self { root })
     }
 
+    /// Such as `kvm`.
+    pub fn hypervisor(&self) -> Option<&str> {
+        self.root.get("domain")
+    }
+
+    /// Such as `x86_64`.
+    pub fn architecture(&self) -> Option<&str> {
+        self.root.get("arch")
+    }
+
+    /// What can make Windows faster, such as `vapic`.
+    pub fn hyperv_features(&self) -> Vec<&str> {
+        let hyperv = self.root.find("features/hyperv");
+        hyperv.map_or_else(Vec::new, |hyperv| values(hyperv, "features"))
+    }
+
     /// The most vCPUs that a VM of this kind can have.
     pub fn max_vcpus(&self) -> Option<u32> {
         self.root.get("vcpu@max")?.parse().ok()
