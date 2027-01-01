@@ -49,7 +49,7 @@ pub struct LibvirtConnection {
 /// Tells the sync thread what the app changes in the stored definition of a VM,
 /// so that everything else is known to be from another program. It reads the VM
 /// again after that.
-struct OwnChange {
+pub(crate) struct OwnChange {
     connect: Connect,
     vm: VmId,
     sync: Sender<Message>,
@@ -239,6 +239,13 @@ impl LibvirtConnection {
                 work(connect, job)
             })
         })
+    }
+
+    /// For an `object_job` that also changes VMs. Each of them is changed by the
+    /// app until its result is dropped.
+    pub(crate) fn own_changes(&self) -> impl Fn(&Connect, &VmId) -> OwnChange + Send + 'static {
+        let (shared, sync) = (Arc::downgrade(&self.shared), self.sync.clone());
+        move |connect, vm| OwnChange::start(&shared, connect, vm, &sync)
     }
 
     /// What there is to choose from for the settings of a VM.

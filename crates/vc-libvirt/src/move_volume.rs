@@ -20,7 +20,7 @@ use virtual_commando_core::{BoxFuture, ErrorKind, VcError, VmId};
 use virtual_commando_xml::{DomainDef, PoolDef, PoolType, VolumeDef, VolumeType};
 
 use crate::call::Call;
-use crate::connection::LibvirtConnection;
+use crate::connection::{LibvirtConnection, OwnChange};
 use crate::delete::{Users, has_host_files, source_path, with_volume};
 use crate::domain::{definition, has_managed_save, lookup as lookup_vm};
 use crate::error::from_virt;
@@ -215,6 +215,7 @@ fn run(
     pool: &str,
     name: &str,
     target: &str,
+    own_change: impl Fn(&Connect, &VmId) -> OwnChange,
     job: &mut JobContext,
 ) -> Result<(), VcError> {
     let plan = plan(connect, pool, name, target)?;
@@ -224,6 +225,8 @@ fn run(
     }]);
     job.step(0);
     let mover = move_files(&plan, job)?;
+    // Otherwise, the new paths look like changes by another program.
+    let _own: Vec<_> = plan.vms.iter().map(|vm| own_change(connect, vm)).collect();
     let result = update_vms(connect, &plan).and_then(|done| {
         let kept = mover.keep();
         if kept.is_err() {
@@ -329,8 +332,9 @@ impl LibvirtConnection {
             can_cancel: false,
         };
         let (pool, name, target) = (pool.to_owned(), name.to_owned(), target.to_owned());
+        let own_change = self.own_changes();
         self.object_job(spec, move |connect, job| {
-            run(connect, &pool, &name, &target, job)
+            run(connect, &pool, &name, &target, own_change, job)
         })
     }
 }

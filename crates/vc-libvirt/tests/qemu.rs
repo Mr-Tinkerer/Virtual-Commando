@@ -3119,7 +3119,7 @@ fn only_the_image_in_use_grows() {
 #[ignore = "needs QEMU"]
 fn a_moved_volume_takes_its_vms_along() {
     use std::os::unix::fs::MetadataExt;
-    let (connection, _) = connect();
+    let (connection, mut own_model) = connect();
     let libvirt: &LibvirtConnection = connection.as_any().downcast_ref().unwrap();
     struct Pool<'a>(&'a LibvirtConnection, String, std::path::PathBuf);
     impl Drop for Pool<'_> {
@@ -3224,6 +3224,17 @@ fn a_moved_volume_takes_its_vms_along() {
 
     move_disk(&one, &two).unwrap();
     check(&two, "two");
+    // The app did that, not another program.
+    for vm in [&by_path, &by_name] {
+        let new = source(vm);
+        own_model.wait_for("the new path", |model, _| {
+            let state = model.vms[&vm.id()].data.get::<DomainState>().unwrap();
+            let stored = state.inactive.as_ref().unwrap();
+            stored.disks().next().unwrap().source() == Some(new.clone()) && state.known.is_some()
+        });
+        let state = own_model.vms[&vm.id()].data.get::<DomainState>().unwrap();
+        assert_eq!(state.known, state.inactive);
+    }
     move_disk(&two, &far).unwrap();
     check(&far, "far");
     assert!(!Path::new(&path(&two, "disk.qcow2")).exists());
