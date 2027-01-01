@@ -6,7 +6,7 @@
 
 This document turns the **P1 (Phase 1)** rows of doc 02 into an ordered list of milestones. Each milestone says what it builds, which crates it touches, which mockups it implements, how it is tested, and when it counts as done. The last section maps every P1 row in doc 02 to its milestone, so nothing falls through.
 
-**M0 to M8 are done (2026-12-28).** M9 is next.
+**M0 to M9 are done (2027-01-01).** M10 is next.
 
 ---
 
@@ -24,7 +24,7 @@ This document turns the **P1 (Phase 1)** rows of doc 02 into an ordered list of 
 | **M6** ✓ | SPICE console | `vc-console`, `vc-app` | XL | VMs run in a tab, fullscreen, input capture |
 | **M7** ✓ | Hardware editor and XML editor | `vc-xml`, `vc-libvirt`, `vc-app` | XL | Every P1 device editable, live vs. pending shown |
 | **M8** ✓ | Storage pools and virtual networks | `vc-xml`, `vc-libvirt`, `vc-app` | L | Networks and Storage tabs |
-| **M9** | Create VM wizard, OS logos and credits | `libosinfo`, `vc-xml`, `vc-libvirt`, `vc-app` | L | ISO to running VM in under a minute (flow 4.1), real OS logos after one click |
+| **M9** ✓ | Create VM wizard, OS logos and credits | `libosinfo`, `vc-xml`, `vc-libvirt`, `vc-app` | L | ISO to running VM in under a minute (flow 4.1), real OS logos after one click |
 | **M10** | Snapshots and Home thumbnails | `vc-core`, `vc-libvirt`, `vc-app` | L | Tree view, revert, branching (flow 4.2), VM screens on Home |
 | **M11** | Clone, import and export | `vc-libvirt`, `vc-app` | L | Full clone, native bundle, disk and XML import/export |
 | **M12** | Performance graphs and libmks (Beta) | `vc-libvirt`, `vc-console`, `libmks`, `vc-app` | M | Live graphs, opt-in libmks (Beta) console |
@@ -271,7 +271,7 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 - **The XML view** is the widget `VcXmlView`, which knows nothing about VMs, so that M8 and M10 can use it. It checks the schema with `xmllint`, which is optional: without it, the view says that the XML was not checked, and libvirt still refuses what it can't read.
 - **Apply & Reboot** is `restart.rs`. It works for any provider, and waits for a pending rename before it starts the VM again. `guest_wait.rs` waits for the guest, also after a plain Shut Down or Reboot.
 - **Name** has a Rename… button that opens M5's dialog, because a rename has its own rules and is not part of Apply.
-- **The operating system list** is a short one of our own (`os::KNOWN`) until M9 brings libosinfo. **Change Icon** is a dialog and not a popover, and has generic icons but no OS logos until M9.
+- **The operating system list** of the settings is a short one of our own (`os::KNOWN`). The wizard has all of libosinfo. **Change Icon** is a dialog and not a popover, and has generic icons, and the OS logos once they are downloaded (M9).
 - **Only what the host offers is listed,** such as disk buses, CPU models and TPM types. Without an answer from libvirt, everything is.
 - **In a narrow window** the Settings / XML switch, Revert and Apply & Reboot move to a bar at the bottom.
 - **Checked on a real QEMU** with software emulation: the hot-plug matrix in `crates/vc-libvirt/tests/qemu.rs`, and Apply & Reboot with a guest that ignores the request. **Checked inside a Linux guest,** also with software emulation: every form of the editor, on Q35 and i440FX, with BIOS, UEFI and Secure Boot. Disks, media, network cards, random numbers, memory and the size of a disk change while the guest runs. A Q35 VM has only a few spare PCI ports. When they run out, further PCI devices wait for the VM to shut down. **Not tested yet:** vCPUs that are added to a running guest (Linux left them switched off there, and the Processor page has a hint about that), the sound servers, the TPM and serial ports of the host, a graphics card of the host, USB passthrough of a real device, and undoing a rename that needed the administrator's password. The owner checked renaming, also of a disk with the administrator's password, the diff, Apply, and Apply & Reboot with its notification on KVM, on KDE Plasma.
@@ -324,6 +324,20 @@ The short experiments from doc 04 §11. Their code was thrown away afterwards, a
 **Exit:** every P1 row in doc 02 §11 and §13 works, and the wizard (M9) can pick any pool and network these pages create.
 
 ### M9 · Create VM wizard, OS logos and credits
+
+**Done 2027-01-01,** except for the checks on real KVM below. What later milestones need to know:
+
+- **The wizard** is in `vc-app/src/providers/libvirt/new_vm/`. `draft.rs` has what the user chose and what follows from it, without any widget. A value follows the operating system and the host until the user changes it. `pages.rs` fills the pages, and `mod.rs` does what reaches the host. `ProviderUi::new_vm` opens it, for hosts with `Capabilities.create`.
+- **Builders:** `NewVm` in `vc-xml/src/new_vm.rs` makes the definition. `LibvirtConnection::create_vm` in `vc-libvirt/src/create.rs` makes the volumes and the VM, and takes back what it made if something fails.
+- **Detection** (`vc-libvirt/src/osinfo.rs`) has a thread of its own and gives up after 20 seconds, because libosinfo never returns from some images. It can only read images of this computer. For a remote host, the user picks the image from a pool, and the system by hand.
+- **Customize before install** is `editor::customize`, the settings dialog on a VM that does not exist yet. Apply is called Create there.
+- **On a host without a running storage pool,** the wizard plans the pool "default" in `/var/lib/libvirt/images`, or `~/.local/share/libvirt/images` for user VMs, and makes or starts it together with the VM. A virtual network that is off starts with the VM, because some systems install "default" but don't start it.
+- **An image in a folder that QEMU may not open** can be opened up with one click, with `setfacl` from the package `acl` (`vc-libvirt/src/image_access.rs`).
+- **UEFI firmware** is asked for with `stateless='no'`, because libvirt otherwise may pick one that forgets its settings ([#192](https://github.com/Mr-Tinkerer/virtual-commando/issues/192)).
+- **OS logos** are in `vc-app/src/os_logos/`. `list.rs` is the list of addresses. To add or take out a logo, change only that file. The HTTP client is `ureq` with the TLS of the system (OpenSSL), because the other choice brings a certificate list under a license that is not on the list of doc 05.
+- **Credits:** run `build-aux/credits.py` after a change of `Cargo.lock`. The CI fails if `credits-crates.xml` does not match. Everything that is not a crate goes into `credits.xml` by hand.
+
+**Still to check on a real machine:** installing Fedora, Ubuntu, Debian, Alpine and Windows 11 to the end on KVM, with Secure Boot and a TPM for Windows, and the rights of an image in a home folder.
 
 **Builds:** the New VM wizard (doc 03 §3.6) and the VM builders in `vc-xml` (doc 02 §4), the download of the OS logos (doc 03 §2.1), and the credits screen (doc 03 §3.14). Mockups: 04, 04b, 05, 05b, 11 (the "OS logos" row), 13 (the same row), 13c, 15.
 

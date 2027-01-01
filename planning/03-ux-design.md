@@ -83,14 +83,14 @@ The app is called **Virtual Commando** (decided). The crate is `virtual-commando
     | Arch Linux, Manjaro, EndeavourOS, CachyOS, Garuda | `arch-linux`, `manjaro-linux`, `endeavouros-linux`, `cachyos-linux`, `garuda-linux` |
     | Alpine, openSUSE, Gentoo, NixOS, Void Linux, Solus, Haiku | `alpine-linux`, `opensuse`, `gentoo-linux`, `nixos`, `void-linux`, `solus`, `haiku` |
 
-    All names were checked on 2026-12-31. The logos are readable at 16 px, except `windows-98`, which has text in it. Debian's, Alpine's and Windows 98's are dark on the dark style, so check their contrast there.
+    All names were checked on 2027-01-01. The logos are readable at 16 px, except `windows-98`, which has text in it. The logos of Debian, Alpine, Void Linux, Windows 98 and Windows 95 are too dark for the dark style, so they have a white plate behind them, in both styles.
 
     | Not in the collection | Where to get it |
     |---|---|
-    | FreeBSD | The [FreeBSD Foundation's logo page](https://freebsdfoundation.org/about/project/), which has PNGs and a ZIP archive |
+    | FreeBSD | `https://www.freebsd.org/favicon.svg`, the round logo without text. The pictures on the [FreeBSD Foundation's logo page](https://freebsdfoundation.org/about/project/) all have text. |
     | NetBSD | `https://www.netbsd.org/images/NetBSD-tb.png`, from its [logo page](https://www.netbsd.org/gallery/logos.html) |
-    | OpenBSD | Its [artwork page](https://www.openbsd.org/artwork.html). The file still has to be picked. |
-    | Pop!_OS | [`Pop!_OS_Icon.svg` on Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Pop!_OS_Icon.svg), because its product page has no logo. By Commons' naming scheme, the file is at `https://upload.wikimedia.org/wikipedia/commons/4/46/Pop!_OS_Icon.svg`. Not opened yet: check the address, the license and how it looks at 16 px. |
+    | OpenBSD | `https://www.openbsd.org/favicon.ico`, its fish in 32 px. The app stores it as a PNG. Its [artwork page](https://www.openbsd.org/artwork.html) only has whole pictures. |
+    | Pop!_OS | [`Pop!_OS_Icon.svg` on Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Pop!_OS_Icon.svg), because its product page has no logo. The file is at `https://upload.wikimedia.org/wikipedia/commons/4/46/Pop!_OS_Icon.svg`. Commons lists it as too simple for copyright, and as a trademark. |
     | Any other | Its project's site. Letter tile until it is on the list. |
 
   - **Trademark policies don't decide which logos are on the list** (decided 2026-12-31). The logos are trademarks of their owners, and Dashboard Icons' license doesn't cover that. Canonical, OffSec, Fedora and Microsoft ask for permission for many uses. The app shows each logo unmodified, only to say which system a VM runs, and Credits (section 3.14) says so. The list is a single file, so that a logo can be taken out easily.
@@ -250,7 +250,9 @@ An `AdwDialog` with an `AdwNavigationView` inside, four pages: **Install source 
 3. **Resources:** name, vCPUs, memory (slider plus spin button), disk size and pool, network preset (NAT / Bridged / Host-only / Custom, the Workstation names), firmware, TPM, the Windows-only VirtIO drivers row, and, in its own group at the bottom, the **Customize hardware before install** switch, which opens the full hardware editor before first boot. Defaults come from libosinfo and domain capabilities, so most people just press Next.
 4. **Summary:** everything grouped by step with "Edit" buttons back to each page, the same "Customize hardware before install" switch as step 3 in its own group (the two stay in sync), and a "Start the VM and open its console" switch.
 
-**Finish** defines the VM, starts it, and opens its tab on the console.
+**Finish** defines the VM, starts it, and opens its tab on the console. If the chosen virtual network is off, the page says so, and starting the VM turns it on. On a host without a storage pool, the wizard makes one.
+
+On another computer, the image comes from a storage pool of that host, and the user picks the operating system, because libosinfo can only read files of this computer.
 
 ### 3.7 Hardware editor (VM settings)
 
@@ -372,7 +374,7 @@ Credits everything by others that the project uses. A dialog, opened with **Cred
 
 ![Credits](mockups/15-credits.png)
 
-- **Groups:** Libraries (GTK, libadwaita, libvirt, …), Rust crates, Programs (what the app runs or talks to, such as QEMU and `xmllint`), Artwork (Dashboard Icons, Adwaita icons, …) and Build tools (Meson, Blueprint, …).
+- **Groups:** Libraries (GTK, libadwaita, libvirt, …), Programs (what the app runs or talks to, such as QEMU and `xmllint`), Artwork (Dashboard Icons, Adwaita icons, …), Build Tools (Meson, Blueprint, …) and Rust Crates, which come last because there are more than 100.
 - **Each row** has the name, what the app uses it for, and its license. It opens a page with the version if it is known, the copyright notice, the full license text and a link to the project's site.
 - **Search** covers names and licenses.
 - **OS logos:** a note under Artwork says that the logos are trademarks of their owners, only identify each OS, and don't mean that anyone endorses the app.

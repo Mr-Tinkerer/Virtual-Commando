@@ -2,6 +2,20 @@
 
 Every release of Virtual Commando, newest first.
 
+## Unreleased
+
+### New virtual machines
+
+- **Wizard:** Create a VM from an ISO image or an existing disk in four pages, with Ctrl+N, the "+" in the sidebar or New VM on the page of a connection. The app detects the operating system, and suggests processors, memory, disk, firmware and TPM for it. Create makes the disk, starts the VM and shows its screen. If something fails, nothing is left behind.
+- **Customize hardware before install:** Opens all settings of the new VM before it exists.
+- **Images in your home folder:** If QEMU may not open an image, the wizard says so and can change that with one click.
+- **Preferences:** The connection, storage pool, network, firmware and disk format that the wizard starts with.
+
+### Logos and credits
+
+- **OS logos:** One click on the welcome page or in the preferences downloads the logos of 35 operating systems, and the VMs show them. None come with the app, and it never downloads them by itself. They can also be picked as the icon of a VM.
+- **Credits:** A new entry in the main menu names every project that the app is built on, with its license.
+
 ## 0.2.0 (alpha) - 2027-01-01
 
 This release manages virtual networks and storage pools, and makes the sidebar, the tabs and the settings easier to use. It can't create VMs yet. The [known limits of 0.1.0](https://github.com/Mr-Tinkerer/virtual-commando/releases/tag/v0.1.0) still apply, except for networks and storage pools.

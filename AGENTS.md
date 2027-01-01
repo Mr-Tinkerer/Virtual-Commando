@@ -145,6 +145,8 @@ cargo test --workspace
 
 The widget tests in `crates/vc-app/src/ui_tests.rs` need a display and `blueprint-compiler`, and one test in `crates/vc-console/src/scanout.rs` needs a display. Without a display, or to keep test windows off your screen, use `xvfb-run -a cargo test --workspace`.
 
+After a change of `Cargo.lock`, run `build-aux/credits.py`, which updates the crates in the Credits dialog. Anything else by others that the app starts to use goes into `crates/vc-app/resources/credits.xml`.
+
 The [README](README.md#building) has the steps to build and run the app. CI also runs `cargo deny check`, `cargo audit` and `reuse lint`, and builds and opens the app from each distro's package. Check that CI passes after you push.
 
 - Integration tests use libvirt's built-in `test:///default` driver, which needs no QEMU, root access or daemon.

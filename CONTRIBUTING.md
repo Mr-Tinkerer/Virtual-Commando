@@ -99,6 +99,8 @@ The integration tests use libvirt's built-in `test:///default` driver, so they d
 - **Unsafe code:** run `build-aux/check-memory.sh asan` and `build-aux/check-memory.sh miri`.
 - **Consoles, hot-plug and snapshots with memory:** the test driver can't cover these. If you couldn't check them on real KVM, say so in the pull request.
 
+After a change of `Cargo.lock`, run `build-aux/credits.py`, which updates the crates in the Credits dialog.
+
 CI also runs `cargo deny check`, `cargo audit` and `reuse lint`, and builds the package for each distro.
 
 ## License
