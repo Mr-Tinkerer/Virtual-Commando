@@ -10,9 +10,10 @@ use virt::connect::Connect;
 use virt::error::{Error, ErrorNumber};
 use virt::sys;
 use virtual_commando_core::{
-    AddressSource, AppMetadata, Autostart, DeviceActivity, GuestAddresses, VcError, VmId,
+    AddressSource, AppMetadata, Autostart, ConsoleKind, DeviceActivity, GuestAddresses, VcError,
+    VmId,
 };
-use virtual_commando_xml::DomainDef;
+use virtual_commando_xml::{DomainDef, GraphicsType};
 
 use crate::apply::{self, DomainEdit, Outcome};
 use crate::domain::{definition, lookup};
@@ -73,6 +74,21 @@ pub fn set_app_metadata(connect: &Connect, id: &VmId, new: AppMetadata) -> Resul
             }
         }
         definition.set_app_data(&data);
+    })
+}
+
+pub fn add_display(connect: &Connect, id: &VmId, kind: ConsoleKind) -> Result<(), VcError> {
+    let kind = match kind {
+        ConsoleKind::Spice => GraphicsType::Spice,
+        ConsoleKind::DBus => GraphicsType::DBus,
+        ConsoleKind::Vnc => return Err(VcError::unsupported()),
+    };
+    change(connect, id, |definition| {
+        // With OpenGL, it would have to replace the other one, which can take
+        // settings away. Only the user can decide that, in the editor.
+        if !definition.has_gl() {
+            definition.add_graphics_kind(&kind);
+        }
     })
 }
 

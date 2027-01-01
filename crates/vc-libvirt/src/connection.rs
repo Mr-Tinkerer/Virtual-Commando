@@ -499,6 +499,12 @@ impl Connection for LibvirtConnection {
         })
     }
 
+    fn add_display(&self, vm: &VmId, kind: ConsoleKind) -> BoxFuture<'static, Result<(), VcError>> {
+        self.change("add display", vm, move |connect, id| {
+            manage::add_display(connect, id, kind)
+        })
+    }
+
     fn rename_plan(
         &self,
         vm: &VmId,

@@ -84,6 +84,11 @@ pub trait Connection: Send + Sync {
         change: AppMetadata,
     ) -> BoxFuture<'static, Result<(), VcError>>;
 
+    /// Gives the VM a display of this kind next to those that it has, if it has
+    /// none yet. A running VM only gets it after it was off. Some VMs can only
+    /// have one display, and then nothing changes.
+    fn add_display(&self, vm: &VmId, kind: ConsoleKind) -> BoxFuture<'static, Result<(), VcError>>;
+
     /// The files that can change with the internal name of a VM. Leaves out
     /// those that something else needs, and those the app cannot reach.
     fn rename_plan(

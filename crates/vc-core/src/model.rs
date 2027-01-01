@@ -184,6 +184,8 @@ pub struct VmSummary {
     /// The displays that the app knows, in their order. Empty if it has no
     /// screen.
     pub displays: Vec<ConsoleKind>,
+    /// The console that the user chose for it instead of the app's default.
+    pub console: Option<ConsoleKind>,
     /// Whether its firmware remembers settings in a file, as UEFI does.
     pub has_nvram: bool,
     /// The name it gets when it is off, see `Connection::rename`.

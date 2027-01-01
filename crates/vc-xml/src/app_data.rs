@@ -20,13 +20,16 @@ pub struct AppData {
     pub rename_files: Vec<String>,
     /// The files that keep their names then.
     pub keep_files: Vec<String>,
-    /// The console to use instead of the default, such as `spice`.
+    /// The console to use instead of the default, `SPICE` or `LIBMKS`.
     pub console: Option<String>,
 }
 
 impl AppData {
     pub const NAMESPACE: &str = "https://github.com/Mr-Tinkerer/virtual-commando/xmlns/1";
     pub const PREFIX: &str = "vc";
+
+    pub const SPICE: &str = "spice";
+    pub const LIBMKS: &str = "libmks";
 
     const FAVOURITE: &str = "favourite";
 

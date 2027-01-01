@@ -44,6 +44,7 @@ pub fn check(provider: &dyn Provider, uri: &Uri, vm_name: &str) {
 
     check_power(&connection, &mut model, &vm);
     check_settings(&connection, &mut model, &vm);
+    check_add_display(&connection, &mut model, &vm);
     check_rename(&connection, &mut model, &vm);
     check_unsupported(&connection, &vm);
     check_missing_vm(&connection);
@@ -208,6 +209,29 @@ fn check_settings(connection: &Arc<dyn Connection>, model: &mut Model, vm: &VmId
         if model.vms[vm].folder != folder {
             model.wait_for("the folder", |model, _| model.vms[vm].folder == folder);
         }
+    }
+}
+
+/// A running VM may only get it later, so that is not checked.
+fn check_add_display(connection: &Arc<dyn Connection>, model: &mut Model, vm: &VmId) {
+    let consoles = connection.capabilities().consoles.clone();
+    let has_kind = |kind: &ConsoleKind| consoles.contains(kind);
+    for kind in [ConsoleKind::Spice, ConsoleKind::DBus]
+        .into_iter()
+        .filter(has_kind)
+    {
+        let old = model.vms[vm].displays.clone();
+        block_on(connection.add_display(vm, kind)).expect("could not add a display");
+        if !old.contains(&kind) {
+            model.wait_for("the display", |model, _| {
+                model.vms[vm].displays.contains(&kind)
+            });
+        }
+        let new = model.vms[vm].displays.clone();
+        // A second time changes nothing.
+        block_on(connection.add_display(vm, kind)).expect("could not add a display");
+        assert_eq!(model.vms[vm].displays, new);
+        assert!(old.iter().all(|old| new.contains(old)), "{old:?} {new:?}");
     }
 }
 

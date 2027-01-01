@@ -11,7 +11,7 @@ use virtual_commando_core::{
     Autostart, ConsoleKind, LastRun, PowerAction, ProviderData, VcError, VmId, VmState, VmSummary,
 };
 use virtual_commando_xml::{
-    Change, DomainDef, Firmware, Item, forget_host_choices, pending_changes, undo,
+    AppData, Change, DomainDef, Firmware, Item, forget_host_choices, pending_changes, undo,
 };
 
 use crate::apply::is_metadata;
@@ -142,6 +142,7 @@ impl DomainState {
             has_saved_state: self.has_managed_save,
             agent_connected: definition.is_some_and(DomainDef::agent_connected),
             displays: definition.map(displays).unwrap_or_default(),
+            console: app_data.console.as_deref().and_then(chosen_console),
             has_nvram: definition
                 .and_then(DomainDef::firmware)
                 .is_some_and(|firmware| firmware != Firmware::Bios),
@@ -156,6 +157,15 @@ impl DomainState {
             notes: text(described.and_then(DomainDef::description)).or(app_data.notes),
             data: ProviderData::new(Arc::clone(self)),
         }
+    }
+}
+
+/// What the app stores for the console that the user chose.
+fn chosen_console(name: &str) -> Option<ConsoleKind> {
+    match name {
+        AppData::SPICE => Some(ConsoleKind::Spice),
+        AppData::LIBMKS => Some(ConsoleKind::DBus),
+        _ => None,
     }
 }
 

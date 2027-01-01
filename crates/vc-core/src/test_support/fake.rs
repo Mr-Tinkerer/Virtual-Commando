@@ -196,6 +196,7 @@ impl FakeConnection {
             has_saved_state: false,
             agent_connected: false,
             displays: vec![ConsoleKind::Spice],
+            console: None,
             has_nvram: false,
             pending_rename: None,
             pending_changes: false,
@@ -445,6 +446,14 @@ impl Connection for FakeConnection {
             AppMetadata::Folder(folder) => vm.folder = folder,
             AppMetadata::Icon(icon) => vm.icon = icon,
             AppMetadata::Notes(notes) => vm.notes = notes,
+        })
+    }
+
+    fn add_display(&self, vm: &VmId, kind: ConsoleKind) -> BoxFuture<'static, Result<(), VcError>> {
+        self.change_now(vm, true, |vm| {
+            if !vm.displays.contains(&kind) {
+                vm.displays.push(kind);
+            }
         })
     }
 

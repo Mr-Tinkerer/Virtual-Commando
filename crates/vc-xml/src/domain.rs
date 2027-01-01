@@ -466,6 +466,27 @@ impl DomainDef {
         self.fit_to_displays(true, is_silent && !can_have_sound);
     }
 
+    /// Gives the VM a display of this kind if it has none yet. The others stay,
+    /// except that QEMU does not start with a second one if the first draws
+    /// with OpenGL. Then that one changes its kind.
+    pub fn add_graphics_kind(&mut self, kind: &GraphicsType) {
+        if self.graphics_types().contains(&kind.as_str()) {
+            return;
+        }
+        let with_gl = self
+            .graphics()
+            .position(|graphics| graphics.gl() == Some(true));
+        if let Some(index) = with_gl {
+            self.set_graphics_kind(&DeviceRef::new("graphics", index), kind);
+            return;
+        }
+        self.add_device(match kind {
+            GraphicsType::DBus => Graphics::dbus().0,
+            _ => Graphics::spice().0,
+        });
+        self.fit_displays();
+    }
+
     pub fn remove_graphics(&mut self, place: &DeviceRef) {
         self.remove_device(place);
         self.fit_displays();
@@ -2061,6 +2082,33 @@ mod tests {
         assert_eq!((spice.gl(), spice.auto_port()), (None, Some(true)));
         domain.set_graphics_kind(&place, &GraphicsType::Vnc);
         assert_eq!(get(&domain).password(), None);
+    }
+
+    #[test]
+    fn a_second_kind_of_display_goes_next_to_the_first() {
+        let mut vm = domain(
+            "<devices><graphics type='spice' passwd='x'/><audio id='1' type='spice'/></devices>",
+        );
+        let before = vm.xml();
+        vm.add_graphics_kind(&GraphicsType::Spice);
+        assert_eq!(vm.xml(), before);
+        vm.add_graphics_kind(&GraphicsType::DBus);
+        assert_eq!(vm.graphics_types(), ["spice", "dbus"]);
+        let dbus = vm.graphics().nth(1).unwrap();
+        assert_eq!(dbus.peer_to_peer(), Some(true));
+        // The sound stays where it is.
+        let audio = vm.device(&DeviceRef::new("audio", 0)).unwrap();
+        assert_eq!(audio.attribute("type"), Some("spice"));
+
+        // With OpenGL, there can only be one.
+        let mut vm = domain(
+            "<devices><graphics type='spice'><listen type='none'/><gl enable='yes'/></graphics></devices>",
+        );
+        vm.add_graphics_kind(&GraphicsType::DBus);
+        assert_eq!(vm.graphics_types(), ["dbus"]);
+        assert!(vm.has_gl());
+        vm.add_graphics_kind(&GraphicsType::Spice);
+        assert_eq!(vm.graphics_types(), ["spice"]);
     }
 
     #[test]
