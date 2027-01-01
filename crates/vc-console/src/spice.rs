@@ -16,26 +16,17 @@ use gtk::subclass::prelude::*;
 use gtk::{gdk, gio, glib, graphene};
 use spice_client_glib as spice;
 use spice_client_glib::prelude::ChannelExt;
-use virtual_commando_core::{
-    ConsoleKind, ConsoleLogin, ConsoleSource, ErrorDetail, ErrorKind, OpenFd, VcError,
-};
+use virtual_commando_core::{ConsoleKind, ConsoleSource, ErrorDetail, ErrorKind, OpenFd, VcError};
 
-use crate::Scaling;
 use crate::frames::{Frames, PixelFormat, Surface};
 use crate::graphics_card::GraphicsCard;
 use crate::keys;
-use crate::layout::whole_pixels;
-use crate::pointer_lock::{LockKind, PointerLock};
+use crate::pointer::{Button, Pointer, PointerView, Shape};
 use crate::scanout::{self, Buffer, Layout};
-use crate::view::{ConsoleFeatures, ConsoleState, ConsoleView, ConsoleViewImpl};
+use crate::view::{ConsoleFeatures, ConsoleState, ConsoleView, ConsoleViewImpl, connection_failed};
 
 /// While the user still drags the window, the guest does not have to follow.
 const RESIZE_AFTER: Duration = Duration::from_millis(250);
-/// Some guests stop working with less.
-const SMALLEST_GUEST: (i32, i32) = (320, 200);
-/// How far a touchpad scrolls for one step of a mouse wheel.
-const SCROLL_STEP: f64 = 40.0;
-
 mod imp {
     use super::*;
 
@@ -56,17 +47,9 @@ mod imp {
         pub is_flipped: bool,
     }
 
-    /// The guest's own mouse pointer.
-    pub struct Pointer {
-        pub texture: gdk::Texture,
-        pub hotspot: (i32, i32),
-    }
-
     #[derive(Default)]
     pub struct SpiceConsole {
         pub(super) channels: RefCell<Channels>,
-        /// For the next connection.
-        pub(super) login: RefCell<Option<ConsoleLogin>>,
         /// Tells the signals of an old connection from those of this one.
         pub(super) generation: Cell<u32>,
         pub(super) frames: RefCell<Frames>,
@@ -87,16 +70,7 @@ mod imp {
         pub(super) shown_layout: RefCell<Option<Layout>>,
         /// The part of the picture that the first monitor shows.
         pub(super) monitor: Cell<Option<(u32, u32, u32, u32)>>,
-        pub(super) pointer: RefCell<Option<Pointer>>,
-        pub(super) pointer_is_hidden: Cell<bool>,
-        pub(super) pointer_at: Cell<(i32, i32)>,
-        /// The guest takes positions and not only motions.
-        pub(super) is_absolute: Cell<bool>,
-        pub(super) lock: RefCell<Option<(LockKind, PointerLock)>>,
-        /// The rest of a motion that was less than a pixel.
-        pub(super) motion_rest: Cell<(f64, f64)>,
-        pub(super) buttons: Cell<i32>,
-        pub(super) scrolled: Cell<(f64, f64)>,
+        pub(super) pointer: Pointer,
         pub(super) resize: RefCell<Option<glib::SourceId>>,
         pub(super) asked_size: Cell<(i32, i32)>,
         pub(super) after_paint: RefCell<Option<(gdk::FrameClock, glib::SignalHandlerId)>>,
@@ -154,7 +128,7 @@ mod imp {
         }
 
         fn unmap(&self) {
-            self.release_buttons();
+            self.obj().release_buttons();
             self.parent_unmap();
             // Nobody will see it, and the guest must not wait.
             self.draw_done();
@@ -208,21 +182,8 @@ mod imp {
             } else {
                 snapshot.append_texture(texture, &whole);
             }
-            // With an absolute pointer, the desktop draws it.
-            if let Some(pointer) = &*self.pointer.borrow()
-                && !self.is_absolute.get()
-                && !self.pointer_is_hidden.get()
-                && self.obj().is_connected()
-            {
-                let at = self.pointer_at.get();
-                let area = graphene::Rect::new(
-                    whole.x() + (at.0 - pointer.hotspot.0) as f32 * factor,
-                    whole.y() + (at.1 - pointer.hotspot.1) as f32 * factor,
-                    pointer.texture.width() as f32 * factor,
-                    pointer.texture.height() as f32 * factor,
-                );
-                snapshot.append_texture(&pointer.texture, &area);
-            }
+            let origin = (whole.x(), whole.y());
+            self.obj().draw_pointer(snapshot, origin, factor);
             snapshot.pop();
         }
 
@@ -274,154 +235,19 @@ mod imp {
             self.scanout_is_old.set(false);
         }
 
-        fn inputs(&self) -> Option<spice::InputsChannel> {
+        pub(super) fn inputs(&self) -> Option<spice::InputsChannel> {
             let is_connected = self.obj().is_connected();
             is_connected
                 .then(|| self.channels.borrow().inputs.clone())
                 .flatten()
         }
 
-        pub(super) fn send_position(&self, x: f64, y: f64) {
-            if let Some(inputs) = self.inputs()
-                && self.is_absolute.get()
-                && let Some(place) = self.obj().upcast_ref::<ConsoleView>().placement()
-            {
-                let (x, y) = place.to_guest(x, y);
-                inputs.position(x, y, 0, self.buttons.get());
-            }
-        }
-
-        fn send_motion(&self, x: f64, y: f64) {
-            let rest = self.motion_rest.get();
-            let (x, y) = (x + rest.0, y + rest.1);
-            self.motion_rest.set((x.fract(), y.fract()));
-            let (x, y) = (x.trunc() as i32, y.trunc() as i32);
-            if (x, y) != (0, 0)
-                && let Some(inputs) = self.inputs()
-            {
-                inputs.motion(x, y, self.buttons.get());
-            }
-        }
-
-        /// `button` is a number of SPICE.
-        pub(super) fn send_button(&self, button: i32, is_pressed: bool) {
-            let Some(inputs) = self.inputs() else { return };
-            let mask = 1 << (button - 1);
-            let buttons = self.buttons.get();
-            if is_pressed {
-                self.buttons.set(buttons | mask);
-                inputs.button_press(button, buttons | mask);
-            } else if buttons & mask != 0 {
-                self.buttons.set(buttons & !mask);
-                inputs.button_release(button, buttons & !mask);
-            }
-        }
-
-        fn release_buttons(&self) {
-            for button in 1..=7 {
-                if self.buttons.get() & (1 << (button - 1)) != 0 {
-                    self.send_button(button, false);
-                }
-            }
-        }
-
-        /// Holds the pointer if the guest only understands motions.
-        pub(super) fn update_lock(&self) {
-            let view = self.obj();
-            // Without a lock, it only is one while the desktop could move the
-            // window with the mouse.
-            let takes_drags = || {
-                view.is_grabbed()
-                    && view.capture_settings().system_shortcuts
-                    && view.holds_window_key()
-            };
-            // The hold starts when the pointer comes in, and only ends with the
-            // capture or when the compositor ends it.
-            let is_held = self
-                .lock
-                .borrow()
-                .as_ref()
-                .is_some_and(|(_, lock)| lock.is_held());
-            let is_away =
-                !view.has_pointer() && !is_held && PointerLock::needs_pointer(view.upcast_ref());
-            let needed = if is_away {
-                None
-            } else if view.is_mouse_locked() && !self.is_absolute.get() {
-                view.visible_area().map(LockKind::Locked)
-            } else if view.is_mouse_locked() || takes_drags() {
-                view.visible_area().map(LockKind::Confined)
-            } else {
-                None
-            };
-            let is_right = match (needed, &*self.lock.borrow()) {
-                (Some(LockKind::Locked(_)), Some((LockKind::Locked(_), lock)))
-                    if lock.follows_view() =>
-                {
-                    true
-                }
-                (needed, current) => needed == current.as_ref().map(|(kind, _)| *kind),
-            };
-            if is_right {
-                return;
-            }
-            // A window can only have one at a time.
-            self.lock.take();
-            if let Some(kind) = needed {
-                let lock = PointerLock::new(
-                    view.upcast_ref(),
-                    kind,
-                    glib::clone!(
-                        #[weak(rename_to = imp)]
-                        self,
-                        move |x, y| imp.send_motion(x, y)
-                    ),
-                    glib::clone!(
-                        #[weak(rename_to = imp)]
-                        self,
-                        move || imp.update_lock()
-                    ),
-                );
-                if lock.is_none() && matches!(kind, LockKind::Locked(_)) {
-                    tracing::warn!("This display cannot lock the pointer");
-                }
-                self.lock.replace(lock.map(|lock| (kind, lock)));
-            }
-            self.update_cursor();
-        }
-
-        /// Gives the pointer of the desktop the shape of the guest's.
-        pub(super) fn update_cursor(&self) {
-            let view = self.obj();
-            let cursor = if !view.is_connected() {
-                None
-            } else if !self.is_absolute.get() {
-                view.is_mouse_locked().then(no_cursor).flatten()
-            } else if self.pointer_is_hidden.get() {
-                no_cursor()
-            } else {
-                self.pointer
-                    .borrow()
-                    .as_ref()
-                    .and_then(|pointer| cursor_of(pointer, view.pixel_scale()))
-            };
-            view.set_cursor(cursor.as_ref());
-        }
-
         /// Asks the guest for a screen of the size of the widget.
         fn ask_for_size(&self) {
             let view = self.obj();
-            if !view.is_connected()
-                || !view.is_mapped()
-                || !view.resizes_guest()
-                || !view.features().resize_guest
-                || view.scaling() != Scaling::Fit
-            {
+            let Some((width, height)) = view.size_for_guest() else {
                 return;
-            }
-            let scale = view.pixel_scale();
-            // One pixel too many, and the picture would be made smaller.
-            let width = whole_pixels(view.width(), scale).max(SMALLEST_GUEST.0);
-            let height = whole_pixels(view.height(), scale).max(SMALLEST_GUEST.1);
+            };
             // A guest that rounds it must not be asked again and again.
             if self.asked_size.replace((width, height)) == (width, height) {
                 return;
@@ -466,17 +292,13 @@ mod imp {
             // Before the channels go away, so that the last picture is new.
             self.update_picture();
             self.generation.set(self.generation.get().wrapping_add(1));
-            self.lock.take();
             self.stop_reading();
             self.graphics_card.take();
             self.scanout_is_logged.set(false);
             self.shown_layout.take();
             self.draw_is_pending.set(false);
-            self.buttons.set(0);
             self.asked_size.set((0, 0));
-            self.pointer.take();
-            self.pointer_is_hidden.set(false);
-            self.is_absolute.set(false);
+            self.pointer.reset();
             if let Some(resize) = self.resize.take() {
                 resize.remove();
             }
@@ -496,7 +318,7 @@ mod imp {
                 }
             }
             if keys::moves_windows(&key) {
-                self.update_lock();
+                self.obj().update_lock();
             }
         }
 
@@ -512,13 +334,13 @@ mod imp {
         fn grab_changed(&self) {
             let view = self.obj();
             if !view.is_grabbed() && !view.is_mouse_locked() {
-                self.release_buttons();
+                view.release_buttons();
             }
-            self.update_lock();
+            view.update_lock();
         }
 
         fn pointer_crossed(&self) {
-            self.update_lock();
+            self.obj().update_lock();
         }
 
         fn layout_changed(&self) {
@@ -531,7 +353,7 @@ mod imp {
                         imp.resize.take();
                         imp.ask_for_size();
                         // The pointer may have more or less space now.
-                        imp.update_lock();
+                        imp.obj().update_lock();
                     }
                 ),
             );
@@ -553,6 +375,12 @@ mod imp {
             let node = snapshot.to_node()?;
             let renderer = view.native()?.renderer()?;
             Some(renderer.render_texture(node, Some(&area)))
+        }
+
+        fn show_picture(&self, picture: Option<&gdk::Texture>) {
+            self.scanout.take();
+            self.monitor.set(None);
+            self.picture.replace(picture.cloned());
         }
     }
 }
@@ -595,31 +423,6 @@ macro_rules! current {
 }
 
 impl SpiceConsole {
-    /// Shows a picture from before, until there is a new one.
-    pub fn show_picture(&self, picture: &gdk::Texture) {
-        let imp = self.imp();
-        imp.scanout.take();
-        imp.monitor.set(None);
-        imp.picture.replace(Some(picture.clone()));
-        self.set_guest_size(picture.width() as u32, picture.height() as u32);
-        self.queue_draw();
-    }
-
-    /// Leaves nothing but the background.
-    pub fn clear_picture(&self) {
-        let imp = self.imp();
-        imp.scanout.take();
-        imp.picture.take();
-        imp.monitor.set(None);
-        self.set_guest_size(0, 0);
-        self.queue_draw();
-    }
-
-    /// The password for the next `open`, if the display has one.
-    pub fn set_login(&self, login: Option<ConsoleLogin>) {
-        self.imp().login.replace(login);
-    }
-
     fn open_session(&self, open: OpenFd, graphics_card: Option<PathBuf>) {
         let graphics_card = graphics_card.map(GraphicsCard::new);
         self.imp().graphics_card.replace(graphics_card);
@@ -627,7 +430,7 @@ impl SpiceConsole {
         session.set_enable_audio(false);
         session.set_enable_usbredir(false);
         session.set_enable_smartcard(false);
-        if let Some(login) = &*self.imp().login.borrow() {
+        if let Some(login) = self.login() {
             session.set_username(login.user_name.as_deref());
             session.set_password(Some(login.password.reveal()));
         }
@@ -754,13 +557,11 @@ impl SpiceConsole {
         main.connect_main_mouse_update(current!(view, |main| {
             let is_absolute = main.mouse_mode() & spice::MouseMode::CLIENT.bits() != 0;
             tracing::debug!("The guest's pointer is absolute: {is_absolute}");
-            view.imp().is_absolute.set(is_absolute);
-            view.imp().update_lock();
+            view.set_absolute(is_absolute);
             view.set_features(ConsoleFeatures {
                 free_pointer: is_absolute,
                 ..view.features()
             });
-            view.queue_draw();
         }));
     }
 
@@ -982,30 +783,12 @@ impl SpiceConsole {
         cursor.connect_notify_local(
             Some("cursor"),
             current!(view, |cursor, _| {
-                view.imp()
-                    .pointer
-                    .replace(cursor.cursor().as_ref().and_then(pointer_of));
-                view.imp().pointer_is_hidden.set(false);
-                view.imp().update_cursor();
-                view.queue_draw();
+                view.set_shape(cursor.cursor().as_ref().and_then(shape_of));
             }),
         );
-        cursor.connect_cursor_hide(current!(view, |_| {
-            view.imp().pointer_is_hidden.set(true);
-            view.imp().update_cursor();
-            view.queue_draw();
-        }));
-        cursor.connect_cursor_reset(current!(view, |_| {
-            view.imp().pointer.take();
-            view.imp().pointer_is_hidden.set(false);
-            view.imp().update_cursor();
-            view.queue_draw();
-        }));
-        cursor.connect_cursor_move(current!(view, |_, x, y| {
-            view.imp().pointer_at.set((x, y));
-            view.imp().pointer_is_hidden.set(false);
-            view.queue_draw();
-        }));
+        cursor.connect_cursor_hide(current!(view, |_| view.set_pointer_hidden(true)));
+        cursor.connect_cursor_reset(current!(view, |_| view.set_shape(None)));
+        cursor.connect_cursor_move(current!(view, |_, x, y| view.set_pointer_at(x, y)));
     }
 
     /// Caps Lock and Num Lock are the same in the guest as on the desktop.
@@ -1049,106 +832,37 @@ impl SpiceConsole {
                 view.sync_locks();
             }
         });
-        let motion = gtk::EventControllerMotion::new();
-        motion.connect_enter(glib::clone!(
-            #[weak]
-            view,
-            move |_, x, y| view.imp().send_position(x, y)
-        ));
-        motion.connect_motion(glib::clone!(
-            #[weak]
-            view,
-            move |_, x, y| view.imp().send_position(x, y)
-        ));
-        self.add_controller(motion);
+        self.add_pointer_controllers();
+    }
+}
 
-        // A gesture would give up when the pointer moves too far.
-        let buttons = gtk::EventControllerLegacy::new();
-        buttons.connect_event(glib::clone!(
-            #[weak]
-            view,
-            #[upgrade_or]
-            glib::Propagation::Proceed,
-            move |_, event| view.button_event(event)
-        ));
-        self.add_controller(buttons);
-
-        let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
-        scroll.connect_scroll(glib::clone!(
-            #[weak]
-            view,
-            #[upgrade_or]
-            glib::Propagation::Proceed,
-            move |scroll, _, y| {
-                if !view.takes_pointer() {
-                    return glib::Propagation::Proceed;
-                }
-                let steps = match scroll.unit() {
-                    gdk::ScrollUnit::Surface => y / SCROLL_STEP,
-                    _ => y,
-                };
-                view.scroll(steps);
-                glib::Propagation::Stop
-            }
-        ));
-        self.add_controller(scroll);
+impl PointerView for SpiceConsole {
+    fn pointer(&self) -> &Pointer {
+        &self.imp().pointer
     }
 
-    /// An absolute pointer works without locking it.
-    fn takes_pointer(&self) -> bool {
-        self.is_connected() && (self.imp().is_absolute.get() || self.is_mouse_locked())
-    }
-
-    fn button_event(&self, event: &gdk::Event) -> glib::Propagation {
-        let is_pressed = match event.event_type() {
-            gdk::EventType::ButtonPress => true,
-            gdk::EventType::ButtonRelease => false,
-            _ => return glib::Propagation::Proceed,
-        };
-        let button = event
-            .downcast_ref::<gdk::ButtonEvent>()
-            .map(|event| event.button());
-        let button = match button {
-            Some(1) => spice::MouseButton::Left,
-            Some(2) => spice::MouseButton::Middle,
-            Some(3) => spice::MouseButton::Right,
-            Some(8) => spice::MouseButton::Side,
-            Some(9) => spice::MouseButton::Extra,
-            _ => return glib::Propagation::Proceed,
-        };
-        if !self.is_connected() {
-            return glib::Propagation::Proceed;
+    fn send_position(&self, x: i32, y: i32) {
+        if let Some(inputs) = self.imp().inputs() {
+            inputs.position(x, y, 0, self.pointer().buttons());
         }
-        let had_pointer = self.takes_pointer();
+    }
+
+    fn send_motion(&self, x: i32, y: i32) {
+        if let Some(inputs) = self.imp().inputs() {
+            inputs.motion(x, y, self.pointer().buttons());
+        }
+    }
+
+    fn send_button(&self, button: Button, is_pressed: bool) {
+        let Some(inputs) = self.imp().inputs() else {
+            return;
+        };
+        let buttons = self.pointer().buttons();
         if is_pressed {
-            self.clicked();
+            inputs.button_press(button as i32, buttons);
+        } else {
+            inputs.button_release(button as i32, buttons);
         }
-        // The click that locks a pointer without a position means nothing
-        // to the guest.
-        if had_pointer {
-            self.imp().send_button(button as i32, is_pressed);
-        }
-        glib::Propagation::Stop
-    }
-
-    fn scroll(&self, steps: f64) {
-        let imp = self.imp();
-        let mut total = imp.scrolled.get().1 + steps;
-        // Changing the direction must not have to undo the rest first.
-        if imp.scrolled.get().1 * steps < 0.0 {
-            total = steps;
-        }
-        while total.abs() >= 1.0 {
-            let button = if total < 0.0 {
-                spice::MouseButton::Up
-            } else {
-                spice::MouseButton::Down
-            };
-            imp.send_button(button as i32, true);
-            imp.send_button(button as i32, false);
-            total -= total.signum();
-        }
-        imp.scrolled.set((0.0, total));
     }
 }
 
@@ -1163,44 +877,7 @@ fn asks_for_user(error: &glib::Error) -> Option<bool> {
     }
 }
 
-fn connection_failed(detail: Option<ErrorDetail>) -> VcError {
-    let error = VcError::new(
-        ErrorKind::ConnectionFailed,
-        gettext("The connection to the screen of the virtual machine failed"),
-    );
-    match detail {
-        Some(detail) => error.with_detail(detail),
-        None => error,
-    }
-}
-
-fn no_cursor() -> Option<gdk::Cursor> {
-    gdk::Cursor::from_name("none", None)
-}
-
-/// The guest's pointer has the size that it has on the guest's screen.
-fn cursor_of(pointer: &imp::Pointer, scale: f64) -> Option<gdk::Cursor> {
-    let (x, y) = pointer.hotspot;
-    let fallback = gdk::Cursor::from_name("default", None);
-    if scale == 1.0 {
-        let cursor = gdk::Cursor::from_texture(&pointer.texture, x, y, fallback.as_ref());
-        return Some(cursor);
-    }
-    let texture = pointer.texture.clone();
-    gdk::Cursor::from_callback(
-        move |_, _, scale, width, height, hotspot_x, hotspot_y| {
-            let units = |pixels: i32| (f64::from(pixels) / scale).round() as i32;
-            *width = units(texture.width()).max(1);
-            *height = units(texture.height()).max(1);
-            *hotspot_x = units(x);
-            *hotspot_y = units(y);
-            texture.clone()
-        },
-        fallback.as_ref(),
-    )
-}
-
-fn pointer_of(shape: &spice::CursorShape) -> Option<imp::Pointer> {
+fn shape_of(shape: &spice::CursorShape) -> Option<Shape> {
     let (width, height) = (shape.width(), shape.height());
     if width <= 0 || height <= 0 {
         return None;
@@ -1226,7 +903,7 @@ fn pointer_of(shape: &spice::CursorShape) -> Option<imp::Pointer> {
         width as usize * 4,
     );
     let clamp = |at: i32, size: i32| at.clamp(0, size - 1);
-    Some(imp::Pointer {
+    Some(Shape {
         texture: texture.upcast(),
         hotspot: (clamp(shape.hot_x(), width), clamp(shape.hot_y(), height)),
     })

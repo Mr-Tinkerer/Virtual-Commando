@@ -103,6 +103,7 @@ crates/vc-app/src/widgets/performance.rs
 crates/vc-app/src/widgets/power_buttons.rs
 crates/vc-app/src/widgets/xml_view.rs
 crates/vc-console/src/spice.rs
+crates/vc-console/src/view.rs
 crates/vc-core/src/error.rs
 crates/vc-core/src/name.rs
 crates/vc-core/src/registry.rs

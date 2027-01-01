@@ -8,6 +8,7 @@ mod frames;
 mod graphics_card;
 mod keys;
 mod layout;
+mod pointer;
 mod pointer_lock;
 mod protocol_error;
 mod scanout;

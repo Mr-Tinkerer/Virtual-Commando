@@ -7,21 +7,25 @@
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
+use gettextrs::gettext;
 use gtk::glib::subclass::Signal;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, graphene};
-use virtual_commando_core::{ConsoleSource, VcError};
+use virtual_commando_core::{ConsoleLogin, ConsoleSource, ErrorDetail, ErrorKind, VcError};
 
 use self::imp::Grab;
 use crate::combo::{self, ModifierTracker, modifiers_of};
-use crate::layout::{Placement, Scaling};
+use crate::layout::{Placement, Scaling, whole_pixels};
 use crate::{KeyCombo, keys, typing};
 
 /// Guests look for new keys only every few milliseconds, firmware even less.
 const KEYS_HELD: Duration = Duration::from_millis(60);
 /// QEMU keeps only a few keys that the guest did not read yet.
 const TYPING_PAUSE: Duration = Duration::from_millis(12);
+
+/// Some guests stop working with less.
+const SMALLEST_GUEST: (i32, i32) = (320, 200);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum ConsoleState {
@@ -96,6 +100,8 @@ mod imp {
     pub struct ConsoleView {
         pub(super) state: RefCell<ConsoleState>,
         pub(super) features: Cell<ConsoleFeatures>,
+        /// For the next connection.
+        pub(super) login: RefCell<Option<ConsoleLogin>>,
         pub(super) guest_size: Cell<(u32, u32)>,
         pub(super) scaling: Cell<Scaling>,
         pub(super) resizes_guest: Cell<bool>,
@@ -140,6 +146,7 @@ mod imp {
         pub(super) pointer_crossed: fn(&super::ConsoleView),
         pub(super) layout_changed: fn(&super::ConsoleView),
         pub(super) screenshot: fn(&super::ConsoleView) -> Option<gdk::Texture>,
+        pub(super) show_picture: fn(&super::ConsoleView, Option<&gdk::Texture>),
     }
 
     // SAFETY: the struct is `repr(C)` and starts with the class of the parent.
@@ -166,6 +173,7 @@ mod imp {
             class.pointer_crossed = |_| {};
             class.layout_changed = |_| {};
             class.screenshot = |_| None;
+            class.show_picture = |_, _| {};
         }
     }
 
@@ -315,6 +323,8 @@ pub trait ConsoleViewImpl:
     /// The space or the settings for it are different.
     fn layout_changed(&self);
     fn screenshot(&self) -> Option<gdk::Texture>;
+    /// See `show_picture` and `clear_picture`. The size is set already.
+    fn show_picture(&self, picture: Option<&gdk::Texture>);
 }
 
 fn imp<T: ConsoleViewImpl>(view: &ConsoleView) -> &T {
@@ -338,6 +348,7 @@ unsafe impl<T: ConsoleViewImpl> IsSubclassable<T> for ConsoleView {
         class.pointer_crossed = |view| imp::<T>(view).pointer_crossed();
         class.layout_changed = |view| imp::<T>(view).layout_changed();
         class.screenshot = |view| imp::<T>(view).screenshot();
+        class.show_picture = |view, picture| imp::<T>(view).show_picture(picture);
     }
 }
 
@@ -377,6 +388,29 @@ impl ConsoleView {
 
     pub fn screenshot(&self) -> Option<gdk::Texture> {
         (self.class().as_ref().screenshot)(self)
+    }
+
+    /// Shows a picture from before, until there is a new one.
+    pub fn show_picture(&self, picture: &gdk::Texture) {
+        self.set_guest_size(picture.width() as u32, picture.height() as u32);
+        (self.class().as_ref().show_picture)(self, Some(picture));
+        self.queue_draw();
+    }
+
+    /// Leaves nothing but the background.
+    pub fn clear_picture(&self) {
+        self.set_guest_size(0, 0);
+        (self.class().as_ref().show_picture)(self, None);
+        self.queue_draw();
+    }
+
+    /// The password for the next `open`, if the display has one.
+    pub fn set_login(&self, login: Option<ConsoleLogin>) {
+        self.imp().login.replace(login);
+    }
+
+    pub(crate) fn login(&self) -> Option<ConsoleLogin> {
+        self.imp().login.borrow().clone()
     }
 
     /// The state, the guest's size or the features changed.
@@ -807,6 +841,24 @@ impl ConsoleView {
         self.imp().pointer.clone()
     }
 
+    /// The size that the guest's screen should have now, if it has to follow
+    /// the widget.
+    pub(crate) fn size_for_guest(&self) -> Option<(i32, i32)> {
+        let follows = self.is_connected()
+            && self.is_mapped()
+            && self.resizes_guest()
+            && self.features().resize_guest
+            && self.scaling() == Scaling::Fit;
+        let scale = self.pixel_scale();
+        // One pixel too many, and the picture would be made smaller.
+        follows.then(|| {
+            (
+                whole_pixels(self.width(), scale).max(SMALLEST_GUEST.0),
+                whole_pixels(self.height(), scale).max(SMALLEST_GUEST.1),
+            )
+        })
+    }
+
     pub(crate) fn placement(&self) -> Option<Placement> {
         Placement::new(
             (self.width(), self.height()),
@@ -877,6 +929,17 @@ impl ConsoleView {
     }
 }
 
+pub(crate) fn connection_failed(detail: Option<ErrorDetail>) -> VcError {
+    let error = VcError::new(
+        ErrorKind::ConnectionFailed,
+        gettext("The connection to the screen of the virtual machine failed"),
+    );
+    match detail {
+        Some(detail) => error.with_detail(detail),
+        None => error,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -905,6 +968,7 @@ mod tests {
         impl ConsoleViewImpl for Guest {
             fn open(&self, _: ConsoleSource) {}
             fn close(&self) {}
+            fn show_picture(&self, _: Option<&gdk::Texture>) {}
             fn key(&self, key: u32, is_pressed: bool) {
                 let letter = match key {
                     keys::KEY_LEFTSHIFT => return self.shift.set(is_pressed),
