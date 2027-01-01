@@ -20,6 +20,9 @@ use crate::logging::steps::{N_, Step};
 /// What `license` of an entry says if there is none.
 const TRADEMARK: &str = "trademark";
 
+/// In characters.
+const LICENSE_WIDTH: usize = 20;
+
 /// One project.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Entry {
@@ -256,6 +259,17 @@ impl VcCredits {
         imp.results.set_visible_child_name(page);
     }
 
+    /// Escape clears the search first.
+    #[template_callback]
+    fn search_stopped(&self) {
+        let search = &self.imp().search;
+        if search.text().is_empty() {
+            self.close();
+        } else {
+            search.set_text("");
+        }
+    }
+
     fn show_entry(&self, group: usize, index: usize) {
         let credits = Rc::clone(&self.imp().credits.borrow());
         let entry = &credits.groups[group].1[index];
@@ -280,10 +294,14 @@ fn row(entry: &Entry) -> adw::ActionRow {
         .subtitle_lines(2)
         .activatable(true)
         .build();
+    // Only long ones get more than one line.
+    let license = entry.license_name();
+    let width = license.chars().count().min(LICENSE_WIDTH) as i32;
     let license = gtk::Label::builder()
-        .label(entry.license_name())
+        .label(license)
         .wrap(true)
-        .max_width_chars(22)
+        .width_chars(width)
+        .max_width_chars(width)
         .justify(gtk::Justification::Right)
         .xalign(1.0)
         .css_classes(["dimmed", "caption"])
@@ -371,7 +389,7 @@ fn page(entry: &Entry, texts: &HashMap<String, String>) -> adw::NavigationPage {
         content.append(&text);
     }
     let clamp = adw::Clamp::builder()
-        .maximum_size(600)
+        .maximum_size(680)
         .child(&content)
         .build();
     let scroller = gtk::ScrolledWindow::builder()
