@@ -3,6 +3,7 @@
 
 //! The wizard on libvirt's test driver, which keeps everything in memory.
 
+use virtual_commando_core::VmState;
 use virtual_commando_libvirt::DomainState;
 
 use super::super::editor::VcHardwareEditor;
@@ -21,7 +22,10 @@ struct Wizard {
 impl Wizard {
     /// `name` is for an image file that exists, but is empty.
     fn new(name: &str) -> Self {
-        let host = Host::new();
+        Self::on(Host::new(), name)
+    }
+
+    fn on(host: Host, name: &str) -> Self {
         let view = VcMainView::new(std::rc::Rc::clone(&host.library));
         host.window.set_content(Some(&view));
         host.window.present();
@@ -172,4 +176,36 @@ fn the_hardware_can_be_changed_before_the_vm_exists() {
         let domain = state.definition().unwrap();
         assert_eq!(domain.description(), Some("For tests"));
     });
+}
+
+#[gtk::test]
+fn a_network_that_is_off_starts_with_the_vm() {
+    let host = Host::new();
+    let connection = host.connection.clone();
+    let context = glib::MainContext::default();
+    let networks = || {
+        let networks = call(&connection, |libvirt| libvirt.networks());
+        context.block_on(networks).unwrap()
+    };
+    let default = networks().into_iter().find(|it| it.name == "default");
+    let default = default.unwrap();
+    let stop = call(&connection, |libvirt| libvirt.stop_network(&default.uuid));
+    context.block_on(stop).unwrap();
+
+    let wizard = Wizard::on(host, "offline.iso");
+    let imp = wizard.dialog.imp();
+    wizard.pick();
+    wizard.next();
+    wizard.next();
+    assert_eq!(
+        imp.network_row.subtitle().as_deref(),
+        Some("It is off. Starting the new VM turns it on.")
+    );
+    wizard.next();
+    wizard.next();
+    let vms = || items::<VcVm>(connection.vms());
+    let is_running =
+        |vm: &VcVm| vm.display_name() == "New VM" && vm.with(|vm| vm.state == VmState::Running);
+    wait_until(|| vms().iter().any(is_running));
+    assert!(networks().iter().all(|network| network.active));
 }

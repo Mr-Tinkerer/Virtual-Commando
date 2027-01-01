@@ -5,8 +5,6 @@
 
 use std::sync::Arc;
 
-use virtual_commando_xml::NicSource;
-
 use super::draft::{GIB, MEMORY_STEP, MIB};
 use super::*;
 use crate::os;
@@ -666,6 +664,19 @@ impl VcNewVmDialog {
             gettext("{size} free").replace("{size}", &format::bytes(free))
         } else if pool.is_none() {
             gettext("This host has none that is running")
+        } else {
+            String::new()
+        });
+
+        let stopped = draft.network().and_then(|source| match source {
+            NicSource::Network(name) => {
+                let mut networks = draft.host.networks.iter();
+                networks.find(|it| it.name == name && !it.active)
+            }
+            _ => None,
+        });
+        imp.network_row.set_subtitle(&if stopped.is_some() {
+            gettext("It is off. Starting the new VM turns it on.")
         } else {
             String::new()
         });

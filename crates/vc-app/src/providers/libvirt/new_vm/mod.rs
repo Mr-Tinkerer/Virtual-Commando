@@ -22,11 +22,11 @@ use gtk::{CompositeTemplate, gio, glib};
 use virtual_commando_core::{ErrorKind, PowerAction, VcError, VmId};
 use virtual_commando_libvirt::osinfo::{self, OsInfo};
 use virtual_commando_libvirt::{BlockedFolders, DomainEdit};
-use virtual_commando_xml::{DiskFormat, DiskSource, Firmware};
+use virtual_commando_xml::{DiskFormat, DiskSource, DomainDef, Firmware, NicSource};
 
 use self::draft::{Defaults, Draft, FirmwareChoice, Source};
 use super::editor::{self, Choice, Image, ImagePlace, Preset};
-use super::{call, devices};
+use super::{call, definition, devices};
 use crate::library::{VcConnection, VcVm, items};
 use crate::logging::steps::{self, N_, Step};
 use crate::main_view::VcMainView;
@@ -112,6 +112,8 @@ mod imp {
         pub pool_row: TemplateChild<adw::ComboRow>,
         #[template_child]
         pub existing_row: TemplateChild<adw::ActionRow>,
+        #[template_child]
+        pub network_row: TemplateChild<adw::ActionRow>,
         #[template_child]
         pub network_kind: TemplateChild<adw::ToggleGroup>,
         #[template_child]
@@ -828,6 +830,33 @@ impl VcNewVmDialog {
         Ok(())
     }
 
+    /// The network that libvirt brings along is off on some systems, and a VM
+    /// does not start without its network. If one cannot start, the VM says so.
+    async fn start_networks(&self, vm: &VcVm) {
+        let needed: Vec<_> = vm.with(|vm| {
+            let nics = definition(vm).into_iter().flat_map(DomainDef::interfaces);
+            nics.filter_map(|nic| match nic.source() {
+                NicSource::Network(name) => Some(name),
+                _ => None,
+            })
+            .collect()
+        });
+        if needed.is_empty() {
+            return;
+        }
+        let connection = self.connection();
+        let networks = call(connection, |libvirt| libvirt.networks()).await;
+        // The call logs why it did not work.
+        for network in networks.unwrap_or_default() {
+            if !network.active && needed.contains(&network.name) {
+                let start = call(connection, |libvirt| libvirt.start_network(&network.uuid));
+                if start.await.is_ok() {
+                    tracing::info!(name = network.name, "started the network of the new VM");
+                }
+            }
+        }
+    }
+
     /// Closes the wizard, and shows the new VM once the host told about it.
     async fn show_vm(&self, id: &VmId) {
         let connection = self.connection().clone();
@@ -848,6 +877,7 @@ impl VcNewVmDialog {
         };
         if starts {
             view.open_vm_at(&vm, "console");
+            self.start_networks(&vm).await;
             vm_actions::power(&view, &vm, PowerAction::Start).await;
         } else {
             view.open_vm_at(&vm, "details");
