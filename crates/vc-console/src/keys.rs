@@ -10,6 +10,10 @@ pub const KEY_LEFTCTRL: u32 = 29;
 pub const KEY_LEFTSHIFT: u32 = 42;
 pub const KEY_LEFTALT: u32 = 56;
 pub const KEY_CAPSLOCK: u32 = 58;
+#[cfg(feature = "libmks")]
+pub const KEY_NUMLOCK: u32 = 69;
+#[cfg(feature = "libmks")]
+pub const KEY_SCROLLLOCK: u32 = 70;
 pub const KEY_PRINT: u32 = 99;
 pub const KEY_RIGHTALT: u32 = 100;
 pub const KEY_DELETE: u32 = 111;
@@ -57,6 +61,14 @@ pub fn us_letter(key: u32) -> Option<char> {
 pub fn scancode(key: u32) -> Option<u32> {
     let code = SCANCODES.get(key as usize).copied()?;
     (code != 0).then_some(code.into())
+}
+
+/// What QEMU's D-Bus display wants ("qnum"): like `scancode`, but a code fits
+/// into a byte.
+#[cfg(feature = "libmks")]
+pub fn qnum(key: u32) -> Option<u32> {
+    let code = scancode(key)?;
+    Some((code & 0x7f) | ((code & 0x100) >> 1))
 }
 
 /// By Linux key code. From the keycodemapdb project, which QEMU and spice-gtk
@@ -115,5 +127,10 @@ mod tests {
         assert_eq!([26, 28].map(us_letter), [None; 2]);
         assert_eq!(scancode(0), None);
         assert_eq!(scancode(5000), None);
+        #[cfg(feature = "libmks")]
+        assert_eq!(
+            [KEY_LEFTCTRL, KEY_RIGHTALT, KEY_DELETE, 0].map(qnum),
+            [Some(0x1d), Some(0xb8), Some(0xd3), None]
+        );
     }
 }

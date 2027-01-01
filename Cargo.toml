@@ -10,6 +10,8 @@ members = [
     "crates/vc-console",
     "crates/vc-app",
 ]
+# Only built with the feature `libmks`, because distros don't have it yet.
+exclude = ["bindings/libmks", "bindings/libmks-sys"]
 
 [workspace.package]
 version = "0.2.0"
@@ -24,6 +26,7 @@ virtual-commando-xml = { path = "crates/vc-xml" }
 virtual-commando-core = { path = "crates/vc-core" }
 virtual-commando-libvirt = { path = "crates/vc-libvirt" }
 virtual-commando-console = { path = "crates/vc-console" }
+libmks = { path = "bindings/libmks" }
 
 adw = { package = "libadwaita", version = "0.9", features = ["v1_7"] }
 async-channel = "2.5"

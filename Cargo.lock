@@ -766,6 +766,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "libmks"
+version = "1.0.0"
+dependencies = [
+ "gdk4",
+ "gio",
+ "glib",
+ "gtk4",
+ "libmks-sys",
+]
+
+[[package]]
+name = "libmks-sys"
+version = "1.0.0"
+dependencies = [
+ "gdk4-sys",
+ "gio-sys",
+ "glib-sys",
+ "gobject-sys",
+ "libc",
+ "pkg-config",
+]
+
+[[package]]
 name = "libusb1-sys"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1477,6 +1500,7 @@ dependencies = [
  "glib-unix",
  "gtk4",
  "libc",
+ "libmks",
  "spice-client-glib",
  "tracing",
  "virtual-commando-core",

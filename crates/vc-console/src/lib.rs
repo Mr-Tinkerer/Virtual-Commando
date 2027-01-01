@@ -8,6 +8,8 @@ mod frames;
 mod graphics_card;
 mod keys;
 mod layout;
+#[cfg(feature = "libmks")]
+mod mks;
 mod pointer;
 mod pointer_lock;
 mod protocol_error;
@@ -19,6 +21,8 @@ mod view;
 pub use combo::KeyCombo;
 pub use keys::{KEY_BACKSPACE, KEY_DELETE, KEY_F, KEY_LEFTALT, KEY_LEFTCTRL, KEY_PRINT, from_gtk};
 pub use layout::Scaling;
+#[cfg(feature = "libmks")]
+pub use mks::MksConsole;
 pub use protocol_error::unread_protocol_error;
 pub use spice::SpiceConsole;
 pub use view::{CaptureSettings, ConsoleFeatures, ConsoleState, ConsoleView};
