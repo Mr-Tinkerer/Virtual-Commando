@@ -757,6 +757,10 @@ fn target_at(widget: &gtk::Widget) -> Option<(Target, gtk::Widget)> {
     let mut place = Some(widget.clone());
     while let Some(widget) = place {
         if widget.css_name() == "row" || widget.is::<VcVmCard>() {
+            // The rows of a table are about something else, such as a volume.
+            if widget.ancestor(gtk::ColumnView::static_type()).is_some() {
+                return None;
+            }
             let row = widget.first_child().and_downcast::<VcSidebarRow>();
             let group = row.and_then(|row| row.group()).map(Target::Group);
             let target = group.or_else(|| vm_in(&widget).map(Target::Vm))?;

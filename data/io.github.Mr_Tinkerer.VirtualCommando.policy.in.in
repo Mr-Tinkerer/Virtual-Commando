@@ -10,8 +10,8 @@
   <icon_name>io.github.Mr_Tinkerer.VirtualCommando</icon_name>
   <!-- As strict as pkexec without this file. Only the text is nicer. -->
   <action id="io.github.Mr_Tinkerer.VirtualCommando.rename-files">
-    <description>Rename the files of a virtual machine</description>
-    <message>Authentication is needed to rename the files of a virtual machine</message>
+    <description>Move or rename the files of a virtual machine</description>
+    <message>Authentication is needed to move or rename the files of a virtual machine</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>

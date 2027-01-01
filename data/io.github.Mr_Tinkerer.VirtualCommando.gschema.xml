@@ -133,6 +133,14 @@
       <default>false</default>
       <summary>Whether the toolbar of the fullscreen console never hides</summary>
     </key>
+    <key name="network-columns" type="a{s(bi)}">
+      <default>{}</default>
+      <summary>For the table of networks: whether a column is there, and its width or -1</summary>
+    </key>
+    <key name="volume-columns" type="a{s(bi)}">
+      <default>{}</default>
+      <summary>For the table of volumes: whether a column is there, and its width or -1</summary>
+    </key>
     <key name="detailed-logging" type="b">
       <default>false</default>
       <summary>Whether the log has every small detail, for finding a bug</summary>

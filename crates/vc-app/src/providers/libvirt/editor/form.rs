@@ -102,6 +102,7 @@ pub fn mark_text(mark: Mark) -> Option<String> {
         Mark::None => None,
         Mark::Changed => Some(gettext("Changed")),
         Mark::Waits => Some(gettext("Changed · applies after shutdown")),
+        Mark::NeedsRestart => Some(gettext("Changed · applies after a restart")),
         Mark::Outside => Some(gettext("Changed outside the app")),
         Mark::OutsideLive => Some(gettext("Changed outside the app · lasts until shutdown")),
         Mark::OutsideWaits => Some(gettext("Changed outside the app · applies after shutdown")),
@@ -696,13 +697,31 @@ impl Form {
             }
         });
         if let Some(row) = row.dynamic_cast_ref::<adw::ActionRow>() {
-            row.remove_css_class("read-only");
             row.add_suffix(&button);
+            show_if_read_only(row, &button);
+            button.connect_visible_notify(glib::clone!(
+                #[weak]
+                row,
+                move |button| show_if_read_only(&row, button)
+            ));
         } else if let Some(row) = row.dynamic_cast_ref::<adw::EntryRow>() {
             row.add_suffix(&button);
         }
         button
     }
+}
+
+/// Makes a row grey while none of the buttons beside `button` is there.
+fn show_if_read_only(row: &adw::ActionRow, button: &gtk::Button) {
+    let mut place = button.parent().and_then(|parent| parent.first_child());
+    while let Some(widget) = place {
+        if widget.is::<gtk::Button>() && widget.get_visible() {
+            row.remove_css_class("read-only");
+            return;
+        }
+        place = widget.next_sibling();
+    }
+    row.add_css_class("read-only");
 }
 
 /// Shows what is wrong with the text of `row`, if anything.

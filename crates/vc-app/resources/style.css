@@ -92,8 +92,30 @@ row.read-only .suffixes {
 }
 .pill-label.running { background: var(--success-bg-color); color: var(--success-fg-color); }
 .pill-label.paused { background: var(--warning-bg-color); color: var(--warning-fg-color); }
+.pill-label.unused {
+  color: var(--warning-color);
+  background: alpha(var(--warning-bg-color), 0.2);
+}
 .pill-label.suspended { background: var(--accent-bg-color); color: var(--accent-fg-color); }
 .pill-label.crashed { background: var(--error-bg-color); color: var(--error-fg-color); }
+
+/* The tables of networks, leases and volumes. */
+.object-table { background: var(--card-bg-color); }
+.object-table > listview { background: transparent; }
+.object-table > listview > row > cell { padding: 8px; }
+.object-table > header > button { padding: 6px 8px; }
+.object-table > listview > row > cell:first-child,
+.object-table > header > button:first-child { padding-left: 14px; }
+
+/* The lines that can be dragged. */
+.object-table > header > button:not(:last-child) {
+  border-right: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+}
+
+/* With many columns. */
+.object-table.dense label { font-size: 0.9em; }
+.object-table.dense > listview > row > cell:not(:first-child),
+.object-table.dense > header > button:not(:first-child) { padding-left: 6px; padding-right: 6px; }
 
 /* The letter tile that stands for a VM. */
 .os-tile > .tile {

@@ -11,9 +11,11 @@ use std::ptr;
 
 use virt::domain::Domain;
 use virt::error::Error;
+use virt::network::Network;
 use virt::sys;
 
 use crate::call::is_polling;
+use crate::networks::Lease;
 
 pub fn autostart_once(domain: &Domain) -> Result<bool, Error> {
     let mut once: c_int = 0;
@@ -121,6 +123,43 @@ pub fn addresses(
     }
     // SAFETY: the array itself belongs to us, and came from malloc.
     unsafe { libc::free(interfaces.cast()) };
+    Ok(found)
+}
+
+/// The addresses that DHCP has given to the guests of a network.
+pub fn leases(network: &Network) -> Result<Vec<Lease>, Error> {
+    let mut leases: *mut sys::virNetworkDHCPLeasePtr = ptr::null_mut();
+    // SAFETY: the network is valid, `leases` lives longer than the call, and
+    // without a MAC address libvirt returns all of them.
+    let count =
+        unsafe { sys::virNetworkGetDHCPLeases(network.as_ptr(), ptr::null(), &raw mut leases, 0) };
+    if count < 0 {
+        return Err(Error::last_error());
+    }
+    let mut found = Vec::new();
+    for index in 0..count as usize {
+        // SAFETY: libvirt returned an array with `count` valid pointers, each
+        // to a struct whose texts are valid or null. We free every struct
+        // once, after reading it.
+        unsafe {
+            let lease = *leases.add(index);
+            let text = |text: *mut c_char| {
+                (!text.is_null()).then(|| CStr::from_ptr(text).to_string_lossy().into_owned())
+            };
+            let address = text((*lease).ipaddr).and_then(|text| text.parse().ok());
+            if let Some(address) = address {
+                found.push(Lease {
+                    mac: text((*lease).mac),
+                    address,
+                    hostname: text((*lease).hostname).filter(|name| !name.is_empty()),
+                    expires: Some((*lease).expirytime).filter(|time| *time > 0),
+                });
+            }
+            sys::virNetworkDHCPLeaseFree(lease);
+        }
+    }
+    // SAFETY: the array itself belongs to us, and came from malloc.
+    unsafe { libc::free(leases.cast()) };
     Ok(found)
 }
 

@@ -10,6 +10,7 @@
 
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -28,7 +29,8 @@ use virtual_commando_core::{
     ModelUpdate, NewName, PowerAction, Provider, Uri, VcError, VmFileKind, VmId, VmState,
 };
 use virtual_commando_libvirt::{
-    ApplyReport, DomainEdit, DomainState, LibvirtConnection, LibvirtProvider, Outcome,
+    ApplyReport, DomainEdit, DomainState, LibvirtConnection, LibvirtProvider, NetworkState,
+    Outcome, PoolState, VolumeRole, new_network,
 };
 use virtual_commando_xml::*;
 
@@ -2865,6 +2867,175 @@ fn files_get_new_names_with_their_vm() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// Networks need the rights of the system connection:
+/// `VC_TEST_URI=qemu:///system`.
+struct TestNetwork;
+
+impl Drop for TestNetwork {
+    fn drop(&mut self) {
+        let connect = Connect::open(Some(uri().as_str())).unwrap();
+        if let Ok(network) = connect.lookup_network_by_name(NAME) {
+            let _ = network.destroy();
+            let _ = network.undefine();
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs the system connection"]
+fn a_running_network_takes_over_what_it_can() {
+    if !uri().as_str().contains("/system") {
+        eprintln!("skipped: only the system connection can make networks");
+        return;
+    }
+    let (connection, _model) = connect();
+    let libvirt: &LibvirtConnection = connection.as_any().downcast_ref().unwrap();
+    let subnet = block_on(libvirt.free_subnet()).unwrap().unwrap();
+    let _network = TestNetwork;
+    let definition = new_network(NAME, Some(&ForwardMode::Nat), subnet);
+    let uuid = block_on(libvirt.create_network(definition, true, false)).unwrap();
+    let read = || -> NetworkState {
+        let networks = block_on(libvirt.networks()).unwrap();
+        networks.into_iter().find(|it| it.uuid == uuid).unwrap()
+    };
+    let network = read();
+    assert!(network.active && !network.needs_restart, "{network:?}");
+    let bridge = network.definition.bridge().unwrap().to_owned();
+    assert!(bridge.starts_with("virbr"), "{bridge}");
+    assert_eq!(block_on(libvirt.leases(&uuid)).unwrap(), []);
+
+    // DHCP changes at once.
+    let mut new = network.definition.clone();
+    let at = |last: u32| {
+        let (first, _) = subnet.guest_range().unwrap();
+        let std::net::IpAddr::V4(first) = first else {
+            panic!("not IPv4");
+        };
+        std::net::Ipv4Addr::from(u32::from(first) - 2 + last).to_string()
+    };
+    for mut address in new.addresses_mut() {
+        address.set_dhcp_ranges(&[(&at(50), &at(99))]);
+        address.set_dhcp_hosts(vec![DhcpHost::new("52:54:00:12:34:56", &at(20))]);
+    }
+    block_on(libvirt.change_network(&uuid, network.definition, new)).unwrap();
+    let network = read();
+    assert!(!network.needs_restart, "{}", network.definition.xml());
+
+    // Its mode only changes with a restart.
+    let mut new = network.definition.clone();
+    new.set_forward_mode(None);
+    block_on(libvirt.change_network(&uuid, network.definition, new)).unwrap();
+    let network = read();
+    assert!(network.needs_restart);
+    let live = network.live.unwrap();
+    assert_eq!(live.forward_mode(), Some(ForwardMode::Nat));
+    assert_eq!(network.definition.forward_mode(), None);
+    block_on(libvirt.restart_network(&uuid)).unwrap();
+    let network = read();
+    assert!(!network.needs_restart);
+    assert_eq!(network.live.unwrap().forward_mode(), None);
+
+    // Another network can't have the same subnet at the same time.
+    let same = new_network("virtual-commando-test-2", None, subnet);
+    let error = block_on(libvirt.create_network(same, true, false)).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Conflict, "{error:?}");
+    let networks = block_on(libvirt.networks()).unwrap();
+    assert!(
+        networks
+            .iter()
+            .all(|it| it.name != "virtual-commando-test-2")
+    );
+
+    block_on(libvirt.stop_network(&uuid)).unwrap();
+    let error = block_on(libvirt.stop_network(&uuid)).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidState, "{error:?}");
+    block_on(libvirt.delete_network(&uuid)).unwrap();
+}
+
+#[test]
+#[ignore = "needs libvirt"]
+fn a_folder_pool_with_real_volumes() {
+    let (connection, _model) = connect();
+    let libvirt: &LibvirtConnection = connection.as_any().downcast_ref().unwrap();
+    let folder = std::env::temp_dir().join(format!("{NAME} pool {}", std::process::id()));
+    let path = folder.to_str().unwrap();
+    // The app makes the folder.
+    let uuid = block_on(libvirt.create_folder_pool(NAME, path, false)).unwrap();
+    struct Cleanup<'a>(&'a LibvirtConnection, String, std::path::PathBuf);
+    impl Drop for Cleanup<'_> {
+        fn drop(&mut self) {
+            let _ = block_on(self.0.delete_pool(&self.1));
+            let _ = std::fs::remove_dir_all(&self.2);
+        }
+    }
+    let _cleanup = Cleanup(libvirt, uuid.clone(), folder.clone());
+    let pools = block_on(libvirt.storage_pools()).unwrap();
+    let pool: &PoolState = pools.iter().find(|pool| pool.uuid == uuid).unwrap();
+    assert!(pool.active && !pool.autostart);
+    assert!(pool.definition.capacity().unwrap() > 0);
+
+    let volume = |name: &str| {
+        let volumes = block_on(libvirt.pool_volumes(&uuid)).unwrap();
+        volumes.into_iter().find(|volume| volume.name() == name)
+    };
+    let qemu_io = |command: &str, name: &str| {
+        let output = Command::new("qemu-io")
+            .args(["-c", command])
+            .arg(folder.join(name))
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    for (name, format) in [("a.qcow2", DiskFormat::Qcow2), ("b.img", DiskFormat::Raw)] {
+        let new = VolumeDef::new(name, 4 << 20, &format);
+        block_on(libvirt.create_volume(&uuid, new.clone())).unwrap();
+        let error = block_on(libvirt.create_volume(&uuid, new)).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Conflict, "{error:?}");
+        assert_eq!(volume(name).unwrap().role, VolumeRole::Disk);
+        assert_eq!(
+            volume(name).unwrap().definition.format(),
+            Some(format.clone())
+        );
+
+        block_on(libvirt.resize_volume(&uuid, name, 8 << 20)).unwrap();
+        assert_eq!(volume(name).unwrap().definition.capacity(), Some(8 << 20));
+        let error = block_on(libvirt.resize_volume(&uuid, name, 1 << 20)).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Unsupported);
+
+        qemu_io("write -P 0xab 0 65536", name);
+        let copy = format!("copy of {name}");
+        conformance::finish(&libvirt.clone_volume(&uuid, name, &copy)).unwrap();
+        let has_pattern =
+            |name: &str| !qemu_io("read -P 0xab 0 65536", name).contains("verification failed");
+        assert!(has_pattern(name) && has_pattern(&copy));
+        conformance::finish(&libvirt.wipe_volume(&uuid, name, None)).unwrap();
+        assert!(!has_pattern(name) && has_pattern(&copy));
+        // It is still an empty disk of the same kind.
+        let wiped = volume(name).unwrap().definition;
+        assert_eq!(wiped.format(), Some(format));
+        assert_eq!(wiped.capacity(), Some(8 << 20));
+        conformance::finish(&libvirt.delete_volume(&uuid, name, None)).unwrap();
+        assert!(volume(name).is_none() && !folder.join(name).exists());
+    }
+
+    // Files of other programs show up too.
+    std::fs::write(folder.join("notes.txt"), "text").unwrap();
+    assert_eq!(volume("notes.txt").unwrap().role, VolumeRole::Unknown);
+
+    // libvirt would stop the pool if the app asked it to look again.
+    let away = folder.with_extension("away");
+    std::fs::rename(&folder, &away).unwrap();
+    assert!(block_on(libvirt.pool_volumes(&uuid)).is_err());
+    let pools = block_on(libvirt.storage_pools()).unwrap();
+    assert!(pools.iter().any(|pool| pool.uuid == uuid && pool.active));
+    std::fs::rename(&away, &folder).unwrap();
+    assert_eq!(block_on(libvirt.pool_volumes(&uuid)).unwrap().len(), 3);
+
+    // The folder and what is in it stay without the pool.
+    block_on(libvirt.delete_pool(&uuid)).unwrap();
+    assert!(folder.join("notes.txt").exists());
+}
+
 /// libvirt keeps a file that has the usual name, whatever is in it.
 #[test]
 #[ignore = "needs QEMU"]
@@ -2941,4 +3112,191 @@ fn only_the_image_in_use_grows() {
     };
     assert_eq!(error.kind(), ErrorKind::InvalidState);
     assert_eq!(vm.0.block_info("vda", 0).unwrap().capacity, 16 << 20);
+}
+
+/// One folder on the same file system, and one on another.
+#[test]
+#[ignore = "needs QEMU"]
+fn a_moved_volume_takes_its_vms_along() {
+    use std::os::unix::fs::MetadataExt;
+    let (connection, mut own_model) = connect();
+    let libvirt: &LibvirtConnection = connection.as_any().downcast_ref().unwrap();
+    struct Pool<'a>(&'a LibvirtConnection, String, std::path::PathBuf);
+    impl Drop for Pool<'_> {
+        fn drop(&mut self) {
+            let _ = block_on(self.0.delete_pool(&self.1));
+            let _ = std::fs::remove_dir_all(&self.2);
+        }
+    }
+    let new_pool = |name: &str, parent: &Path| {
+        let name = format!("{NAME}-{name}");
+        let folder = parent.join(format!("{name} {}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let path = folder.to_str().unwrap();
+        let uuid = block_on(libvirt.create_folder_pool(&name, path, false)).unwrap();
+        Pool(libvirt, uuid, folder)
+    };
+    let one = new_pool("one", &std::env::temp_dir());
+    let two = new_pool("two", &std::env::temp_dir());
+    let far = new_pool("far", Path::new("/dev/shm"));
+    let device = |pool: &Pool| std::fs::metadata(&pool.2).unwrap().dev();
+    assert_eq!(device(&one), device(&two));
+    assert_ne!(device(&one), device(&far));
+
+    let path = |pool: &Pool, name: &str| pool.2.join(name).to_str().unwrap().to_owned();
+    let info = |path: &str| {
+        let output = Command::new("qemu-img").args(["info", path]).output();
+        String::from_utf8(output.unwrap().stdout).unwrap()
+    };
+    create_image(&[&path(&one, "base.qcow2"), "4M"]);
+    // With a path that is only right in the same folder.
+    let disk = path(&one, "disk.qcow2");
+    create_image(&["-F", "qcow2", "-b", "base.qcow2", &disk]);
+    let snapshot = ["snapshot", "-c", "before", &disk];
+    let status = Command::new("qemu-img").args(snapshot).status().unwrap();
+    assert!(status.success());
+    let overlay = path(&two, "overlay.qcow2");
+    create_image(&["-F", "qcow2", "-b", &disk, &overlay]);
+
+    let connect_directly = Connect::open(Some(uri().as_str())).unwrap();
+    let define = |name: &str, kind: &str, source: &str| {
+        let xml = format!(
+            "<domain type='qemu'><name>{NAME}-{name}</name><memory unit='MiB'>64</memory>\
+             <os><type machine='q35'>hvm</type></os><devices><disk type='{kind}' device='disk'>\
+             <driver name='qemu' type='qcow2'/><source {source}/>\
+             <target dev='vda' bus='virtio'/></disk></devices></domain>"
+        );
+        TestVm(connect_directly.define_domain_xml(&xml).unwrap())
+    };
+    let by_path = define("moved-1", "file", &format!("file='{disk}'"));
+    let by_name = define(
+        "moved-2",
+        "volume",
+        &format!("pool='{NAME}-one' volume='disk.qcow2'"),
+    );
+    let by_overlay = define("moved-3", "file", &format!("file='{overlay}'"));
+    let (power, mut model) = connect();
+    let source = |vm: &TestVm| {
+        let edit = block_on(libvirt.edit(&vm.id())).unwrap();
+        edit.definition.disks().next().unwrap().source().unwrap()
+    };
+    let check = |pool: &Pool, name: &str| {
+        let new = path(pool, "disk.qcow2");
+        assert_eq!(source(&by_path), DiskSource::File(new.clone()));
+        let volume = DiskSource::Volume {
+            pool: format!("{NAME}-{name}"),
+            volume: "disk.qcow2".into(),
+        };
+        assert_eq!(source(&by_name), volume);
+        assert_eq!(source(&by_overlay), DiskSource::File(overlay.clone()));
+        let moved = info(&new);
+        assert!(moved.contains("before"), "{moved}");
+        assert!(moved.contains(&format!("backing file: {}", path(&one, "base.qcow2"))));
+        assert!(info(&overlay).contains(&format!("backing file: {new}")));
+        // libvirt knows it there at once.
+        let volumes = block_on(libvirt.pool_volumes(&pool.1)).unwrap();
+        let volume = volumes.iter().find(|it| it.name() == "disk.qcow2");
+        assert_eq!(volume.unwrap().vms.len(), 3);
+    };
+
+    let start = |vm: &TestVm, model: &mut Model| {
+        block_on(power.power(&vm.id(), PowerAction::Start)).unwrap();
+        model.wait_for_state(&vm.id(), VmState::Running);
+    };
+    let stop = |vm: &TestVm, model: &mut Model| {
+        block_on(power.power(&vm.id(), PowerAction::ForceOff)).unwrap();
+        model.wait_for_state(&vm.id(), VmState::Off);
+    };
+    let move_disk = |from: &Pool, to: &Pool| {
+        conformance::finish(&libvirt.move_volume(&from.1, "disk.qcow2", &to.1))
+    };
+    // Also through the image that is based on it.
+    start(&by_overlay, &mut model);
+    let error = block_on(libvirt.check_move(&one.1, "disk.qcow2", &two.1)).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidState, "{error:?}");
+    assert!(move_disk(&one, &two).is_err());
+    stop(&by_overlay, &mut model);
+
+    std::fs::write(two.2.join("disk.qcow2"), "another").unwrap();
+    let error = move_disk(&one, &two).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Conflict, "{error:?}");
+    std::fs::remove_file(two.2.join("disk.qcow2")).unwrap();
+
+    move_disk(&one, &two).unwrap();
+    check(&two, "two");
+    // The app did that, not another program.
+    for vm in [&by_path, &by_name] {
+        let new = source(vm);
+        own_model.wait_for("the new path", |model, _| {
+            let state = model.vms[&vm.id()].data.get::<DomainState>().unwrap();
+            let stored = state.inactive.as_ref().unwrap();
+            stored.disks().next().unwrap().source() == Some(new.clone()) && state.known.is_some()
+        });
+        let state = own_model.vms[&vm.id()].data.get::<DomainState>().unwrap();
+        assert_eq!(state.known, state.inactive);
+    }
+    move_disk(&two, &far).unwrap();
+    check(&far, "far");
+    assert!(!Path::new(&path(&two, "disk.qcow2")).exists());
+    for vm in [&by_path, &by_name, &by_overlay] {
+        start(vm, &mut model);
+        stop(vm, &mut model);
+    }
+    move_disk(&far, &one).unwrap();
+    check(&one, "one");
+
+    // The base of all of them.
+    conformance::finish(&libvirt.move_volume(&one.1, "base.qcow2", &two.1)).unwrap();
+    let base = format!("backing file: {}", path(&two, "base.qcow2"));
+    assert!(info(&disk).contains(&base));
+}
+
+#[test]
+#[ignore = "needs QEMU"]
+fn new_volumes_can_be_based_on_others_or_full() {
+    let (connection, _model) = connect();
+    let libvirt: &LibvirtConnection = connection.as_any().downcast_ref().unwrap();
+    let folder = std::env::temp_dir().join(format!("{NAME} full {}", std::process::id()));
+    let path = |name: &str| folder.join(name).to_str().unwrap().to_owned();
+    let name = format!("{NAME}-full");
+    let uuid = block_on(libvirt.create_folder_pool(&name, folder.to_str().unwrap(), false));
+    let uuid = uuid.unwrap();
+    let size = 16 << 20;
+    for (name, format) in [
+        ("full.qcow2", DiskFormat::Qcow2),
+        ("full.img", DiskFormat::Raw),
+    ] {
+        let new = VolumeDef::new(name, size, &format);
+        conformance::finish(&libvirt.create_full_volume(&uuid, new)).unwrap();
+        let found = block_on(libvirt.volume_at(&path(name))).unwrap().unwrap();
+        assert_eq!(found.format(), Some(format));
+        assert_eq!(found.capacity(), Some(size));
+        assert!(found.allocation().unwrap() >= size, "{found:?}");
+    }
+    let mut new = VolumeDef::new("overlay.qcow2", size, &DiskFormat::Qcow2);
+    new.set_backing_path(Some(&path("full.img")));
+    new.set_backing_format(Some(DiskFormat::Raw));
+    block_on(libvirt.create_volume(&uuid, new)).unwrap();
+    let found = block_on(libvirt.volume_at(&path("overlay.qcow2"))).unwrap();
+    let found = found.unwrap();
+    assert_eq!(found.backing_path(), Some(path("full.img").as_str()));
+    assert_eq!(found.backing_format(), Some(DiskFormat::Raw));
+    let volumes = block_on(libvirt.pool_volumes(&uuid)).unwrap();
+    let bases: Vec<_> = volumes
+        .iter()
+        .map(|it| (it.name(), it.base.as_deref()))
+        .collect();
+    let expected = [
+        ("full.img", None),
+        ("full.qcow2", None),
+        ("overlay.qcow2", Some("full.img")),
+    ];
+    assert_eq!(bases, expected);
+    assert!(
+        block_on(libvirt.volume_at(&path("none")))
+            .unwrap()
+            .is_none()
+    );
+    block_on(libvirt.delete_pool(&uuid)).unwrap();
+    std::fs::remove_dir_all(&folder).unwrap();
 }

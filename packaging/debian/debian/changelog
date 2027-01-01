@@ -1,3 +1,10 @@
+virtual-commando (0.2.0-1) unstable; urgency=medium
+
+  * Manage virtual networks and storage pools.
+  * Use several VMs at once, and show what other programs changed.
+
+ -- Virtual Commando contributors <noreply@github.com>  Fri, 01 Jan 2027 00:00:00 +0000
+
 virtual-commando (0.1.1-1) unstable; urgency=medium
 
   * Fix 18 bugs of the first alpha release.

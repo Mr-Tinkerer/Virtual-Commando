@@ -17,6 +17,7 @@ use crate::labels;
 use crate::library::{ConnectionState, Library, Node, VcConnection, VcVm};
 use crate::library_page::VcLibraryPage;
 use crate::logs_page::VcLogsPage;
+use crate::providers::{self, ObjectPage};
 use crate::vm_page::VcVmPage;
 use crate::widgets::{VcNotesGroup, status_icon};
 
@@ -27,6 +28,7 @@ mod imp {
     pub struct VcTab {
         pub(super) node: RefCell<Option<Node>>,
         pub(super) is_kept: Cell<bool>,
+        pub(super) object_page: RefCell<Option<ObjectPage>>,
         pub(super) title: adw::WindowTitle,
         pub(super) vm_signals: std::cell::OnceCell<glib::SignalGroup>,
         pub(super) connection_signals: std::cell::OnceCell<glib::SignalGroup>,
@@ -113,14 +115,24 @@ impl VcTab {
             | Node::Empty(connection) => (None, Some(connection.clone())),
             Node::Home | Node::Logs => (None, None),
         };
-        let child: gtk::Widget = match &node {
+        let ui = connection
+            .as_ref()
+            .and_then(|connection| providers::ui(connection.provider_id()?));
+        let object_page = ui.and_then(|ui| match &node {
+            Node::Networks(connection) => Some(ui.networks_page(connection)),
+            Node::Storage(connection) => Some(ui.storage_page(connection, library)),
+            _ => None,
+        });
+        let content = object_page.as_ref().map(|page| page.content.clone());
+        imp.object_page.replace(object_page);
+        let child: gtk::Widget = content.unwrap_or_else(|| match &node {
             Node::Vm(vm) => VcVmPage::new(vm).upcast(),
-            Node::Networks(connection) => object_page(
+            Node::Networks(connection) => no_page(
                 connection,
                 "network-wired-symbolic",
                 &gettext("This version can't show virtual networks yet."),
             ),
-            Node::Storage(connection) => object_page(
+            Node::Storage(connection) => no_page(
                 connection,
                 "drive-harddisk-symbolic",
                 &gettext("This version can't show storage pools yet."),
@@ -135,7 +147,7 @@ impl VcTab {
                 ));
                 page.upcast()
             }
-        };
+        });
         self.set_child(Some(&child));
         imp.node.replace(Some(node));
         let signals = imp.vm_signals.get().expect("constructed");
@@ -224,15 +236,23 @@ impl VcTab {
 
     /// For the start of the header bar.
     pub fn start_widget(&self) -> Option<gtk::Widget> {
+        let object_page = self.imp().object_page.borrow();
+        let objects = object_page.as_ref().and_then(|page| page.start.clone());
         let logs = self.logs_page().map(|page| page.start_widget());
-        logs.or_else(|| Some(self.vm_page()?.start_widget()))
+        objects
+            .or(logs)
+            .or_else(|| Some(self.vm_page()?.start_widget()))
     }
 
     /// For the end of the header bar.
     pub fn end_widget(&self) -> Option<gtk::Widget> {
+        let object_page = self.imp().object_page.borrow();
+        let objects = object_page.as_ref().and_then(|page| page.end.clone());
         let logs = self.logs_page().map(|page| page.end_widget());
         let vm = self.vm_page().and_then(|page| page.end_widget());
-        logs.or(vm)
+        objects
+            .or(logs)
+            .or(vm)
             .or_else(|| Some(self.library_page()?.end_widget()))
     }
 
@@ -276,7 +296,8 @@ impl VcTab {
     }
 }
 
-fn object_page(connection: &VcConnection, icon: &str, text: &str) -> gtk::Widget {
+/// For providers without a page for it.
+fn no_page(connection: &VcConnection, icon: &str, text: &str) -> gtk::Widget {
     adw::StatusPage::builder()
         .icon_name(icon)
         .title(connection.label())

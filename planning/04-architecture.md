@@ -231,7 +231,7 @@ pub enum ConsoleSource {
 
 The hardware settings editor can't be generic: libvirt XML and Proxmox's config don't line up field for field, and doc 02's goal is full coverage of libvirt's XML. So each provider brings its own editor.
 
-- The app has a `ProviderUi` trait with one implementation per provider, in `vc-app/src/providers/<id>/`: `settings_editor(vm) -> gtk::Widget`, `new_vm_wizard()`, `import_wizard()`, `config_view(vm)` (XML tab for libvirt) and `extra_pages()` (networks, storage, etc.).
+- The app has a `ProviderUi` trait with one implementation per provider, in `vc-app/src/providers/<id>/`: `settings_editor(vm) -> gtk::Widget`, `new_vm_wizard()`, `import_wizard()`, `config_view(vm)` (XML tab for libvirt), and `networks_page()` and `storage_page()`.
 - If a provider's UI grows large, it moves into its own crate (`vc-ui-libvirt`, `vc-ui-pve`).
 - **Users must always see which provider a settings screen belongs to** (requested 2026-12-21):
   - The settings editor header shows a provider badge, such as "libvirt · QEMU/KVM" or "Proxmox VE", and the window title includes it ("win11 settings · Proxmox VE").
@@ -359,7 +359,7 @@ glib::spawn_future_local(async move {
 
 **Startup and reconnect:** subscribe, then list all VMs and read each one. Subscribing first means a change made while listing isn't missed. On reconnect we do the same full resync, because events were missed while disconnected, and send only the differences.
 
-**One thread per connection owns the list.** It collects events, has the workers read the VMs in parallel, and sends the updates in order. Networks, pools, node devices and secrets have no model yet, so their events send `ModelUpdate::ObjectsChanged(kind)`, which tells a page to read them again.
+**One thread per connection owns the list.** It collects events, has the workers read the VMs in parallel, and sends the updates in order. Networks, pools, node devices and secrets have no model, so their events send `ModelUpdate::ObjectsChanged(kind)`, which tells a page to read them again. `VcConnection` turns it into the signals `networks-changed` and `storage-changed`.
 
 **Pending changes come for free.** libvirt already stores "changes after shutdown" as the inactive definition. If `GetXMLDesc(INACTIVE)` differs from the live XML on anything except runtime-only parts (`pending_changes` in `vc-xml` has the list) and what only describes the VM (title, description and `<metadata>`), the VM has pending changes, and the diff is exactly what the "Pending changes" sheet (mockup 06d) shows.
 

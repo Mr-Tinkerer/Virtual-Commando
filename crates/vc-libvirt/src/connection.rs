@@ -49,7 +49,7 @@ pub struct LibvirtConnection {
 /// Tells the sync thread what the app changes in the stored definition of a VM,
 /// so that everything else is known to be from another program. It reads the VM
 /// again after that.
-struct OwnChange {
+pub(crate) struct OwnChange {
     connect: Connect,
     vm: VmId,
     sync: Sender<Message>,
@@ -225,6 +225,29 @@ impl LibvirtConnection {
         })
     }
 
+    /// The same for something that is not a VM.
+    pub(crate) fn object_job(
+        &self,
+        spec: JobSpec,
+        work: impl FnOnce(&Connect, &mut JobContext) -> Result<(), VcError> + Send + 'static,
+    ) -> JobHandle {
+        let turn = Arc::clone(&self.job);
+        let shared = Arc::downgrade(&self.shared);
+        job::spawn(spec, move |job| {
+            with_connect(&shared, |connect| {
+                let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
+                work(connect, job)
+            })
+        })
+    }
+
+    /// For an `object_job` that also changes VMs. Each of them is changed by the
+    /// app until its result is dropped.
+    pub(crate) fn own_changes(&self) -> impl Fn(&Connect, &VmId) -> OwnChange + Send + 'static {
+        let (shared, sync) = (Arc::downgrade(&self.shared), self.sync.clone());
+        move |connect, vm| OwnChange::start(&shared, connect, vm, &sync)
+    }
+
     /// What there is to choose from for the settings of a VM.
     pub fn host_options(&self, vm: &VmId) -> BoxFuture<'static, Result<HostOptions, VcError>> {
         let id = vm.clone();
@@ -293,7 +316,7 @@ impl LibvirtConnection {
     }
 
     /// Runs `work` on a worker.
-    fn call<T: Send + 'static>(
+    pub(crate) fn call<T: Send + 'static>(
         &self,
         call: Call,
         work: impl FnOnce(&Connect) -> Result<T, VcError> + Send + 'static,

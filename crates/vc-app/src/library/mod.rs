@@ -95,7 +95,8 @@ pub fn items<T: IsA<glib::Object>>(model: &impl IsA<gio::ListModel>) -> Vec<T> {
 ///
 /// - `VcVm`: `changed`, and `removed` when the host no longer has it.
 /// - `VcConnection`: `changed` for its state, error and capabilities,
-///   `vms-changed` for anything about its VMs, and `host-changed`.
+///   `vms-changed` for anything about its VMs, `host-changed`, and
+///   `networks-changed` and `storage-changed` when the host said so.
 pub fn watch<O: IsA<glib::Object>>(
     source: &impl IsA<glib::Object>,
     signal: &str,

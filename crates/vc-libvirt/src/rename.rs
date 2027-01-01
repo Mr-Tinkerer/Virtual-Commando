@@ -8,6 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, PoisonError};
@@ -146,6 +147,12 @@ impl Renamed {
 /// VMs. Settings that were read before that still have the old names.
 static RENAMED: Mutex<Vec<(String, Renamed)>> = Mutex::new(Vec::new());
 
+/// Tells the settings that are open now about it.
+pub fn remember(uuid: String, files: Renamed) {
+    let mut renamed = RENAMED.lock().unwrap_or_else(PoisonError::into_inner);
+    renamed.push((uuid, files));
+}
+
 /// Where `renamed_since` starts for a definition that is read after this call.
 pub fn renamed_so_far() -> usize {
     let renamed = RENAMED.lock().unwrap_or_else(PoisonError::into_inner);
@@ -237,11 +244,9 @@ pub fn finish(connect: &Connect, id: &VmId, job: &mut JobContext) -> Result<(), 
             .iter()
             .map(|file| (file.from.clone(), file.to.clone()));
         let paths: HashMap<_, _> = paths.collect();
-        match use_paths(connect, id, paths) {
+        match use_paths(connect, id, paths, None) {
             Ok(files) => {
-                let mut renamed = RENAMED.lock().unwrap_or_else(PoisonError::into_inner);
-                renamed.push((uuid, files));
-                drop(renamed);
+                remember(uuid, files);
                 mover.keep()?;
             }
             Err(error) => {
@@ -505,15 +510,16 @@ fn split_end(file: &str) -> (&str, &str) {
     }
 }
 
+/// What to do with one file.
 #[derive(Debug)]
-struct Move {
-    from: String,
+pub struct Move {
+    pub from: String,
     /// The same if only its backing file moves.
-    to: String,
-    is_optional: bool,
-    format: String,
+    pub to: String,
+    pub is_optional: bool,
+    pub format: String,
     /// The new path, the old one and the format.
-    backing: Option<(String, String, String)>,
+    pub backing: Option<(String, String, String)>,
 }
 
 impl Move {
@@ -536,9 +542,34 @@ impl Move {
 
     /// Whether this user may do it, without the administrator's password.
     fn can_do(&self) -> bool {
-        let folder = Path::new(&self.from).parent().unwrap_or(Path::new("/"));
-        (self.from == self.to || raw::is_writable(folder))
+        let folder = |path: &str| {
+            let folder = Path::new(path).parent();
+            folder.unwrap_or(Path::new("/")).to_owned()
+        };
+        let (from, to) = (folder(&self.from), folder(&self.to));
+        let can_move = || {
+            raw::is_writable(&from)
+                && (from == to || (raw::is_writable(&to) && (self.is_rename() || self.is_own())))
+        };
+        (self.from == self.to || can_move())
             && (self.backing.is_none() || raw::is_writable(Path::new(&self.from)))
+    }
+
+    /// Whether the content stays where it is, on the same file system.
+    pub fn is_rename(&self) -> bool {
+        let device = |path: &str| {
+            let folder = Path::new(path).parent()?;
+            Some(std::fs::metadata(folder).ok()?.dev())
+        };
+        let from = device(&self.from);
+        from.is_some() && from == device(&self.to)
+    }
+
+    /// Only root can give a copy the same owner otherwise.
+    fn is_own(&self) -> bool {
+        let owner = |path: &str| std::fs::metadata(path).ok().map(|file| file.uid());
+        let me = owner("/proc/self");
+        me.is_some() && me == owner(&self.from)
     }
 }
 
@@ -554,12 +585,12 @@ fn installed_script() -> Option<PathBuf> {
 }
 
 /// Has moved the files, and moves them back when it is dropped.
-struct Mover {
+pub struct Mover {
     process: Child,
 }
 
 impl Mover {
-    fn start(moves: &[Move]) -> Result<Self, VcError> {
+    pub fn start(moves: &[Move]) -> Result<Self, VcError> {
         let is_allowed = moves.iter().all(Move::can_do);
         let mut command = if is_allowed {
             Command::new("/bin/sh")
@@ -585,7 +616,7 @@ impl Mover {
                 }
                 // Without the installed file, the password dialog shows the
                 // start and the end of the command, so both say what it does.
-                let script = format!("# Rename the files of a VM\n{SCRIPT}");
+                let script = format!("# Move or rename the files of a VM\n{SCRIPT}");
                 command.args(["-c", &script, "rename-files"]);
             }
         }
@@ -657,7 +688,7 @@ impl Mover {
     }
 
     /// The new names stay.
-    fn keep(mut self) -> Result<(), VcError> {
+    pub fn keep(mut self) -> Result<(), VcError> {
         match self.answer("keep\n") {
             Ok(true) => Ok(()),
             result => Err(VcError::internal(format!(
@@ -679,21 +710,23 @@ impl Drop for Mover {
 }
 
 /// Writes the new paths into the definition of the VM and its snapshots.
-fn use_paths(
+/// `pool` is the name of the pool where the files are now, if that changed.
+pub fn use_paths(
     connect: &Connect,
     id: &VmId,
     paths: HashMap<String, String>,
+    pool: Option<&str>,
 ) -> Result<Renamed, VcError> {
     let domain = lookup(connect, id).map_err(virt)?;
     let old = read_for_edit(connect, id)?;
     let mut new = old.clone();
     let volumes = old.disks().filter_map(|disk| {
         let source = disk.source()?;
-        let DiskSource::Volume { pool, .. } = &source else {
+        let DiskSource::Volume { pool: old_pool, .. } = &source else {
             return None;
         };
         let new = DiskSource::Volume {
-            pool: pool.clone(),
+            pool: pool.unwrap_or(old_pool).to_owned(),
             volume: file_name(paths.get(&source_path(connect, &source)?)?).to_owned(),
         };
         Some((source, new))
@@ -758,7 +791,7 @@ fn replace_paths(element: &mut Element, paths: &HashMap<String, String>) {
 }
 
 /// libvirt does not notice by itself that files have other names.
-fn refresh_pools(connect: &Connect, moves: &[Move]) {
+pub fn refresh_pools(connect: &Connect, moves: &[Move]) {
     let folders = moves.iter().filter_map(|file| file.to.rsplit_once('/'));
     let folders: HashSet<_> = folders.map(|(folder, _)| folder).collect();
     for folder in folders {

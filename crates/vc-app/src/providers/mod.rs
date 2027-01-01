@@ -6,6 +6,7 @@
 mod libvirt;
 
 use std::pin::Pin;
+use std::rc::Rc;
 
 use gtk::prelude::*;
 use virtual_commando_core::{ProviderData, ProviderId, ProviderRegistry, VcError, VmSummary};
@@ -13,7 +14,7 @@ use virtual_commando_core::{ProviderData, ProviderId, ProviderRegistry, VcError,
 pub use libvirt::setup;
 
 use crate::errors;
-use crate::library::VcVm;
+use crate::library::{Library, VcConnection, VcVm};
 
 /// A line in the hardware list of a VM.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,6 +76,16 @@ pub struct UsbChoice {
     pub data: ProviderData,
 }
 
+/// A page for something that a host has besides its VMs.
+#[derive(Clone)]
+pub struct ObjectPage {
+    pub content: gtk::Widget,
+    /// For the start of the header bar.
+    pub start: Option<gtk::Widget>,
+    /// For the end of the header bar.
+    pub end: Option<gtk::Widget>,
+}
+
 /// Work for the thread of the UI. It starts when it is first polled.
 pub type Work<T> = Pin<Box<dyn Future<Output = Result<T, VcError>>>>;
 
@@ -106,6 +117,12 @@ pub trait ProviderUi {
 
     /// Gives a device of `usb_devices` to a running VM, or back to the host.
     fn set_usb(&self, vm: &VcVm, choice: &UsbChoice, is_connected: bool) -> Work<()>;
+
+    /// The virtual networks of a host.
+    fn networks_page(&self, connection: &VcConnection) -> ObjectPage;
+
+    /// The storage pools of a host. Its jobs go into the library.
+    fn storage_page(&self, connection: &VcConnection, library: &Rc<Library>) -> ObjectPage;
 }
 
 pub fn register(registry: &mut ProviderRegistry) {

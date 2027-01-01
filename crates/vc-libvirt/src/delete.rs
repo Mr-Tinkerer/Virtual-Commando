@@ -377,6 +377,13 @@ fn plan_disk(
     })
 }
 
+/// Whether the app can look at the files of the host itself.
+pub fn has_host_files(connect: &Connect) -> bool {
+    // The host of the test driver is made up.
+    let uri = connect.uri();
+    uri.is_ok_and(|uri| uri.contains(":///") && !uri.starts_with("test:"))
+}
+
 /// `None` when it is not a path on the host.
 pub fn source_path(connect: &Connect, source: &DiskSource) -> Option<String> {
     match source {
@@ -442,10 +449,7 @@ impl Users {
     /// Looks at every VM except `id`, and at every volume of the host.
     pub fn find(connect: &Connect, id: &VmId) -> Result<Self, VcError> {
         let mut users = Self {
-            // The host of the test driver is made up.
-            is_local: connect
-                .uri()
-                .is_ok_and(|uri| uri.contains(":///") && !uri.starts_with("test:")),
+            is_local: has_host_files(connect),
             ..Self::default()
         };
         // The other VMs' disks outside of the pools.
@@ -834,7 +838,7 @@ impl Users {
     }
 
     /// `own` are the images that are in the plan too, see `keep_needed`.
-    fn reason_to_keep(&self, path: &str, own: &HashSet<String>) -> Option<KeepReason> {
+    pub fn reason_to_keep(&self, path: &str, own: &HashSet<String>) -> Option<KeepReason> {
         let path = self.normal(path);
         if let Some(vm) = self.vm_with(&path) {
             return Some(KeepReason::UsedBy(vm.clone()));
@@ -884,6 +888,16 @@ impl Users {
         }
     }
 
+    /// The images that are based on the one at `path`.
+    pub fn overlays(&self, path: &str) -> Vec<String> {
+        let overlays = self.overlays.get(&self.normal(path));
+        let overlays = overlays.into_iter().flatten();
+        let mut paths: Vec<_> = overlays.filter_map(|it| it.path.clone()).collect();
+        paths.sort();
+        paths.dedup();
+        paths
+    }
+
     /// Whether anything apart from the VM and its files at `own` may need it.
     pub fn is_needed_outside(&self, path: &str, own: &HashSet<String>) -> bool {
         let path = self.normal(path);
@@ -920,7 +934,7 @@ fn add_paths(element: &Element, paths: &mut Vec<String>) {
 }
 
 /// The files in every `<backingStore>` of a disk.
-fn backing_paths(disk: &Element) -> Vec<String> {
+pub fn backing_paths(disk: &Element) -> Vec<String> {
     let mut paths = Vec::new();
     let mut next = disk.find("backingStore");
     while let Some(store) = next {
@@ -990,6 +1004,18 @@ pub fn with_volume<T>(
     }
 }
 
+/// Whether the app made a pool with this name for a moment only.
+pub fn is_temporary_pool(name: &str) -> bool {
+    let numbers = name
+        .strip_prefix(TEMPORARY)
+        .and_then(|it| it.split_once('-'));
+    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|it| it.is_ascii_digit());
+    numbers.is_some_and(|(process, number)| is_number(process) && is_number(number))
+}
+
+/// How the name of such a pool starts.
+const TEMPORARY: &str = "virtual-commando-";
+
 /// Makes the files of a folder known to libvirt until it is dropped.
 struct TemporaryPool {
     /// libvirt refuses a second pool for the same folder.
@@ -1037,7 +1063,7 @@ impl TemporaryPool {
                     Some(pool)
                 } else {
                     let id = std::process::id();
-                    let name = format!("virtual-commando-{id}-{}", next_number());
+                    let name = format!("{TEMPORARY}{id}-{}", next_number());
                     let definition = PoolDef::new_directory(&name, folder);
                     Some(connect.create_storage_pool_xml(&definition.xml(), 0)?)
                 }
@@ -1217,6 +1243,19 @@ fn undefine(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_temporary_pools_have_such_names() {
+        assert!(is_temporary_pool(&format!("{TEMPORARY}{}-0", 4711)));
+        for name in [
+            "default",
+            "virtual-commando-images",
+            "virtual-commando-1-",
+            "",
+        ] {
+            assert!(!is_temporary_pool(name), "{name}");
+        }
+    }
 
     #[test]
     fn the_folder_of_a_tpm_may_have_other_files() {
