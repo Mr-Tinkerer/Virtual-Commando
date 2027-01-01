@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+[package]
+name = "libosinfo-sys"
+description = "FFI bindings to libosinfo, generated with gir"
+version.workspace = true
+# What gir writes.
+edition = "2021"
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+links = "osinfo-1.0"
+build = "build.rs"
+
+[package.metadata.system-deps."libosinfo_1_0"]
+name = "libosinfo-1.0"
+version = "1.12"
+
+[lib]
+name = "libosinfo_sys"
+
+[dependencies]
+gio-sys.workspace = true
+glib-sys.workspace = true
+gobject-sys.workspace = true
+libc.workspace = true
+
+[build-dependencies]
+system-deps = "7"

@@ -9,6 +9,8 @@ members = [
     "crates/vc-libvirt",
     "crates/vc-console",
     "crates/vc-app",
+    "bindings/libosinfo-sys",
+    "bindings/libosinfo",
 ]
 
 [workspace.package]
@@ -24,6 +26,7 @@ virtual-commando-xml = { path = "crates/vc-xml" }
 virtual-commando-core = { path = "crates/vc-core" }
 virtual-commando-libvirt = { path = "crates/vc-libvirt" }
 virtual-commando-console = { path = "crates/vc-console" }
+libosinfo = { path = "bindings/libosinfo" }
 
 adw = { package = "libadwaita", version = "0.9", features = ["v1_7"] }
 async-channel = "2.5"
@@ -35,6 +38,10 @@ gettext-rs = { version = "0.9", features = ["gettext-system"] }
 # Only for the version. The code uses it through `gtk::glib`.
 glib = { version = "0.22", features = ["v2_74"] }
 glib-unix = "0.22"
+gio = "0.22"
+gio-sys = "0.22"
+glib-sys = "0.22"
+gobject-sys = "0.22"
 gtk = { package = "gtk4", version = "0.11", features = ["v4_18"] }
 libc = "0.2"
 proptest = { version = "1", default-features = false, features = ["std"] }

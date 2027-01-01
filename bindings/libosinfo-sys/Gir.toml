@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+[options]
+library = "Libosinfo"
+version = "1.0"
+min_cfg_version = "1.12"
+work_mode = "sys"
+target_path = "."
+external_libraries = ["GLib", "GObject", "Gio"]
+single_version_file = true
+
+[[object]]
+name = "Libosinfo.*"
+status = "generate"

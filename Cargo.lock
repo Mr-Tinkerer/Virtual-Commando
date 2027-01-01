@@ -766,6 +766,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "libosinfo"
+version = "0.2.0"
+dependencies = [
+ "gio",
+ "glib",
+ "libc",
+ "libosinfo-sys",
+]
+
+[[package]]
+name = "libosinfo-sys"
+version = "0.2.0"
+dependencies = [
+ "gio-sys",
+ "glib-sys",
+ "gobject-sys",
+ "libc",
+ "system-deps 7.0.8",
+]
+
+[[package]]
 name = "libusb1-sys"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

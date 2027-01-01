@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+[options]
+library = "Libosinfo"
+version = "1.0"
+min_cfg_version = "1.12"
+work_mode = "normal"
+target_path = "."
+deprecate_by_min_version = true
+single_version_file = true
+use_gi_docgen = false
+generate = [
+    "Libosinfo.Db",
+    "Libosinfo.Device",
+    "Libosinfo.DeviceList",
+    "Libosinfo.Entity",
+    "Libosinfo.Filter",
+    "Libosinfo.Firmware",
+    "Libosinfo.FirmwareList",
+    "Libosinfo.List",
+    "Libosinfo.Loader",
+    "Libosinfo.Media",
+    "Libosinfo.MediaList",
+    "Libosinfo.OsList",
+    "Libosinfo.Product",
+    "Libosinfo.Resources",
+    "Libosinfo.ResourcesList",
+]
+manual = [
+    "GLib.Error",
+    "GLib.Date",
+    "GObject.Object",
+    "Gio.Cancellable",
+]
+
+[[object]]
+name = "Libosinfo.Os"
+status = "generate"
+
+    [[object.function]]
+    # Its type in the header does not fit, so the sys crate does not have it.
+    # The same is there as a property.
+    name = "get_release_status"
+    ignore = true

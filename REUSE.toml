@@ -31,3 +31,9 @@ SPDX-License-Identifier = "CC0-1.0"
 path = "crates/vc-xml/tests/golden/**"
 SPDX-FileCopyrightText = "2026 Virtual Commando contributors"
 SPDX-License-Identifier = "GPL-3.0-or-later"
+
+# Written by gir from the GIR file of libosinfo.
+[[annotations]]
+path = ["bindings/libosinfo/src/auto/**", "bindings/libosinfo-sys/src/lib.rs", "bindings/libosinfo-sys/build.rs"]
+SPDX-FileCopyrightText = "2026 Virtual Commando contributors"
+SPDX-License-Identifier = "GPL-3.0-or-later"
