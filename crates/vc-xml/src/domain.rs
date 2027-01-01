@@ -861,6 +861,9 @@ impl DomainDef {
                     .with_child(feature("enrolled-keys", has_keys))
                     .with_child(feature("secure-boot", can_be_secure));
                 os.insert_in_order(choice, OS_ORDER);
+                // Otherwise libvirt can pick an image that is only for
+                // encrypted VMs and forgets its settings.
+                os.insert_in_order(Element::new("loader").with("@stateless", "no"), OS_ORDER);
                 if let Some(path) = new_nvram {
                     os.insert_in_order(Element::new("nvram").with("", &path), OS_ORDER);
                 }
