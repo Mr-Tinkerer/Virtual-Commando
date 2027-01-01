@@ -269,7 +269,7 @@ impl VcTab {
         self.child().and_downcast()
     }
 
-    fn library_page(&self) -> Option<VcLibraryPage> {
+    pub fn library_page(&self) -> Option<VcLibraryPage> {
         self.child().and_downcast()
     }
 

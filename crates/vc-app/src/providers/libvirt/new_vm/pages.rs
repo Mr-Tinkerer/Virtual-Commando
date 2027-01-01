@@ -91,6 +91,23 @@ fn show_row(row: &adw::ActionRow, subtitle: Option<&str>) {
     row.set_visible(subtitle.is_some());
 }
 
+fn preset_id(preset: Preset) -> &'static str {
+    match preset {
+        Preset::Nat => "nat",
+        Preset::Bridged => "bridged",
+        Preset::HostOnly => "host-only",
+        Preset::User => "user",
+        Preset::Custom => "custom",
+    }
+}
+
+/// User mode is for hosts without NAT, such as the VMs of a user.
+fn presets_to_show(there: &[Preset]) -> impl Iterator<Item = Preset> {
+    let has_nat = there.contains(&Preset::Nat);
+    let fits = move |preset: &Preset| *preset != Preset::User || !has_nat;
+    Preset::ALL.into_iter().filter(fits)
+}
+
 /// Puts the numbers on the slider in full steps.
 fn on_step(value: f64) -> f64 {
     let step = (MEMORY_STEP / MIB) as f64;
@@ -241,15 +258,18 @@ impl VcNewVmDialog {
                 }
             })
         ));
-        imp.network_kind.connect_active_notify(glib::clone!(
+        imp.network_kind.connect_active_name_notify(glib::clone!(
             #[weak(rename_to = dialog)]
             self,
             move |kind| dialog.by_user(|dialog| {
                 let imp = dialog.imp();
-                let Some(preset) = Preset::ALL.get(kind.active() as usize) else {
+                let name = kind.active_name();
+                let mut presets = Preset::ALL.into_iter();
+                let Some(preset) = presets.find(|it| Some(preset_id(*it)) == name.as_deref())
+                else {
                     return;
                 };
-                imp.wants_custom.set(*preset == Preset::Custom);
+                imp.wants_custom.set(preset == Preset::Custom);
                 let mut draft = imp.draft.borrow_mut();
                 let first = preset.first(&draft.host);
                 // Custom starts with what was there.
@@ -316,7 +336,7 @@ impl VcNewVmDialog {
 
         imp.network_kind.remove_all();
         let presets = draft.presets();
-        for preset in Preset::ALL {
+        for preset in presets_to_show(&presets) {
             let is_there = presets.contains(&preset);
             let help = if is_there {
                 preset.help()
@@ -324,6 +344,7 @@ impl VcNewVmDialog {
                 gettext("This host has no such network")
             };
             let toggle = adw::Toggle::builder()
+                .name(preset_id(preset))
                 .label(preset.name())
                 .tooltip(help)
                 .enabled(is_there)
@@ -654,14 +675,15 @@ impl VcNewVmDialog {
             Some(source) => Some(Preset::of(&source, &draft.host)),
             None => None,
         };
-        imp.network_row
-            .set_subtitle(&preset.map(Preset::help).unwrap_or_default());
-        if let Some(preset) = preset {
-            let index = Preset::ALL.iter().position(|other| *other == preset);
-            let index = index.unwrap_or_default() as u32;
-            if imp.network_kind.n_toggles() > index {
-                imp.network_kind.set_active(index);
-            }
+        // Not every network has a toggle, and there are none before the host is
+        // read.
+        let has_toggle = |preset| imp.network_kind.toggle_by_name(preset_id(preset)).is_some();
+        let preset = preset.map(|preset| match has_toggle(preset) {
+            true => preset,
+            false => Preset::Custom,
+        });
+        if let Some(preset) = preset.filter(|preset| has_toggle(*preset)) {
+            imp.network_kind.set_active_name(Some(preset_id(preset)));
             self.fill_networks(preset);
             let network = draft.network();
             let networks = imp.networks.borrow();

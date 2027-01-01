@@ -19,11 +19,9 @@ template $VcSidebar: Adw.Bin {
       }
 
       [start]
-      Adw.SplitButton new_button {
+      MenuButton {
         icon-name: "list-add-symbolic";
-        tooltip-text: _("New Virtual Machine");
-        dropdown-tooltip: _("More to Add");
-        action-name: "win.new-vm";
+        tooltip-text: _("Add");
         menu-model: new_menu;
       }
 

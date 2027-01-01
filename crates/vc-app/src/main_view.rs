@@ -627,6 +627,7 @@ impl VcMainView {
     /// Also sets the title of the window.
     pub fn update_header(&self) {
         let imp = self.imp();
+        self.update_new_actions();
         let Some(tab) = self.current_tab() else {
             // The last one takes its widgets along to another window.
             imp.header.set_title_widget(gtk::Widget::NONE);
@@ -639,6 +640,9 @@ impl VcMainView {
         let is_tight = self.is_tight();
         let logs = tab.logs_page();
         if let Some(page) = &logs {
+            page.set_tight(is_tight);
+        }
+        if let Some(page) = tab.library_page() {
             page.set_tight(is_tight);
         }
         let mut title = tab.title_widget(is_narrow);
@@ -966,6 +970,10 @@ impl VcMainView {
     /// about one, or else the one from the preferences, or the first one that
     /// works.
     fn target(&self, can: fn(&Capabilities) -> bool) -> Option<VcConnection> {
+        // Nothing behind the welcome page reacts.
+        if self.imp().root.visible_child_name().as_deref() != Some("library") {
+            return None;
+        }
         let works = |connection: &VcConnection| {
             connection.state() == ConnectionState::Connected && can(&connection.capabilities())
         };

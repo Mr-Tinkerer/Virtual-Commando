@@ -113,8 +113,6 @@ mod imp {
         #[template_child]
         pub existing_row: TemplateChild<adw::ActionRow>,
         #[template_child]
-        pub network_row: TemplateChild<adw::ActionRow>,
-        #[template_child]
         pub network_kind: TemplateChild<adw::ToggleGroup>,
         #[template_child]
         pub network_choice: TemplateChild<adw::ComboRow>,
@@ -743,6 +741,7 @@ impl VcNewVmDialog {
     fn log_choices(&self) {
         let draft = self.imp().draft.borrow();
         tracing::info!(
+            vm = draft.internal_name(),
             source = ?draft.source,
             os = draft.os().map(|os| os.id.as_str()),
             is_detected = draft.is_detected(),

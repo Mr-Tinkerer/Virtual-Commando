@@ -73,6 +73,7 @@ mod imp {
         pub title: adw::WindowTitle,
         pub view_switch: adw::ToggleGroup,
         pub end: gtk::Box,
+        pub new_vm: adw::ButtonContent,
     }
 
     pub struct Group {
@@ -205,21 +206,31 @@ impl VcLibraryPage {
         self.imp().end.clone().upcast()
     }
 
+    /// On the smallest windows, the button for new VMs only has room for its
+    /// icon.
+    pub fn set_tight(&self, is_tight: bool) {
+        let label = if is_tight {
+            String::new()
+        } else {
+            gettext("_New VM")
+        };
+        self.imp().new_vm.set_label(&label);
+    }
+
     fn set_up_header(&self) {
         let imp = self.imp();
         imp.end.set_spacing(6);
         if self.only().is_some() {
-            let content = adw::ButtonContent::builder()
-                .icon_name("list-add-symbolic")
-                .label(gettext("_New VM"))
-                .use_underline(true)
-                .can_shrink(true)
-                .build();
+            imp.new_vm.set_icon_name("list-add-symbolic");
+            imp.new_vm.set_use_underline(true);
+            self.set_tight(false);
+            let tooltip = gettext("New virtual machine on this connection");
             let button = gtk::Button::builder()
-                .child(&content)
+                .child(&imp.new_vm)
                 .action_name("win.new-vm")
-                .tooltip_text(gettext("New virtual machine on this connection"))
+                .tooltip_text(&tooltip)
                 .build();
+            button.update_property(&[gtk::accessible::Property::Label(&tooltip)]);
             imp.end.append(&button);
         }
         imp.end.append(&imp.view_switch);

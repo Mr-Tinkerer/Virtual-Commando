@@ -1158,3 +1158,21 @@ fn every_shortcut_has_an_action() {
         assert!(actions.lookup_action(name).is_some(), "{name}");
     }
 }
+
+#[gtk::test]
+fn the_wizard_is_only_there_when_a_host_can_use_it() {
+    set_up();
+    let app = App::new(FakeProvider::full_capabilities());
+    assert!(!app.is_enabled("new-vm"));
+    app.start();
+    assert!(app.is_enabled("new-vm"));
+    assert!(app.is_enabled("new-pool"));
+    app.view.imp().root.set_visible_child_name("first-run");
+    assert!(!app.is_enabled("new-vm"));
+
+    let mut capabilities = FakeProvider::full_capabilities();
+    capabilities.create = false;
+    let app = App::new(capabilities);
+    app.start();
+    assert!(!app.is_enabled("new-vm"));
+}
