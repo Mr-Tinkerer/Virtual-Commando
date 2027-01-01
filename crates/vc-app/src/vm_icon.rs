@@ -8,11 +8,16 @@ use gtk::gdk_pixbuf::Pixbuf;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 
+use crate::os_logos::{self, Logo};
+
 /// Always the letter tile, also when the OS has an icon.
 pub const LETTER: &str = "letter";
 
 /// Twice the size of the largest tile, for high-resolution screens.
 const IMAGE_SIZE: i32 = 128;
+/// The logo of a system. Only its name is stored, so that the definition of a VM
+/// never takes the logo along.
+const LOGO_START: &str = "os-logo:";
 const IMAGE_START: &str = "data:image/png;base64,";
 /// More than any image of that size needs.
 const IMAGE_LIMIT: usize = 256 << 10;
@@ -43,6 +48,8 @@ pub enum VmIcon {
     /// The name of a symbolic icon.
     Symbolic(&'static str),
     Image(gdk::Texture),
+    /// It may not be downloaded here.
+    Logo(&'static Logo),
 }
 
 /// `None` for something that this version does not know, or that is broken.
@@ -58,8 +65,16 @@ pub fn parse(stored: &str) -> Option<VmIcon> {
         let texture = gdk::Texture::from_bytes(&bytes).ok()?;
         return Some(VmIcon::Image(texture));
     }
+    if let Some(name) = stored.strip_prefix(LOGO_START) {
+        return os_logos::by_name(name).map(VmIcon::Logo);
+    }
     let bundled = BUNDLED.iter().find(|(name, _)| *name == stored);
     bundled.map(|(_, icon)| VmIcon::Symbolic(icon))
+}
+
+/// What to store for a logo.
+pub fn of_logo(logo: &Logo) -> String {
+    format!("{LOGO_START}{}", logo.name)
 }
 
 /// Reads an image, and makes it small enough to store.
@@ -81,6 +96,10 @@ mod tests {
             parse("server"),
             Some(VmIcon::Symbolic("network-server-symbolic"))
         ));
+        let fedora = os_logos::by_name("fedora").unwrap();
+        assert_eq!(of_logo(fedora), "os-logo:fedora");
+        assert!(matches!(parse(&of_logo(fedora)), Some(VmIcon::Logo(logo)) if logo == fedora));
+        assert!(parse("os-logo:something-newer").is_none());
         assert!(parse("something-newer").is_none());
         assert!(parse("data:image/png;base64,AAAA").is_none());
         assert!(parse("https://example.org/a.png").is_none());

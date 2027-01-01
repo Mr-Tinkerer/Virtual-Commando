@@ -35,7 +35,7 @@ pub fn app() -> gio::Settings {
 // Changes in the log
 
 /// What the app stores without being asked to. Moving a window is no step.
-const QUIET: [&str; 7] = [
+const QUIET: [&str; 8] = [
     "window-width",
     "window-height",
     "window-maximized",
@@ -43,6 +43,7 @@ const QUIET: [&str; 7] = [
     "selected-tab",
     "connections",
     "first-run-done",
+    "os-logos-asked",
 ];
 /// Changing these does something else at once.
 const WITH_EFFECT: [&str; 2] = ["style", "system-title-bar"];

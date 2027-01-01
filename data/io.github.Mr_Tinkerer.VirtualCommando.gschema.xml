@@ -27,6 +27,10 @@
       <default>false</default>
       <summary>Whether the user has seen the checks of this computer</summary>
     </key>
+    <key name="os-logos-asked" type="b">
+      <default>false</default>
+      <summary>Whether the user has seen the button that downloads the OS logos</summary>
+    </key>
     <key name="style" type="s">
       <choices>
         <choice value="system"/>

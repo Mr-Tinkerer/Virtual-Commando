@@ -8,12 +8,13 @@ arch=(x86_64)
 url='https://github.com/Mr-Tinkerer/virtual-commando'
 license=(GPL-3.0-or-later)
 depends=(adwaita-icon-theme cairo dconf gdk-pixbuf2 glib2 glibc graphene gtk4 gtksourceview5
-         hicolor-icon-theme libadwaita libgcc libosinfo libusb libvirt mesa osinfo-db pango
+         hicolor-icon-theme libadwaita libgcc libosinfo libusb libvirt mesa openssl osinfo-db pango
          spice-gtk wayland
          # libvirt only suggests QEMU, and qemu-base has no SPICE. This one also
          # brings qemu-img and virtiofsd.
          qemu-desktop)
-optdepends=('dnsmasq: NAT and isolated networks'
+optdepends=('acl: let QEMU read installers in your home folder'
+            'dnsmasq: NAT and isolated networks'
             'edk2-ovmf: VMs with UEFI'
             'libxml2: check XML while you edit it'
             'passt: user mode networks with passt'

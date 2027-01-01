@@ -9,6 +9,7 @@ use virtual_commando_console::{CaptureSettings, KeyCombo};
 
 use crate::library::{Library, VcConnection, watch};
 use crate::logging::steps;
+use crate::widgets::VcLogosRow;
 use crate::{console, providers, settings, shortcuts};
 
 mod imp {
@@ -78,6 +79,7 @@ mod imp {
         type ParentType = adw::PreferencesDialog;
 
         fn class_init(klass: &mut Self::Class) {
+            VcLogosRow::ensure_type();
             klass.bind_template();
             Self::Type::bind_template_callbacks(klass);
         }

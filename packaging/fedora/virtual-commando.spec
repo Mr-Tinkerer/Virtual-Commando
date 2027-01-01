@@ -25,6 +25,7 @@ BuildRequires:  pkgconfig(libadwaita-1) >= 1.7
 BuildRequires:  pkgconfig(libosinfo-1.0) >= 1.12
 BuildRequires:  pkgconfig(libusb-1.0)
 BuildRequires:  pkgconfig(libvirt) >= 11.3
+BuildRequires:  pkgconfig(openssl)
 BuildRequires:  pkgconfig(spice-client-glib-2.0) >= 0.42
 Requires:       adwaita-icon-theme
 Requires:       dconf
@@ -34,6 +35,7 @@ Requires:       osinfo-db
 Requires:       libvirt-daemon-kvm
 Recommends:     /usr/bin/pkexec
 Recommends:     /usr/bin/qemu-img
+Recommends:     /usr/bin/setfacl
 Recommends:     /usr/bin/xmllint
 Recommends:     libvirt-daemon-config-network
 Recommends:     passt
@@ -42,8 +44,8 @@ Recommends:     virtiofsd
 %description
 Virtual Commando is a desktop app for managing QEMU/KVM virtual machines.
 
-This is an early development version. It shows, starts and changes your
-virtual machines and shows their screens, but cannot create them yet.
+This is an early development version. It creates, starts and changes
+virtual machines and shows their screens.
 
 %prep
 %autosetup

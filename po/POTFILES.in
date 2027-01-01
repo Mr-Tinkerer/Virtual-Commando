@@ -10,6 +10,7 @@ crates/vc-app/resources/jobs-card.blp
 crates/vc-app/resources/library-page.blp
 crates/vc-app/resources/main-view.blp
 crates/vc-app/resources/network-editor.blp
+crates/vc-app/resources/new-vm-dialog.blp
 crates/vc-app/resources/notes-group.blp
 crates/vc-app/resources/preferences.blp
 crates/vc-app/resources/rename-dialog.blp
@@ -69,6 +70,9 @@ crates/vc-app/src/providers/libvirt/editor/storage.rs
 crates/vc-app/src/providers/libvirt/editor/video.rs
 crates/vc-app/src/providers/libvirt/editor/xml.rs
 crates/vc-app/src/providers/libvirt/mod.rs
+crates/vc-app/src/providers/libvirt/new_vm/draft.rs
+crates/vc-app/src/providers/libvirt/new_vm/mod.rs
+crates/vc-app/src/providers/libvirt/new_vm/pages.rs
 crates/vc-app/src/providers/libvirt/objects/mod.rs
 crates/vc-app/src/providers/libvirt/objects/network_changes.rs
 crates/vc-app/src/providers/libvirt/objects/network_dialogs.rs
@@ -96,6 +100,7 @@ crates/vc-app/src/widgets/autostart_group.rs
 crates/vc-app/src/widgets/host_card.rs
 crates/vc-app/src/widgets/job_row.rs
 crates/vc-app/src/widgets/jobs_card.rs
+crates/vc-app/src/widgets/logos_row.rs
 crates/vc-app/src/widgets/notes_group.rs
 crates/vc-app/src/widgets/power_buttons.rs
 crates/vc-app/src/widgets/xml_view.rs
@@ -108,12 +113,15 @@ crates/vc-libvirt/src/apply.rs
 crates/vc-libvirt/src/command.rs
 crates/vc-libvirt/src/connection.rs
 crates/vc-libvirt/src/crash_report.rs
+crates/vc-libvirt/src/create.rs
 crates/vc-libvirt/src/delete.rs
 crates/vc-libvirt/src/error.rs
+crates/vc-libvirt/src/image_access.rs
 crates/vc-libvirt/src/move_volume.rs
 crates/vc-libvirt/src/networks.rs
 crates/vc-libvirt/src/object_error.rs
 crates/vc-libvirt/src/open.rs
+crates/vc-libvirt/src/osinfo.rs
 crates/vc-libvirt/src/qemu_log.rs
 crates/vc-libvirt/src/rename.rs
 crates/vc-libvirt/src/setup.rs

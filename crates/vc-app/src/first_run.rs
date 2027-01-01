@@ -4,7 +4,7 @@
 //! Checks if this computer can run VMs, and helps to fix it (doc 03, section
 //! 3.11).
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::sync::OnceLock;
 
 use adw::prelude::*;
@@ -15,6 +15,7 @@ use gtk::{CompositeTemplate, glib};
 use crate::errors;
 use crate::logging::steps::{self, N_, Step};
 use crate::providers::setup::{self, Check, CheckStatus, Fix};
+use crate::widgets::VcLogosRow;
 
 mod imp {
     use super::*;
@@ -36,6 +37,8 @@ mod imp {
         pub command_note: TemplateChild<gtk::Label>,
         /// What the user has to do after the fixes so far.
         pub afterwards: RefCell<Option<String>>,
+        /// Below the checks, but not one of them.
+        pub logos: OnceCell<VcLogosRow>,
     }
 
     #[glib::object_subclass]
@@ -118,6 +121,7 @@ impl VcFirstRun {
             }
             Err(error) => {
                 errors::show(self, &error);
+                self.show_logos();
                 // Not knowing is no reason to get in the way.
                 true
             }
@@ -130,6 +134,7 @@ impl VcFirstRun {
         for check in checks {
             imp.checks.append(&self.row(check));
         }
+        self.show_logos();
         let has = |status| checks.iter().any(|check| check.status == status);
         imp.summary.set_label(&if has(CheckStatus::Failed) {
             gettext("Virtual machines won't work well until this is fixed")
@@ -157,6 +162,13 @@ impl VcFirstRun {
         }
         imp.command_note.set_visible(!note.is_empty());
         imp.command_note.set_markup(&note.join("\n"));
+    }
+
+    /// Asks the user to download the logos of operating systems.
+    fn show_logos(&self) {
+        let imp = self.imp();
+        let row = imp.logos.get_or_init(VcLogosRow::for_first_run);
+        imp.checks.append(row);
     }
 
     fn row(&self, check: &Check) -> adw::ActionRow {

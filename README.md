@@ -42,19 +42,19 @@ This is an alpha version, so back up any VM that you can't afford to lose. The [
 You need Rust 1.92, Meson 1.7, Blueprint 0.16, GTK 4.18, libadwaita 1.7, GtkSourceView 5.16, libosinfo 1.12, spice-gtk 0.42 and libvirt 11.3, or newer. Debian 13 has everything except a new enough Rust, which you can get from [rustup](https://rustup.rs). On Ubuntu 26.04:
 
 ```sh
-sudo apt install build-essential blueprint-compiler cargo desktop-file-utils gettext libadwaita-1-dev libgbm-dev libgtk-4-dev libgtksourceview-5-dev libosinfo-1.0-dev libspice-client-glib-2.0-dev libusb-1.0-0-dev libvirt-dev meson
+sudo apt install build-essential blueprint-compiler cargo desktop-file-utils gettext libadwaita-1-dev libgbm-dev libgtk-4-dev libgtksourceview-5-dev libosinfo-1.0-dev libspice-client-glib-2.0-dev libssl-dev libusb-1.0-0-dev libvirt-dev meson
 ```
 
 On Fedora 45:
 
 ```sh
-sudo dnf install blueprint-compiler cargo desktop-file-utils gcc gettext gtk4-devel gtksourceview5-devel libadwaita-devel libosinfo-devel libusb1-devel libvirt-devel mesa-libgbm-devel meson rust spice-glib-devel
+sudo dnf install blueprint-compiler cargo desktop-file-utils gcc gettext gtk4-devel gtksourceview5-devel libadwaita-devel libosinfo-devel libusb1-devel libvirt-devel mesa-libgbm-devel meson openssl-devel rust spice-glib-devel
 ```
 
 On Arch:
 
 ```sh
-sudo pacman -S --needed base-devel blueprint-compiler desktop-file-utils gettext glib2-devel gtk4 gtksourceview5 libadwaita libosinfo libusb libvirt mesa meson rust spice-gtk
+sudo pacman -S --needed base-devel blueprint-compiler desktop-file-utils gettext glib2-devel gtk4 gtksourceview5 libadwaita libosinfo libusb libvirt mesa meson openssl rust spice-gtk
 ```
 
 If you use rustup, run `rustup default stable` first. Without a default toolchain, Meson stops with an error about `cargo --version`.

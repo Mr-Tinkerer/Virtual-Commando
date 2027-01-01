@@ -220,7 +220,7 @@ impl VcMainView {
             .any(|connection| connection.uri().starts_with("qemu:///"));
         if !uses_this_computer {
             self.connect();
-        } else if settings.boolean("first-run-done") {
+        } else if settings.boolean("first-run-done") && settings.boolean("os-logos-asked") {
             self.connect();
             glib::spawn_future_local(glib::clone!(
                 #[weak(rename_to = view)]
@@ -248,8 +248,12 @@ impl VcMainView {
     }
 
     fn leave_first_run(&self) {
-        if let Err(error) = settings::app().set_boolean("first-run-done", true) {
-            tracing::warn!("could not save that the first run is done: {error}");
+        // The second one is newer, so that those who were done before it existed
+        // are asked too.
+        for key in ["first-run-done", "os-logos-asked"] {
+            if let Err(error) = settings::app().set_boolean(key, true) {
+                tracing::warn!(key, "could not save that the first run is done: {error}");
+            }
         }
         self.imp().root.set_visible_child_name("library");
         self.connect();

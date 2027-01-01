@@ -8,6 +8,8 @@ mod console;
 mod crash;
 mod detached;
 mod header;
+mod logos;
+
 mod logs;
 mod password;
 mod vm_actions;

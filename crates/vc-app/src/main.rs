@@ -22,6 +22,7 @@ mod logs_page;
 mod look;
 mod main_view;
 mod os;
+mod os_logos;
 mod preferences;
 mod providers;
 mod recent_tabs;

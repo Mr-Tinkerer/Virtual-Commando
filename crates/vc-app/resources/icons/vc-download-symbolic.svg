@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-FileCopyrightText: 2026 Virtual Commando contributors -->
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">
+  <path fill="#222222" d="M7 1h2v6.6l2.3-2.3 1.4 1.4L8 11.4 3.3 6.7l1.4-1.4L7 7.6zM2 10h2v3h8v-3h2v5H2z"/>
+</svg>

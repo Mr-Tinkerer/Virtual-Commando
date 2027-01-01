@@ -26,6 +26,7 @@ dependency('libosinfo-1.0', version: '>= 1.12')
 dependency('libusb-1.0')
 dependency('libvirt', version: '>= 11.3')
 dependency('gbm')
+dependency('openssl')
 dependency('spice-client-glib-2.0', version: '>= 0.42')
 
 cargo = find_program('cargo', version: '>= 1.92')

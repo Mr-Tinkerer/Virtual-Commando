@@ -11,18 +11,13 @@ use virtual_commando_core::AppMetadata;
 use crate::library::VcVm;
 use crate::logging::steps::{self, N_, Step};
 use crate::main_view::VcMainView;
-use crate::{errors, vm_icon};
+use crate::{errors, os_logos, vm_icon};
+
+/// Of a logo in the dialog, in pixels.
+const LOGO_SIZE: i32 = 32;
 
 pub fn ask(view: &VcMainView, vm: &VcVm) {
     let current = vm.with(|vm| vm.icon.clone());
-    let grid = gtk::FlowBox::builder()
-        .selection_mode(gtk::SelectionMode::None)
-        .homogeneous(true)
-        .min_children_per_line(4)
-        .max_children_per_line(6)
-        .row_spacing(6)
-        .column_spacing(6)
-        .build();
     let content = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(18)
@@ -31,8 +26,12 @@ pub fn ask(view: &VcMainView, vm: &VcVm) {
         .margin_top(6)
         .margin_bottom(18)
         .build();
-    content.append(&grid);
-    let toolbar = adw::ToolbarView::builder().content(&content).build();
+    let scroller = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .child(&content)
+        .build();
+    let toolbar = adw::ToolbarView::builder().content(&scroller).build();
     toolbar.add_top_bar(&adw::HeaderBar::new());
     let dialog = adw::Dialog::builder()
         .title(gettext("Change Icon"))
@@ -77,14 +76,14 @@ pub fn ask(view: &VcMainView, vm: &VcVm) {
         gettext("First letter"),
         letter.upcast::<gtk::Widget>(),
     )];
-    for (stored, name, child) in choices.into_iter().chain(bundled) {
+    let add = |grid: &gtk::FlowBox, stored: &str, name: &str, child: &gtk::Widget| {
         let button = gtk::Button::builder()
-            .child(&child)
-            .tooltip_text(&name)
+            .child(child)
+            .tooltip_text(name)
             .width_request(52)
             .height_request(52)
             .build();
-        button.update_property(&[gtk::accessible::Property::Label(&name)]);
+        button.update_property(&[gtk::accessible::Property::Label(name)]);
         button.add_css_class(if current.as_deref() == Some(stored) {
             "suggested-action"
         } else {
@@ -92,6 +91,43 @@ pub fn ask(view: &VcMainView, vm: &VcVm) {
         });
         pick(&button, Some(stored.into()));
         grid.append(&button);
+    };
+    let grid = new_grid();
+    for (stored, name, child) in choices.into_iter().chain(bundled) {
+        add(&grid, stored, &name, &child);
+    }
+    content.append(&grid);
+
+    let logos = os_logos::logos();
+    let (there, _) = logos.sorted();
+    if !there.is_empty() {
+        let heading = gtk::Label::builder()
+            .label(gettext("Operating Systems"))
+            .xalign(0.0)
+            .css_classes(["heading"])
+            .build();
+        content.append(&heading);
+        let grid = new_grid();
+        for logo in there {
+            let paintable = logos.paintable(logo, LOGO_SIZE, view.scale_factor());
+            let image = gtk::Image::builder()
+                .pixel_size(LOGO_SIZE)
+                .halign(gtk::Align::Center)
+                .valign(gtk::Align::Center)
+                .css_classes(["logo"])
+                .build();
+            image.set_paintable(paintable.as_ref());
+            if logo.is_dark {
+                image.add_css_class("on-light");
+            }
+            add(
+                &grid,
+                &vm_icon::of_logo(logo),
+                logo.title,
+                image.upcast_ref(),
+            );
+        }
+        content.append(&grid);
     }
 
     let buttons = gtk::Box::builder().spacing(12).homogeneous(true).build();
@@ -125,8 +161,23 @@ pub fn ask(view: &VcMainView, vm: &VcVm) {
         }
     ));
     buttons.append(&choose);
-    content.append(&buttons);
+    buttons.set_margin_start(18);
+    buttons.set_margin_end(18);
+    buttons.set_margin_top(12);
+    buttons.set_margin_bottom(18);
+    toolbar.add_bottom_bar(&buttons);
     dialog.present(Some(view));
+}
+
+fn new_grid() -> gtk::FlowBox {
+    gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .homogeneous(true)
+        .min_children_per_line(4)
+        .max_children_per_line(6)
+        .row_spacing(6)
+        .column_spacing(6)
+        .build()
 }
 
 /// For the tooltip and for screen readers.

@@ -52,6 +52,8 @@ spice-client-glib = "0.8"
 tracing = "0.1"
 tracing-journald = "0.3"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# With the TLS of the system, so that it trusts the same certificates.
+ureq = { version = "3.3", default-features = false, features = ["native-tls-no-default"] }
 virt = "0.5"
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "unstable"] }

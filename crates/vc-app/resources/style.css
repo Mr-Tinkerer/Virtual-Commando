@@ -150,6 +150,12 @@ row.read-only .suffixes {
 .os-tile.large > .picture {
   -gtk-icon-size: 64px;
 }
+/* A logo that is dark itself needs a light background in both styles. */
+.os-tile > .picture.on-light,
+.logo.on-light {
+  background: white;
+  border-radius: 20%;
+}
 .os-tile > .color-0 { background: #1c71d8; }
 .os-tile > .color-1 { background: #26856d; }
 .os-tile > .color-2 { background: #2b7a3d; }

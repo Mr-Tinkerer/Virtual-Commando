@@ -5,8 +5,9 @@ use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::glib;
 
-use crate::library::VcVm;
+use crate::library::{VcVm, watch};
 use crate::os;
+use crate::os_logos::{self, Logo};
 use crate::vm_icon::{self, VmIcon};
 
 const COLORS: u32 = 8;
@@ -24,6 +25,8 @@ mod imp {
         pub(super) letter: gtk::Label,
         pub(super) image: gtk::Image,
         pub(super) vm: glib::WeakRef<VcVm>,
+        /// The ID and the name, if it shows an operating system.
+        pub(super) os: RefCell<Option<(Option<String>, String)>>,
     }
 
     #[glib::object_subclass]
@@ -47,6 +50,11 @@ mod imp {
                 widget.set_valign(gtk::Align::Center);
                 widget.set_accessible_role(gtk::AccessibleRole::Presentation);
             }
+            let tile = self.obj();
+            watch(&os_logos::logos(), "files-changed", &*tile, |tile| {
+                tile.show_again();
+            });
+            tile.connect_scale_factor_notify(super::VcOsTile::show_again);
         }
     }
 
@@ -55,8 +63,9 @@ mod imp {
 }
 
 glib::wrapper! {
-    /// The icon of a VM: the one that the user picked, or else a tile with its first letter, or a window for
-    /// Windows, whose logo must not be used (doc 03, section 2.1).
+    /// The icon of a VM: the one that the user picked, or else the logo of its
+    /// operating system. Without the logo, it is a tile with a window for Windows,
+    /// and with the first letter of the VM for others (doc 03, section 2.1).
     pub struct VcOsTile(ObjectSubclass<imp::VcOsTile>)
         @extends adw::Bin, gtk::Widget,
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
@@ -81,25 +90,30 @@ impl VcOsTile {
         } else {
             self.remove_css_class("busy");
         }
-        let (stored, is_windows) = vm.with(|vm| {
-            let is_windows = vm.os.as_deref().is_some_and(os::is_windows);
-            (vm.icon.clone(), is_windows)
-        });
+        let (stored, os) = vm.with(|vm| (vm.icon.clone(), vm.os.clone()));
         if stored.is_some() && self.child().is_some() && *imp.image_source.borrow() == stored {
             return;
         }
         imp.image_source.take();
+        let is_windows = os.as_deref().is_some_and(os::is_windows);
         let icon = stored.as_deref().and_then(vm_icon::parse);
+        let logo = match &icon {
+            Some(VmIcon::Logo(logo)) if os_logos::logos().is_there(logo) => Some(*logo),
+            None | Some(VmIcon::Logo(_)) => os.as_deref().and_then(os_logos::of_system),
+            Some(_) => None,
+        };
+        if logo.is_some_and(|logo| self.show_logo(logo)) {
+            return;
+        }
         match icon {
             Some(VmIcon::Image(texture)) => {
                 imp.picture.set_paintable(Some(&texture));
-                imp.picture.add_css_class("picture");
-                self.set_child(Some(&imp.picture));
+                self.show_picture(false);
                 imp.image_source.replace(stored);
             }
             Some(VmIcon::Symbolic(name)) => self.show_symbol(name, color_of(vm.id().as_str())),
-            None if is_windows => self.show_symbol("vc-window-symbolic", 0),
-            None | Some(VmIcon::Letter) => {
+            None | Some(VmIcon::Logo(_)) if is_windows => self.show_symbol("vc-window-symbolic", 0),
+            None | Some(VmIcon::Letter | VmIcon::Logo(_)) => {
                 self.show_letter(&vm.display_name(), color_of(vm.id().as_str()));
             }
         }
@@ -107,11 +121,59 @@ impl VcOsTile {
 
     /// Shows an operating system instead of a VM.
     pub fn set_os(&self, id: Option<&str>, name: &str) {
+        self.imp()
+            .os
+            .replace(Some((id.map(str::to_owned), name.to_owned())));
+        let logo = id.and_then(os_logos::of_system);
+        if logo.is_some_and(|logo| self.show_logo(logo)) {
+            return;
+        }
         if id.is_some_and(os::is_windows) {
             self.show_symbol("vc-window-symbolic", 0);
         } else {
             self.show_letter(name, color_of(id.unwrap_or_default()));
         }
+    }
+
+    /// After a download, or on another screen.
+    fn show_again(&self) {
+        if let Some(vm) = self.vm() {
+            self.set_vm(&vm);
+            return;
+        }
+        let os = self.imp().os.borrow().clone();
+        if let Some((id, name)) = os {
+            self.set_os(id.as_deref(), &name);
+        }
+    }
+
+    /// Returns whether it is downloaded.
+    fn show_logo(&self, logo: &'static Logo) -> bool {
+        // The sizes in style.css.
+        let size = if self.has_css_class("large") {
+            64
+        } else if self.has_css_class("medium") {
+            36
+        } else {
+            24
+        };
+        let paintable = os_logos::logos().paintable(logo, size, self.scale_factor());
+        let Some(paintable) = paintable else {
+            return false;
+        };
+        self.imp().picture.set_paintable(Some(&paintable));
+        self.show_picture(logo.is_dark);
+        true
+    }
+
+    fn show_picture(&self, needs_light: bool) {
+        let picture = &self.imp().picture;
+        picture.set_css_classes(if needs_light {
+            &["tile", "picture", "on-light"]
+        } else {
+            &["tile", "picture"]
+        });
+        self.set_child(Some(picture));
     }
 
     fn show_symbol(&self, name: &str, color: u32) {
