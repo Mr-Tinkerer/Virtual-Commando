@@ -28,7 +28,7 @@ SPDX-License-Identifier = "CC0-1.0"
 
 # Written by virt-install and libvirt for test VMs, to check the XML model.
 [[annotations]]
-path = "crates/vc-xml/tests/golden/**"
+path = ["crates/vc-xml/tests/golden/**", "crates/vc-xml/tests/new_vm/**"]
 SPDX-FileCopyrightText = "2026 Virtual Commando contributors"
 SPDX-License-Identifier = "GPL-3.0-or-later"
 
