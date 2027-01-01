@@ -191,3 +191,107 @@ fn notes_go_with_their_vm() {
     wait_until(|| app.tabs().len() == 1);
     assert!(app.dialog().is_none());
 }
+
+#[gtk::test]
+fn graphs_only_measure_while_somebody_looks() {
+    use std::time::{Duration, Instant};
+    use virtual_commando_core::{MemoryUse, Usage, VmStats};
+
+    set_up();
+    let app = App::new(FakeProvider::full_capabilities());
+    let id = app.host.add_vm("web", VmState::Running);
+    let start = Instant::now();
+    let tell = |half_seconds: u32| {
+        let second = Duration::from_secs(1) * half_seconds / 2;
+        app.host.set_stats(
+            &id,
+            VmStats {
+                // One of two vCPUs is busy.
+                cpu_time: Some(second),
+                memory: Some(MemoryUse {
+                    usage: Usage {
+                        used: 1 << 30,
+                        total: 4 << 30,
+                    },
+                    is_from_guest: false,
+                }),
+                disk_read: Some(u64::from(half_seconds) << 20),
+                disk_written: Some(0),
+                ..VmStats::new(start + second)
+            },
+        );
+    };
+    tell(0);
+    app.start();
+    app.view.open(app.vm(&id), true);
+    app.run("win.show-console");
+    settle();
+    assert_eq!(app.host.stats_requests().len(), 0);
+
+    app.run("win.show-details");
+    wait_until(|| app.host.stats_requests().len() == 1);
+    tell(2);
+    let details = details(&app);
+    wait_until(|| has_text(&details, "50%"));
+    for text in [
+        "1 GiB",
+        "of 4 GiB · on the host",
+        "2 MiB/s",
+        "Read 2 MiB/s",
+        "Write 0 B/s",
+        // The network.
+        "Unknown",
+    ] {
+        assert!(has_text(&details, text), "{text}: {:?}", texts(&details));
+    }
+
+    settings::app().set_boolean("stats-devices", false).unwrap();
+    wait_until(|| {
+        app.host
+            .stats_requests()
+            .last()
+            .is_some_and(|it| !it.devices)
+    });
+    assert!(!details.imp().performance.imp().disks.is_visible());
+    settings::app().reset("stats-devices");
+
+    app.run("win.show-console");
+    settle();
+    let count = app.host.stats_requests().len();
+    std::thread::sleep(Duration::from_millis(1100));
+    settle();
+    assert_eq!(app.host.stats_requests().len(), count);
+}
+
+#[gtk::test]
+fn a_vm_that_is_off_shows_its_last_run() {
+    use virtual_commando_core::{LastRun, Time, Usage};
+
+    let (app, vm) = open();
+    let details = details(&app);
+    assert!(has_text(&details, "Last Run") && !has_text(&details, "Performance"));
+    assert!(has_text(&details, "Unknown"));
+    // It was just opened, and the host could not tell.
+    assert!(!details.imp().performance.imp().storage_row.is_visible());
+
+    app.host.set_disk_usage(Some(Usage {
+        used: 3 << 30,
+        total: 20 << 30,
+    }));
+    app.run("win.show-console");
+    app.run("win.show-details");
+    let now = Time::now().0;
+    app.host.change_vm(&vm.id(), |vm| {
+        vm.last_run = Some(LastRun {
+            started: Some(Time(now - 3_720_000)),
+            stopped: Some(Time(now)),
+        });
+    });
+    wait_until(|| has_text(&details, "1 h 2 min"));
+    wait_until(|| has_text(&details, "3 of 20 GiB"));
+    assert!(
+        texts(&details)
+            .iter()
+            .any(|text| text.starts_with("Today, "))
+    );
+}

@@ -2,6 +2,13 @@
 
 Every release of Virtual Commando, newest first.
 
+## Unreleased
+
+### Details and preferences
+
+- **Performance graphs:** The Details page shows what the CPU, memory, disks and network of a running VM did in the last 60 seconds. Point at a graph to see the values of that moment. Preferences › Monitoring has how often they update, and what to measure.
+- **Last run:** For a VM that is off, the Details page shows when it stopped, how long it ran and how much space its disks take up.
+
 ## 0.2.0 (alpha) - 2027-01-01
 
 This release manages virtual networks and storage pools, and makes the sidebar, the tabs and the settings easier to use. It can't create VMs yet. The [known limits of 0.1.0](https://github.com/Mr-Tinkerer/virtual-commando/releases/tag/v0.1.0) still apply, except for networks and storage pools.

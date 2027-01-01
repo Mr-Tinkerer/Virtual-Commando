@@ -323,3 +323,16 @@ row.read-only .suffixes {
   border-radius: 12px;
   border: 2px dashed var(--border-color);
 }
+
+/* The graphs on the Details page. The colors are those of LineColor in
+ * graph.rs. */
+.graph-card { padding: 14px 16px; }
+.graph-key {
+  min-width: 12px;
+  min-height: 3px;
+  border-radius: 99px;
+}
+.graph-key.blue { background: #3584e4; }
+.graph-key.purple { background: #9141ac; }
+.graph-key.green { background: #26a269; }
+.graph-key.orange { background: #e66100; }

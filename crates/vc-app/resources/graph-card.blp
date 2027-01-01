@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+using Gtk 4.0;
+
+template $VcGraphCard: Box {
+  orientation: vertical;
+  spacing: 2;
+
+  styles [
+    "card",
+    "graph-card",
+  ]
+
+  Box {
+    spacing: 12;
+
+    Label title {
+      xalign: 0;
+      hexpand: true;
+      ellipsize: end;
+
+      styles [
+        "heading",
+      ]
+    }
+
+    Label value {
+      styles [
+        "title-3",
+        "numeric",
+      ]
+    }
+  }
+
+  Box {
+    spacing: 12;
+
+    Box legend {
+      spacing: 10;
+      hexpand: true;
+    }
+
+    Label scale {
+      styles [
+        "caption",
+        "dimmed",
+        "numeric",
+      ]
+    }
+  }
+
+  $VcGraph graph {
+    height-request: 64;
+    margin-top: 8;
+  }
+}

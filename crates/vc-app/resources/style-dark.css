@@ -1,0 +1,6 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-FileCopyrightText: 2026 Virtual Commando contributors */
+
+/* libadwaita adds this to style.css while the look is dark. */
+.graph-key.blue { background: #4a90e8; }
+.graph-key.purple { background: #c061cb; }

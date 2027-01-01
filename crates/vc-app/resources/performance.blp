@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+using Gtk 4.0;
+using Adw 1;
+
+template $VcPerformance: Box {
+  orientation: vertical;
+
+  Box graphs {
+    orientation: vertical;
+    spacing: 6;
+
+    Box {
+      spacing: 12;
+      // As tall as the one of the hardware next to it.
+      height-request: 34;
+
+      Label {
+        label: _("Performance");
+        xalign: 0;
+        hexpand: true;
+
+        styles [
+          "heading",
+        ]
+      }
+
+      Label {
+        label: _("Last 60 s");
+
+        styles [
+          "dimmed",
+          "caption",
+        ]
+      }
+    }
+
+    Box {
+      orientation: vertical;
+      spacing: 12;
+
+      $VcGraphCard cpu {
+        title: _("CPU");
+      }
+
+      $VcGraphCard memory {
+        title: _("Memory");
+      }
+
+      $VcGraphCard disks {
+        title: _("Disk I/O");
+      }
+
+      $VcGraphCard network {
+        title: _("Network");
+      }
+    }
+  }
+
+  Adw.PreferencesGroup last_run {
+    title: _("Last Run");
+
+    Adw.ActionRow stopped_row {
+      title: _("Stopped");
+
+      styles [
+        "property",
+      ]
+    }
+
+    Adw.ActionRow duration_row {
+      title: _("Ran For");
+
+      styles [
+        "property",
+      ]
+    }
+
+    Adw.ActionRow storage_row {
+      title: _("Storage");
+      tooltip-text: _("What its hard disks take up on the host, and how large they can get");
+
+      styles [
+        "property",
+      ]
+    }
+  }
+}

@@ -14,7 +14,9 @@ use virtual_commando_core::{Autostart, names_match};
 
 use crate::library::{VcVm, watch};
 use crate::providers::{self, HardwareRow};
-use crate::widgets::{VcAddressRow, VcAutostartGroup, VcNotesGroup, VcOsTile, set_status_class};
+use crate::widgets::{
+    VcAddressRow, VcAutostartGroup, VcNotesGroup, VcOsTile, VcPerformance, set_status_class,
+};
 
 mod imp {
     use super::*;
@@ -46,6 +48,8 @@ mod imp {
         pub hardware: TemplateChild<adw::PreferencesGroup>,
         #[template_child]
         pub outside_dot: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub performance: TemplateChild<VcPerformance>,
         pub vm: OnceCell<VcVm>,
         /// Follows the window while the page shows.
         pub window: RefCell<Option<(gtk::Window, glib::SignalHandlerId)>>,
@@ -63,6 +67,7 @@ mod imp {
             VcAutostartGroup::ensure_type();
             VcNotesGroup::ensure_type();
             VcOsTile::ensure_type();
+            VcPerformance::ensure_type();
             klass.bind_template();
         }
 
@@ -126,6 +131,7 @@ impl VcVmDetails {
         imp.address_row.set_vm(vm, self);
         imp.autostart.set_vm(vm);
         imp.notes.set_vm(vm);
+        imp.performance.set_vm(vm);
         watch(vm, "changed", self, Self::update);
         watch(vm, "outside-seen", self, Self::update);
         if let Some(connection) = vm.connection() {

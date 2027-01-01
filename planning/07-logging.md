@@ -116,7 +116,7 @@ The file on disk does hold names of VMs, paths and addresses, because the log is
 | `debug` | Reads, durations, subprocess output |
 | `trace` | Every libvirt event, polling, coalescing |
 
-Polling (host load, IP addresses, storage pools, saved states) logs at `trace`. If it fails, it logs one `warn` when it starts to fail and one `info` when it works again, not one each time. What libvirt says by itself during a poll is also logged at `trace`, because it repeats with every poll, such as that the guest agent is not connected.
+Polling (host load, stats of the VMs, IP addresses, storage pools, saved states) logs at `trace`. If it fails, it logs one `warn` when it starts to fail and one `info` when it works again, not one each time. What libvirt says by itself during a poll is also logged at `trace`, because it repeats with every poll, such as that the guest agent is not connected.
 
 **Log messages are in English and not translated,** so that whoever fixes the bug can read and search them. This is an exception to "make every user-visible string translatable". The titles of steps on the Logs page are translated (section 5).
 

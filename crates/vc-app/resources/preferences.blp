@@ -228,7 +228,29 @@ template $VcPreferences: Adw.PreferencesDialog {
     icon-name: "power-profile-performance-symbolic";
 
     Adw.PreferencesGroup {
-      description: _("There is nothing to set yet. These settings arrive together with the performance graphs.");
+      title: _("Live Stats");
+      description: _("For the graphs on the Details page. Nothing is measured while no page shows them.");
+
+      Adw.SpinRow stats_interval {
+        title: _("Update every");
+        subtitle: _("In seconds. Lower is smoother, but uses more CPU.");
+
+        adjustment: Adjustment {
+          lower: 1;
+          upper: 10;
+          step-increment: 1;
+          page-increment: 1;
+        };
+      }
+
+      Adw.SwitchRow stats_devices {
+        title: _("Collect disk and network activity");
+      }
+
+      Adw.SwitchRow stats_guest_memory {
+        title: _("Collect guest memory usage");
+        subtitle: _("Needs the balloon driver in the guest. Otherwise, the graph shows what the VM takes up on the host.");
+      }
     }
   }
 }

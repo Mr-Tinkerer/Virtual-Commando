@@ -30,6 +30,45 @@ fn number(value: f64) -> String {
     text.strip_suffix(".0").map(str::to_owned).unwrap_or(text)
 }
 
+/// Such as "1.5 MiB/s".
+pub fn speed(bytes_per_second: f64) -> String {
+    gettextrs::gettext("{size}/s").replace("{size}", &bytes(bytes_per_second as u64))
+}
+
+/// Such as "8%", or "0.4%" if it is less than one.
+pub fn percent(fraction: f64) -> String {
+    let percent = fraction * 100.0;
+    let text = if percent < 0.95 {
+        number(percent)
+    } else {
+        format!("{percent:.0}")
+    };
+    gettextrs::gettext("{percent}%").replace("{percent}", &text)
+}
+
+/// The two largest units, such as "2 h 14 min".
+pub fn duration(milliseconds: i64) -> String {
+    let seconds = milliseconds.max(0) / 1000;
+    let units = [
+        (86_400, gettextrs::gettext("{n} d")),
+        (3600, gettextrs::gettext("{n} h")),
+        (60, gettextrs::gettext("{n} min")),
+        (1, gettextrs::gettext("{n} s")),
+    ];
+    let first = units.iter().position(|(length, _)| seconds >= *length);
+    let first = first.unwrap_or(units.len() - 1);
+    let mut left = seconds;
+    let mut parts = Vec::new();
+    for (length, text) in units.iter().skip(first).take(2) {
+        let count = left / length;
+        left %= length;
+        if count > 0 || parts.is_empty() {
+            parts.push(text.replace("{n}", &count.to_string()));
+        }
+    }
+    parts.join(" ")
+}
+
 /// Both in the unit of the total, such as "22.4 of 64 GiB".
 pub fn usage(used: u64, total: u64) -> String {
     let total_text = bytes(total);
@@ -74,6 +113,22 @@ mod tests {
         }
         assert_eq!(usage(GIB * 45 / 2, 64 * GIB), "22.5 of 64 GiB");
         assert_eq!(usage(GIB / 2, 64 * GIB), "512 MiB of 64 GiB");
+    }
+
+    #[test]
+    fn stats_are_short() {
+        assert_eq!(speed(1536.7), "1.5 KiB/s");
+        let percents = [0.0, 0.004, 0.0096, 0.086, 1.0].map(percent);
+        assert_eq!(percents, ["0%", "0.4%", "1%", "9%", "100%"]);
+        for (seconds, text) in [
+            (0, "0 s"),
+            (59, "59 s"),
+            (60, "1 min"),
+            (2 * 3600 + 14 * 60 + 50, "2 h 14 min"),
+            (86_400 + 120, "1 d"),
+        ] {
+            assert_eq!(duration(seconds * 1000 + 999), text);
+        }
     }
 
     #[test]

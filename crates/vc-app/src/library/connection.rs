@@ -55,6 +55,9 @@ mod imp {
         pub(super) host: RefCell<HostInfo>,
         pub(super) cpu_load: Cell<Option<f64>>,
         pub(super) reading_host: Cell<bool>,
+        /// What on the screen shows the stats of its VMs.
+        pub(in crate::library) stats_users: Cell<i32>,
+        pub(in crate::library) sampler: RefCell<Option<glib::JoinHandle<()>>>,
     }
 
     impl Default for VcConnection {
@@ -72,6 +75,8 @@ mod imp {
                 host: RefCell::default(),
                 cpu_load: Cell::default(),
                 reading_host: Cell::default(),
+                stats_users: Cell::default(),
+                sampler: RefCell::default(),
             }
         }
     }

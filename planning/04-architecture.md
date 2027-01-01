@@ -305,7 +305,8 @@ This section is the first implementation of the section 3 contract. `LibvirtConn
 | **libvirt event thread** | 1 for the whole app | Registers our own event loop (`vc-libvirt::event_loop`, on `poll`) with `virEventRegisterImpl()` before the first connection opens, then runs it. This drives keepalive pings and delivers every event callback for every connection. |
 | **Connection workers** | 4 per connection | Calls without progress: start, save, shut down, get XML, define, attach device, list objects. Long ones can't use up all threads, see below. |
 | **Job threads** | One per long operation | Clone, export, import, `virt-v2v`, migration, backup, block-job waits, volume upload/download. Each reports progress through its own channel and can be cancelled. |
-| **Stats sampler** | 1 per connection | Wakes every N seconds (Preferences › Monitoring), calls `virConnectGetAllDomainStats` for running VMs, sends one batch. Sleeps when nothing on screen shows stats. |
+
+**The stats sampler is no thread.** It is a task on the main loop for each connection (`library/sampler.rs`) that calls `Connection::stats` every N seconds (Preferences › Monitoring). One worker then calls `virConnectGetAllDomainStats` for all running VMs at once, without waiting for a VM that is busy (`vm_stats.rs`). It only exists while a widget on the screen holds a `StatsGuard`, and a window that is hidden completely does not count. A guest only keeps reporting its memory use if its balloon has a stats period. If the definition has none, the app sets one in the running VM, which is not stored and does not count as a change.
 
 **Long calls leave workers for the others.** `virDomainManagedSave` and `virDomainCreate` only return when they are done, which can take minutes. So each call has a `Class` (`workers.rs`), and each class has a limit for itself and the slower ones together: 1 for saving, 2 with starting and restoring, 3 with all normal calls. The fourth worker is only for Force Off and for reading the VMs for the list. A call over its limit waits in the queue. Force Off cancels a start or save of the same VM that still waits there.
 
@@ -403,7 +404,7 @@ Each provider connection keeps its own cache and sends generic `VmSummary` updat
 - Each window has a `VcMainView`. The one of the main window knows those of detached tabs (`detached.rs`), and `AdwTabView` hands a tab over without destroying its widgets. Wayland desktops other than GNOME only report that nothing took a dropped tab, so the app itself then opens the window.
 - Widgets follow the `changed` signal of the view-model, so one `VcVm` update refreshes its sidebar row, home tile, tab title and details page together.
 - **Only the event consumer writes to view-models**, on the main thread. Actions never set state directly. The one exception is `busy`, a UI-only flag for spinners. Its `Work` says whether the VM can still be forced off or reset meanwhile.
-- Stats history (for graphs) is a ring buffer per VM in the view-model, filled by the stats sampler's batches.
+- Stats history (for graphs) is a ring buffer of the last minute per VM in the view-model (`library/history.rs`), filled by the stats sampler's batches. Speeds come from two measurements that follow each other, so the lines have a gap where nobody measured.
 
 ### 5.3 Where app data is stored
 

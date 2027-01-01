@@ -7,6 +7,7 @@
     <file>autostart-group.ui</file>
     <file>console-page.ui</file>
     <file>first-run.ui</file>
+    <file>graph-card.ui</file>
     <file>hardware-editor.ui</file>
     <file>host-card.ui</file>
     <file>job-row.ui</file>
@@ -16,11 +17,13 @@
     <file>meter.ui</file>
     <file>network-editor.ui</file>
     <file>notes-group.ui</file>
+    <file>performance.ui</file>
     <file>preferences.ui</file>
     <file>rename-dialog.ui</file>
     <file>sidebar.ui</file>
     <file>sidebar-row.ui</file>
     <file>style.css</file>
+    <file>style-dark.css</file>
     <file>vm-card.ui</file>
     <file>vm-details.ui</file>
     <file>vm-page.ui</file>

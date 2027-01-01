@@ -133,6 +133,19 @@
       <default>false</default>
       <summary>Whether the toolbar of the fullscreen console never hides</summary>
     </key>
+    <key name="stats-interval" type="u">
+      <range min="1" max="10"/>
+      <default>1</default>
+      <summary>Seconds between two measurements of the running VMs</summary>
+    </key>
+    <key name="stats-devices" type="b">
+      <default>true</default>
+      <summary>Whether to measure the disks and network cards too</summary>
+    </key>
+    <key name="stats-guest-memory" type="b">
+      <default>true</default>
+      <summary>Whether to ask the guests how much memory they use</summary>
+    </key>
     <key name="network-columns" type="a{s(bi)}">
       <default>{}</default>
       <summary>For the table of networks: whether a column is there, and its width or -1</summary>

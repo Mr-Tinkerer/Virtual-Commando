@@ -6,8 +6,9 @@ use std::sync::OnceLock;
 
 use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, prelude::*};
-use virtual_commando_core::{ConsoleLogin, GuestAddresses, PowerAction, VmId, VmSummary};
+use virtual_commando_core::{ConsoleLogin, GuestAddresses, PowerAction, VmId, VmStats, VmSummary};
 
+use super::history::{History, Point};
 use super::{ConnectionState, Status, VcConnection, pictures};
 use crate::os;
 
@@ -64,6 +65,7 @@ mod imp {
         pub(super) last_picture: RefCell<Option<(Option<String>, gdk::Texture)>>,
         /// Never on the disk or in the log.
         pub(super) console_login: RefCell<Option<ConsoleLogin>>,
+        pub(super) history: RefCell<History>,
     }
 
     #[glib::object_subclass]
@@ -81,6 +83,7 @@ mod imp {
                     glib::subclass::Signal::builder("removed").build(),
                     // The user has looked at what another program changed.
                     glib::subclass::Signal::builder("outside-seen").build(),
+                    glib::subclass::Signal::builder("stats-changed").build(),
                 ]
             })
         }
@@ -113,6 +116,7 @@ impl VcVm {
         let old = self.imp().summary.replace(Some(summary));
         let old = old.expect("set by new()");
         if self.with(|vm| vm.run != old.run) {
+            self.imp().history.borrow_mut().clear();
             self.count_run();
         }
         self.update_saved_picture(Status::of(&old));
@@ -341,6 +345,24 @@ impl VcVm {
                 }
             }
         ));
+    }
+
+    /// What it did in the last minute, oldest first, while something has
+    /// measured it.
+    pub fn history(&self) -> Vec<Point> {
+        self.imp().history.borrow().points()
+    }
+
+    pub(super) fn add_stats(&self, stats: VmStats) {
+        // It can have turned off meanwhile.
+        if self.with(|vm| vm.state.is_active()) {
+            self.imp().history.borrow_mut().add(stats);
+            self.emit_by_name::<()>("stats-changed", &[]);
+        }
+    }
+
+    pub(super) fn pause_stats(&self) {
+        self.imp().history.borrow_mut().pause();
     }
 
     /// Such as "4 vCPUs · 8 GiB · Debian 13".

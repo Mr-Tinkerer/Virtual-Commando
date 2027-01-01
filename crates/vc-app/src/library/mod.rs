@@ -7,9 +7,11 @@
 
 mod activity;
 mod connection;
+mod history;
 mod job;
 mod pictures;
 mod renames;
+mod sampler;
 mod search;
 mod status;
 #[cfg(test)]
@@ -24,7 +26,9 @@ use virtual_commando_core::{ProviderRegistry, Uri};
 
 pub use activity::{ActivityLog, VcActivity};
 pub use connection::{ConnectionState, VcConnection};
+pub use history::{Point, SPAN};
 pub use job::{JobStore, StepState, VcJob};
+pub use sampler::StatsGuard;
 pub use search::Query;
 pub use status::Status;
 pub use tree::{LibraryTree, Node, VcTreeItem, folder_key, sort_key, sort_vms};
@@ -93,7 +97,8 @@ pub fn items<T: IsA<glib::Object>>(model: &impl IsA<gio::ListModel>) -> Vec<T> {
 /// Calls `react` whenever `source` emits `signal`, until `owner` is gone. For
 /// widgets that show the same object for as long as they live.
 ///
-/// - `VcVm`: `changed`, and `removed` when the host no longer has it.
+/// - `VcVm`: `changed`, `removed` when the host no longer has it, and
+///   `stats-changed` after each measurement, see `VcConnection::watch_stats`.
 /// - `VcConnection`: `changed` for its state, error and capabilities,
 ///   `vms-changed` for anything about its VMs, `host-changed`, and
 ///   `networks-changed` and `storage-changed` when the host said so.

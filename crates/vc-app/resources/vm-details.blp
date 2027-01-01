@@ -12,16 +12,83 @@ template $VcVmDetails: Adw.Bin {
       hscrollbar-policy: never;
 
       child: Adw.Clamp {
-        maximum-size: 1000;
+        maximum-size: 1400;
 
-        child: Box columns {
-          spacing: 24;
-          homogeneous: true;
+        child: Adw.MultiLayoutView columns {
           margin-start: 24;
           margin-end: 24;
           margin-top: 24;
           margin-bottom: 24;
 
+          Adw.Layout {
+            name: "three";
+
+            content: Box {
+              spacing: 24;
+              homogeneous: true;
+
+              Adw.LayoutSlot {
+                id: "vm";
+              }
+
+              Adw.LayoutSlot {
+                id: "hardware";
+              }
+
+              Adw.LayoutSlot {
+                id: "performance";
+              }
+            };
+          }
+
+          Adw.Layout {
+            name: "two";
+
+            content: Box {
+              spacing: 24;
+              homogeneous: true;
+
+              Adw.LayoutSlot {
+                id: "vm";
+              }
+
+              Box {
+                orientation: vertical;
+                spacing: 24;
+
+                Adw.LayoutSlot {
+                  id: "hardware";
+                }
+
+                Adw.LayoutSlot {
+                  id: "performance";
+                }
+              }
+            };
+          }
+
+          Adw.Layout {
+            name: "one";
+
+            content: Box {
+              orientation: vertical;
+              spacing: 24;
+
+              Adw.LayoutSlot {
+                id: "vm";
+              }
+
+              Adw.LayoutSlot {
+                id: "hardware";
+              }
+
+              Adw.LayoutSlot {
+                id: "performance";
+              }
+            };
+          }
+
+          [vm]
           Box {
             orientation: vertical;
             spacing: 18;
@@ -98,6 +165,7 @@ template $VcVmDetails: Adw.Bin {
             $VcNotesGroup notes {}
           }
 
+          [hardware]
           Adw.PreferencesGroup hardware {
             title: _("Hardware");
             valign: start;
@@ -134,16 +202,28 @@ template $VcVmDetails: Adw.Bin {
               }
             };
           }
+
+          [performance]
+          $VcPerformance performance {
+            valign: start;
+          }
         };
       };
     };
 
     Adw.Breakpoint {
-      condition ("max-width: 700sp")
+      condition ("max-width: 900sp")
 
       setters {
-        columns.orientation: vertical;
-        columns.homogeneous: false;
+        columns.layout-name: "two";
+      }
+    }
+
+    Adw.Breakpoint {
+      condition ("max-width: 620sp")
+
+      setters {
+        columns.layout-name: "one";
       }
     }
   };

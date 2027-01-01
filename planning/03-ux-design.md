@@ -219,9 +219,11 @@ Three columns, collapsing to one column on narrow windows. The Hardware and Perf
    ![Rename in progress](mockups/03d-rename-progress.png)
 
 2. **Hardware summary:** one row per device with a one-line summary. Clicking a row opens the hardware editor on that device. "Edit Hardware…" opens it on Overview.
-3. **Performance:** CPU, memory, disk I/O and network graphs for the last 60 s, with the current value large on the right. Clicking a graph opens a bigger version with a time-range picker (P2).
+3. **Performance:** CPU, memory, disk I/O and network graphs for the last 60 s, with the current value large on the right. The number below it is the top of the graph. Pointing at a graph shows the values of that moment. If the guest does not report its memory use, the graph shows what the VM takes up on the host and says so. What the host cannot measure, such as the network card of most User VMs, is "Unknown". Clicking a graph opens a bigger version with a time-range picker (P2).
 
-For a VM that is shut off, the performance column is replaced by "Last run" info (when it stopped, how long it ran) and the storage it uses.
+For a VM that is shut off, the performance column is replaced by "Last Run" info (when it stopped, how long it ran) and the storage it uses. libvirt does not remember this, so the app does (`past.rs`). When a VM stops while the app is closed, only the log of QEMU has the time, and the app can read that only for User VMs of this computer. For others, it says "Unknown". Since when a VM runs is always known on this computer, from the process of QEMU.
+
+With less than 900 px, the performance column is below the hardware, and with less than 620 px, there is only one column.
 
 ### 3.5 VM tab · Snapshots
 
@@ -353,7 +355,7 @@ Opened from the main menu or Ctrl+,. It's a dialog (`AdwPreferencesDialog`) with
 - **General:** a row that opens the Logs page, style (System, Light or Dark), "Use system title bar", the order of Ctrl+Tab (most recent tab first by default, or from left to right), OS logos (Download, or once downloaded, the status, Check for Updates and Remove), startup behaviour (reopen tabs, auto-connect saved connections, keep running in the background), a switch for system notifications, and **Ask Before** switches for forcing off, reverting a snapshot, discarding a saved state, and closing with jobs running. Deleting a VM or storage always asks and has no switch.
 - **Console:** the default console type (Compatible/SPICE, the default, or Fast · libmks (Beta), with the per-VM override and remote rule explained underneath). Input capture has the shortcut to **capture and release all input** (Ctrl+Alt), the one to **lock and free the mouse** (Ctrl+G), and "Send system shortcuts to the VM". Clicking a shortcut records a new one, and a button turns the mouse lock off. The other one can't be turned off, or nobody could leave the console. Display has default scaling, resize-guest-with-window, and pinning the fullscreen toolbar.
 - **New VMs:** the wizard's defaults (connection, storage pool, network, firmware, disk format), the unattended-install username and "copy time zone and keyboard layout", and where downloaded ISOs go.
-- **Monitoring:** the stats polling interval, which stats to collect, how much history the Performance graphs keep, and thumbnail refresh rate (with a pause for remote connections).
+- **Monitoring:** the stats polling interval, which stats to collect, and thumbnail refresh rate (with a pause for remote connections, M10). How much history the Performance graphs keep comes with the bigger graph (P2), because the small ones always show 60 s.
 
 ![Preferences, General](mockups/13-preferences-general.png)
 ![Preferences, Console](mockups/13b-preferences-console.png)

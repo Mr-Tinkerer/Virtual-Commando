@@ -58,6 +58,12 @@ mod imp {
         pub resize_guest: TemplateChild<adw::SwitchRow>,
         #[template_child]
         pub keep_toolbar: TemplateChild<adw::SwitchRow>,
+        #[template_child]
+        pub stats_interval: TemplateChild<adw::SpinRow>,
+        #[template_child]
+        pub stats_devices: TemplateChild<adw::SwitchRow>,
+        #[template_child]
+        pub stats_guest_memory: TemplateChild<adw::SwitchRow>,
     }
 
     #[glib::object_subclass]
@@ -94,9 +100,14 @@ mod imp {
                 ("console-system-shortcuts", &self.system_shortcuts),
                 ("console-resize-guest", &self.resize_guest),
                 ("console-keep-toolbar", &self.keep_toolbar),
+                ("stats-devices", &self.stats_devices),
+                ("stats-guest-memory", &self.stats_guest_memory),
             ] {
                 settings.bind(key, &**row, "active").build();
             }
+            settings
+                .bind("stats-interval", &*self.stats_interval, "value")
+                .build();
             // In the order of the lists.
             bind_choices(
                 "rename-others",
