@@ -12,8 +12,9 @@ use crate::job::{self, JobContext, JobHandle, JobSpec};
 use crate::{
     AppMetadata, AuthBroker, Autostart, BoxFuture, Capabilities, Connection, ConsoleKind,
     ConsoleSource, DeletePlan, DeviceActivity, ErrorKind, GuestAddresses, HostInfo, ModelUpdate,
-    NewName, OpenFd, PowerAction, Provider, ProviderData, ProviderId, RenameFile, Uri, VcError,
-    VmFile, VmId, VmState, VmSummary, renamed_file,
+    NewName, NewSnapshot, OpenFd, PowerAction, Provider, ProviderData, ProviderId, RenameFile,
+    Screenshot, Snapshot, SnapshotOps, Time, Uri, VcError, VmFile, VmId, VmState, VmSummary,
+    renamed_file,
 };
 
 /// A provider without a hypervisor. Tests choose what it can do and change its
@@ -129,6 +130,13 @@ struct HostState {
     /// Opens the displays of the VMs, if a test has any.
     display: Option<OpenFd>,
     deleted: Vec<VmFile>,
+    /// Each after its parent.
+    snapshots: BTreeMap<VmId, Vec<Snapshot>>,
+    /// What going back to a snapshot did, oldest first.
+    reverts: Vec<String>,
+    screenshots: BTreeMap<VmId, Screenshot>,
+    /// How often somebody asked for one.
+    screenshot_requests: BTreeMap<VmId, u32>,
     ignores_shut_down: bool,
     renames: Vec<Option<NewName>>,
     /// The jobs that finish a rename, while a test holds them.
@@ -246,6 +254,41 @@ impl FakeConnection {
     /// What the consoles of all VMs talk to from now on.
     pub fn set_display(&self, open: OpenFd) {
         self.host.lock().display = Some(open);
+    }
+
+    /// What the screen of a VM shows from now on.
+    pub fn set_screenshot(&self, id: &VmId, screenshot: Screenshot) {
+        self.host.lock().screenshots.insert(id.clone(), screenshot);
+    }
+
+    pub fn screenshot_requests(&self, id: &VmId) -> u32 {
+        let state = self.host.lock();
+        state.screenshot_requests.get(id).copied().unwrap_or(0)
+    }
+
+    /// Replaces all of them, as if another program did.
+    pub fn set_snapshots(&self, id: &VmId, snapshots: Vec<Snapshot>) {
+        self.host.lock().snapshots.insert(id.clone(), snapshots);
+    }
+
+    pub fn snapshots_of(&self, id: &VmId) -> Vec<Snapshot> {
+        let state = self.host.lock();
+        state.snapshots.get(id).cloned().unwrap_or_default()
+    }
+
+    /// The snapshots that a VM went back to, oldest first.
+    pub fn reverts(&self) -> Vec<String> {
+        self.host.lock().reverts.clone()
+    }
+
+    fn change_snapshots<T>(
+        &self,
+        id: &VmId,
+        change: impl FnOnce(&VmSummary, &mut Vec<Snapshot>) -> Result<T, VcError>,
+    ) -> Result<T, VcError> {
+        let vm = self.check_vm(id)?;
+        let mut state = self.host.lock();
+        change(&vm, state.snapshots.entry(id.clone()).or_default())
     }
 
     /// Every file that was deleted together with its VM.
@@ -521,6 +564,20 @@ impl Connection for FakeConnection {
         Box::pin(ready(result))
     }
 
+    fn screenshot(&self, vm: &VmId) -> BoxFuture<'static, Result<Option<Screenshot>, VcError>> {
+        let result = self.check_vm(vm).map(|vm| {
+            let mut state = self.host.lock();
+            *state.screenshot_requests.entry(vm.id.clone()).or_default() += 1;
+            let screenshot = state.screenshots.get(&vm.id).cloned();
+            screenshot.filter(|_| vm.state.is_active())
+        });
+        Box::pin(ready(result))
+    }
+
+    fn snapshots(&self) -> Option<&dyn SnapshotOps> {
+        self.capabilities().snapshots.is_some().then_some(self)
+    }
+
     fn device_activity(&self, vm: &VmId) -> BoxFuture<'static, Result<DeviceActivity, VcError>> {
         let result = self.check_vm(vm);
         let activity = self.host.lock().activity.clone();
@@ -558,6 +615,121 @@ fn new_job(title: &str) -> (JobHandle, JobContext) {
         done: "Done".into(),
         can_cancel: false,
     })
+}
+
+fn no_snapshot() -> VcError {
+    VcError::new(ErrorKind::NotFound, "No such snapshot")
+}
+
+fn make_current(snapshots: &mut [Snapshot], name: Option<&str>) {
+    for snapshot in snapshots {
+        snapshot.is_current = Some(snapshot.name.as_str()) == name;
+    }
+}
+
+/// `name` and everything below it.
+fn family(snapshots: &[Snapshot], name: &str) -> Vec<String> {
+    let mut family = vec![name.to_owned()];
+    // Parents come first.
+    for snapshot in snapshots {
+        if let Some(parent) = &snapshot.parent
+            && family.contains(parent)
+        {
+            family.push(snapshot.name.clone());
+        }
+    }
+    family
+}
+
+impl SnapshotOps for FakeConnection {
+    fn list(&self, vm: &VmId) -> BoxFuture<'static, Result<Vec<Snapshot>, VcError>> {
+        let result = self.change_snapshots(vm, |_, snapshots| Ok(snapshots.clone()));
+        Box::pin(ready(result))
+    }
+
+    fn take(&self, vm: &VmId, new: NewSnapshot) -> BoxFuture<'static, Result<(), VcError>> {
+        let result = self.change_snapshots(vm, |vm, snapshots| {
+            if snapshots.iter().any(|other| other.name == new.name) {
+                return Err(VcError::new(ErrorKind::Conflict, "The name is taken"));
+            }
+            let current = snapshots.iter().find(|snapshot| snapshot.is_current);
+            let parent = current.map(|snapshot| snapshot.name.clone());
+            make_current(snapshots, None);
+            snapshots.push(Snapshot {
+                name: new.name,
+                description: new.description,
+                parent,
+                created: Some(Time::now()),
+                state: Some(vm.state),
+                has_memory: vm.state.is_active(),
+                is_external: false,
+                is_current: true,
+                memory_size: None,
+            });
+            Ok(())
+        });
+        Box::pin(ready(result))
+    }
+
+    fn revert(&self, vm: &VmId, name: &str) -> BoxFuture<'static, Result<(), VcError>> {
+        let result = self.change_snapshots(vm, |_, snapshots| {
+            let mut all = snapshots.iter();
+            let snapshot = all.find(|other| other.name == name);
+            let state = snapshot.ok_or_else(no_snapshot)?.state;
+            make_current(snapshots, Some(name));
+            Ok(state)
+        });
+        let result = result.map(|state| {
+            self.host.lock().reverts.push(name.into());
+            self.host.change(vm, |vm| {
+                vm.state = state.unwrap_or(VmState::Off);
+                vm.has_saved_state = false;
+            });
+        });
+        Box::pin(ready(result))
+    }
+
+    fn delete(
+        &self,
+        vm: &VmId,
+        name: &str,
+        with_children: bool,
+    ) -> BoxFuture<'static, Result<(), VcError>> {
+        let result = self.change_snapshots(vm, |_, snapshots| {
+            let mut all = snapshots.iter();
+            let snapshot = all.find(|other| other.name == name);
+            let parent = snapshot.ok_or_else(no_snapshot)?.parent.clone();
+            let gone = match with_children {
+                true => family(snapshots, name),
+                false => vec![name.to_owned()],
+            };
+            let is_gone = |name: &String| gone.contains(name);
+            let lost_current = snapshots
+                .iter()
+                .any(|other| other.is_current && is_gone(&other.name));
+            snapshots.retain(|other| !is_gone(&other.name));
+            for other in snapshots.iter_mut() {
+                if other.parent.as_deref() == Some(name) {
+                    other.parent.clone_from(&parent);
+                }
+            }
+            if lost_current {
+                make_current(snapshots, parent.as_deref());
+            }
+            Ok(())
+        });
+        Box::pin(ready(result))
+    }
+
+    fn raw_config(&self, vm: &VmId, name: &str) -> BoxFuture<'static, Result<String, VcError>> {
+        let result = self.change_snapshots(vm, |_, snapshots| {
+            let found = snapshots.iter().any(|other| other.name == name);
+            found
+                .then(|| format!("<snapshot name='{name}'/>"))
+                .ok_or_else(no_snapshot)
+        });
+        Box::pin(ready(result))
+    }
 }
 
 fn finished_job(title: &str, result: Result<(), VcError>) -> JobHandle {

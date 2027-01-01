@@ -13,7 +13,7 @@ use super::{TIMEOUT, block_on, recv_within};
 use crate::job::{JobHandle, JobUpdate};
 use crate::{
     AppMetadata, AuthBroker, Autostart, Connection, ConsoleKind, ErrorKind, ModelUpdate, NewName,
-    PowerAction, Provider, Uri, VmId, VmState, VmSummary, internal_name,
+    NewSnapshot, PowerAction, Provider, Snapshot, Uri, VmId, VmState, VmSummary, internal_name,
 };
 
 /// Runs every check. It starts, stops and pauses the VM called `vm_name`, and
@@ -45,6 +45,7 @@ pub fn check(provider: &dyn Provider, uri: &Uri, vm_name: &str) {
     check_power(&connection, &mut model, &vm);
     check_settings(&connection, &mut model, &vm);
     check_rename(&connection, &mut model, &vm);
+    check_snapshots(&connection, &mut model, &vm);
     check_unsupported(&connection, &vm);
     check_missing_vm(&connection);
 
@@ -268,6 +269,85 @@ fn check_rename(connection: &Arc<dyn Connection>, model: &mut Model, vm: &VmId) 
     }
 }
 
+/// Makes two branches below one snapshot, and removes all of them again.
+fn check_snapshots(connection: &Arc<dyn Connection>, model: &mut Model, vm: &VmId) {
+    let can = connection.capabilities().snapshots;
+    let Some(operations) = connection.snapshots() else {
+        assert!(can.is_none(), "it says that it has snapshots");
+        return;
+    };
+    let branches = can.expect("it says that it has no snapshots").branches;
+    let list = || block_on(operations.list(vm)).expect("could not list the snapshots");
+    let take = |name: &str| {
+        let new = NewSnapshot {
+            name: name.into(),
+            description: Some(format!("About <{name}>")),
+        };
+        block_on(operations.take(vm, new))
+    };
+    let tree = |list: &[Snapshot]| -> Vec<(String, Option<String>, bool)> {
+        let entry = |it: &Snapshot| (it.name.clone(), it.parent.clone(), it.is_current);
+        list.iter().map(entry).collect()
+    };
+    let named = |name: &str, parent: Option<&str>, is_current| {
+        (name.to_owned(), parent.map(str::to_owned), is_current)
+    };
+    assert_eq!(list(), [], "the test VM must have no snapshots");
+    let error = block_on(operations.revert(vm, "no such snapshot")).expect_err("went back");
+    assert_eq!(error.kind(), ErrorKind::NotFound, "{error:?}");
+
+    let was = model.vms[vm].clone();
+    take("vc one").expect("could not take a snapshot");
+    let first = list().remove(0);
+    assert_eq!(first.description.as_deref(), Some("About <vc one>"));
+    assert!(first.created.is_some());
+    assert_eq!(first.state, Some(was.state));
+    assert_eq!(first.has_memory, was.state.is_active());
+    let error = take("vc one").expect_err("the name is taken");
+    assert_eq!(error.kind(), ErrorKind::Conflict, "{error:?}");
+    let config = block_on(operations.raw_config(vm, "vc one")).expect("no definition");
+    assert!(config.contains("vc one"), "{config}");
+
+    take("vc two").expect("could not take a second snapshot");
+    if branches {
+        // Where the VM is in the library is not a part of its state.
+        let folder = Some("Conformance snapshots".to_owned());
+        let change = AppMetadata::Folder(folder.clone());
+        block_on(connection.set_app_metadata(vm, change)).expect("could not move it");
+        block_on(operations.revert(vm, "vc one")).expect("could not go back");
+        take("vc three").expect("could not start a branch");
+        let expected = [
+            named("vc one", None, false),
+            named("vc three", Some("vc one"), true),
+            named("vc two", Some("vc one"), false),
+        ];
+        let mut found = tree(&list());
+        found.sort();
+        assert_eq!(found, expected);
+        block_on(operations.revert(vm, "vc two")).expect("could not switch to the other branch");
+        let current = list().into_iter().find(|snapshot| snapshot.is_current);
+        assert_eq!(current.expect("none is current").name, "vc two");
+        model.wait_for("staying the same", |model, _| {
+            let vm = &model.vms[vm];
+            vm.folder == folder && vm.state == was.state
+        });
+        let change = AppMetadata::Folder(was.folder.clone());
+        block_on(connection.set_app_metadata(vm, change)).expect("could not move it back");
+        model.wait_for("the old folder", |model, _| {
+            model.vms[vm].folder == was.folder
+        });
+        block_on(operations.delete(vm, "vc three", false)).expect("could not delete a branch");
+    }
+    // The other one moves up.
+    block_on(operations.delete(vm, "vc one", false)).expect("could not delete the first one");
+    assert_eq!(tree(&list()), [named("vc two", None, true)]);
+    take("vc four").expect("could not take another one");
+    let error = block_on(operations.delete(vm, "vc one", false)).expect_err("it is gone");
+    assert_eq!(error.kind(), ErrorKind::NotFound, "{error:?}");
+    block_on(operations.delete(vm, "vc two", true)).expect("could not delete all");
+    assert_eq!(list(), []);
+}
+
 /// Anything the capabilities leave out must fail with a clear error.
 fn check_unsupported(connection: &Arc<dyn Connection>, vm: &VmId) {
     let capabilities = connection.capabilities();
@@ -295,6 +375,12 @@ fn check_missing_vm(connection: &Arc<dyn Connection>) {
     }
     let error = block_on(connection.device_activity(&missing)).expect_err("no such VM");
     assert_eq!(error.kind(), ErrorKind::NotFound, "{error:?}");
+    let error = block_on(connection.screenshot(&missing)).expect_err("no such VM");
+    assert_eq!(error.kind(), ErrorKind::NotFound, "{error:?}");
+    if let Some(operations) = connection.snapshots() {
+        let error = block_on(operations.list(&missing)).expect_err("no such VM");
+        assert_eq!(error.kind(), ErrorKind::NotFound, "{error:?}");
+    }
     let error = block_on(connection.save_progress(&missing)).expect_err("no such VM");
     assert_eq!(error.kind(), ErrorKind::NotFound, "{error:?}");
     if let Some(&kind) = capabilities.consoles.first() {

@@ -14,6 +14,8 @@ mod model;
 mod name;
 mod provider;
 mod registry;
+mod screenshot;
+mod snapshot;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 mod time;
@@ -34,5 +36,7 @@ pub use name::{
 };
 pub use provider::{BoxFuture, Connection, Provider, ProviderId};
 pub use registry::ProviderRegistry;
+pub use screenshot::Screenshot;
+pub use snapshot::{NewSnapshot, Snapshot, SnapshotOps};
 pub use time::Time;
 pub use uri::Uri;

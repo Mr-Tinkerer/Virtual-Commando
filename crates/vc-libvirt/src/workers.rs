@@ -195,10 +195,11 @@ impl WorkerPool {
     pub fn change<T: Send + 'static>(
         &self,
         vm: &VmId,
+        class: Class,
         call: Call,
         work: impl FnOnce() -> Result<T, VcError> + Send + 'static,
     ) -> Pending<T> {
-        self.queue_call(Class::Normal, Some(vm.clone()), true, call, work)
+        self.queue_call(class, Some(vm.clone()), true, call, work)
     }
 
     fn queue_call<T: Send + 'static>(
@@ -342,9 +343,14 @@ mod tests {
         let (vm, other) = (VmId::new("a"), VmId::new("b"));
         let held = pool.hold(&vm);
         let waiting: Vec<_> = (0..5)
-            .map(|_| pool.change(&vm, Call::change("a"), || Ok(())))
+            .map(|_| pool.change(&vm, Class::Normal, Call::change("a"), || Ok(())))
             .collect();
-        assert!(finishes(pool.change(&other, Call::change("b"), || Ok(()))));
+        assert!(finishes(pool.change(
+            &other,
+            Class::Normal,
+            Call::change("b"),
+            || Ok(())
+        )));
         assert!(waiting.iter().all(|call| call.0.is_empty()));
         drop(held);
         assert!(waiting.into_iter().all(finishes));

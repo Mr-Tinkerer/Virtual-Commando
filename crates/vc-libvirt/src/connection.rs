@@ -16,7 +16,8 @@ use virtual_commando_core::job::{self, JobContext, JobHandle, JobSpec};
 use virtual_commando_core::{
     AppMetadata, AuthBroker, Autostart, BoxFuture, Capabilities, Connection, ConsoleKind,
     ConsoleSource, DeletePlan, DeviceActivity, ErrorKind, GuestAddresses, HostInfo, ModelUpdate,
-    NewName, PowerAction, ProviderId, RenameFile, Time, Uri, VcError, VmFile, VmId, VmSummary,
+    NewName, PowerAction, ProviderId, RenameFile, Screenshot, SnapshotOps, Time, Uri, VcError,
+    VmFile, VmId, VmSummary,
 };
 use virtual_commando_xml::{Change, DiskFormat, DiskSource, DomainDef, VolumeDef};
 
@@ -31,7 +32,10 @@ use crate::provider::PROVIDER_ID;
 use crate::rename;
 use crate::sync::{Message, Shared, Sync};
 use crate::workers::{Class, WorkerPool};
-use crate::{console, delete, host, image_format, manage, open, private_names, qemu_log, ssd};
+use crate::{
+    console, delete, host, image_format, manage, open, private_names, qemu_log, screenshot,
+    snapshots, ssd,
+};
 
 /// An open libvirt connection. Dropping it closes it in the background.
 pub struct LibvirtConnection {
@@ -44,6 +48,7 @@ pub struct LibvirtConnection {
     /// Held by a job. They look for files that several VMs use, and must not do
     /// that while another one is moving or deleting them.
     job: Arc<Mutex<()>>,
+    pub(crate) snapshots: Arc<snapshots::Known>,
 }
 
 /// Tells the sync thread what the app changes in the stored definition of a VM,
@@ -119,6 +124,7 @@ impl LibvirtConnection {
             sync,
             updates,
             job: Arc::default(),
+            snapshots: Arc::default(),
         })
     }
 
@@ -176,7 +182,7 @@ impl LibvirtConnection {
     }
 
     /// Adds the VM to what the log says about a call.
-    fn about(&self, call: Call, vm: &VmId) -> Call {
+    pub(crate) fn about(&self, call: Call, vm: &VmId) -> Call {
         call.vm(self.shared.name_of(vm), vm.as_str())
     }
 
@@ -189,10 +195,21 @@ impl LibvirtConnection {
         vm: &VmId,
         work: impl FnOnce(&Connect, &VmId) -> Result<T, VcError> + Send + 'static,
     ) -> BoxFuture<'static, Result<T, VcError>> {
+        self.change_as(Class::Normal, name, vm, work)
+    }
+
+    /// The same for a change that can take longer.
+    pub(crate) fn change_as<T: Send + 'static>(
+        &self,
+        class: Class,
+        name: &'static str,
+        vm: &VmId,
+        work: impl FnOnce(&Connect, &VmId) -> Result<T, VcError> + Send + 'static,
+    ) -> BoxFuture<'static, Result<T, VcError>> {
         let (id, sync) = (vm.clone(), self.sync.clone());
         let call = self.about(Call::change(name), vm);
         let shared = Arc::downgrade(&self.shared);
-        let result = self.shared.workers.change(vm, call, move || {
+        let result = self.shared.workers.change(vm, class, call, move || {
             with_connect(&shared, |connect| {
                 let _own = OwnChange::start(&shared, connect, &id, &sync);
                 work(connect, &id)
@@ -602,6 +619,16 @@ impl Connection for LibvirtConnection {
             let card = definition.render_node(index).map(PathBuf::from);
             Ok(console::source(shared, id, kind, index as u32, card))
         })
+    }
+
+    fn screenshot(&self, vm: &VmId) -> BoxFuture<'static, Result<Option<Screenshot>, VcError>> {
+        let id = vm.clone();
+        let call = self.about(Call::poll("take screenshot"), vm);
+        self.call(call, move |connect| screenshot::take(connect, &id))
+    }
+
+    fn snapshots(&self) -> Option<&dyn SnapshotOps> {
+        self.capabilities().snapshots.is_some().then_some(self)
     }
 
     fn device_activity(&self, vm: &VmId) -> BoxFuture<'static, Result<DeviceActivity, VcError>> {

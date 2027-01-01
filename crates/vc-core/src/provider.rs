@@ -11,8 +11,8 @@ use async_channel::Receiver;
 use crate::job::JobHandle;
 use crate::{
     AppMetadata, AuthBroker, Autostart, Capabilities, ConsoleKind, ConsoleSource, DeletePlan,
-    DeviceActivity, GuestAddresses, HostInfo, ModelUpdate, NewName, PowerAction, RenameFile, Uri,
-    VcError, VmFile, VmId, VmSummary,
+    DeviceActivity, GuestAddresses, HostInfo, ModelUpdate, NewName, PowerAction, RenameFile,
+    Screenshot, SnapshotOps, Uri, VcError, VmFile, VmId, VmSummary,
 };
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -126,6 +126,13 @@ pub trait Connection: Send + Sync {
         vm: &VmId,
         kind: ConsoleKind,
     ) -> BoxFuture<'static, Result<ConsoleSource, VcError>>;
+
+    /// A picture of a running or paused VM's screen, or `None` if it has none.
+    /// There are no events for this, so the UI asks again while it shows it.
+    fn screenshot(&self, vm: &VmId) -> BoxFuture<'static, Result<Option<Screenshot>, VcError>>;
+
+    /// `None` without `Capabilities::snapshots`.
+    fn snapshots(&self) -> Option<&dyn SnapshotOps>;
 
     /// Reads how much a running VM's devices did so far. There are no events for
     /// this, so the UI asks again while it shows it.

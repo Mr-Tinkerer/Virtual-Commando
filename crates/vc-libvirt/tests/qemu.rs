@@ -26,7 +26,8 @@ use virtual_commando_core::test_support::{
 };
 use virtual_commando_core::{
     AppMetadata, AuthBroker, Connection, ConsoleKind, ConsoleSource, ErrorKind, KeepReason,
-    ModelUpdate, NewName, PowerAction, Provider, Uri, VcError, VmFileKind, VmId, VmState,
+    ModelUpdate, NewName, NewSnapshot, PowerAction, Provider, Uri, VcError, VmFileKind, VmId,
+    VmState,
 };
 use virtual_commando_libvirt::{
     ApplyReport, DomainEdit, DomainState, LibvirtConnection, LibvirtProvider, NetworkState,
@@ -86,7 +87,9 @@ impl Drop for TestVm {
 #[test]
 #[ignore = "needs QEMU"]
 fn qemu_conforms() {
-    let _vm = TestVm::define();
+    let images = Images::new();
+    // Without a disk, it could have no snapshots.
+    let _vm = vm_with_qcow2(&images);
     conformance::check(&LibvirtProvider, &uri(), NAME);
 }
 
@@ -3299,4 +3302,202 @@ fn new_volumes_can_be_based_on_others_or_full() {
     );
     block_on(libvirt.delete_pool(&uuid)).unwrap();
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// A VM with an image in the format that snapshots need.
+fn vm_with_qcow2(images: &Images) -> TestVm {
+    let vm = TestVm::define();
+    let path = images.0.join("disk.qcow2").to_str().unwrap().to_owned();
+    create_image(&[&path, "16M"]);
+    let xml = vm.0.xml_desc(sys::VIR_DOMAIN_XML_INACTIVE).unwrap();
+    let disk = format!(
+        "<disk type='file' device='disk'><driver name='qemu' type='qcow2'/>\
+         <source file='{path}'/><target dev='vda' bus='virtio'/></disk></devices>"
+    );
+    let connect = Connect::open(Some(uri().as_str())).unwrap();
+    let domain = connect.define_domain_xml(&xml.replace("</devices>", &disk));
+    domain.unwrap();
+    vm
+}
+
+fn take(connection: &Arc<dyn Connection>, id: &VmId, name: &str) -> Result<(), VcError> {
+    let new = NewSnapshot {
+        name: name.into(),
+        description: None,
+    };
+    block_on(connection.snapshots().unwrap().take(id, new))
+}
+
+#[test]
+#[ignore = "needs QEMU"]
+fn snapshots_have_the_memory_of_a_running_vm() {
+    let images = Images::new();
+    let vm = vm_with_qcow2(&images);
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    let snapshots = connection.snapshots().unwrap();
+    take(&connection, &id, "off").unwrap();
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    take(&connection, &id, "on").unwrap();
+    block_on(connection.power(&id, PowerAction::Pause)).unwrap();
+    model.wait_for_state(&id, VmState::Paused);
+    take(&connection, &id, "paused").unwrap();
+    assert_eq!(model.vms[&id].state, VmState::Paused);
+
+    let list = block_on(snapshots.list(&id)).unwrap();
+    let found: Vec<_> = list
+        .iter()
+        .map(|it| (it.name.as_str(), it.state.unwrap(), it.has_memory))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("off", VmState::Off, false),
+            ("on", VmState::Running, true),
+            ("paused", VmState::Paused, true)
+        ]
+    );
+    assert!(list.iter().all(|snapshot| !snapshot.is_external));
+    assert_eq!(list[0].memory_size, None);
+    assert!(list[1].memory_size.unwrap() > 1 << 20, "{list:#?}");
+
+    // Twice each, right after each other.
+    for name in ["on", "off", "paused", "paused", "off", "off", "on", "on"] {
+        block_on(snapshots.revert(&id, name))
+            .unwrap_or_else(|error| panic!("{name}: {}", error.full_text()));
+        let snapshot = list.iter().find(|snapshot| snapshot.name == name).unwrap();
+        model.wait_for_state(&id, snapshot.state.unwrap());
+        let now = block_on(snapshots.list(&id)).unwrap();
+        let current = now.iter().find(|snapshot| snapshot.is_current).unwrap();
+        assert_eq!(current.name, name);
+    }
+}
+
+#[test]
+#[ignore = "needs QEMU"]
+fn a_revert_discards_the_saved_state() {
+    let images = Images::new();
+    let vm = vm_with_qcow2(&images);
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    let snapshots = connection.snapshots().unwrap();
+    take(&connection, &id, "off").unwrap();
+    for name in ["off", "on"] {
+        block_on(connection.power(&id, PowerAction::Start)).unwrap();
+        model.wait_for_state(&id, VmState::Running);
+        if name == "on" {
+            take(&connection, &id, "on").unwrap();
+        }
+        block_on(connection.power(&id, PowerAction::Save)).unwrap();
+        model.wait_for("the saved state", |model, _| model.vms[&id].has_saved_state);
+
+        let error = take(&connection, &id, "suspended").unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidState, "{error:?}");
+        block_on(snapshots.revert(&id, name)).unwrap();
+        assert!(!vm.0.has_managed_save(0).unwrap(), "{name}");
+        model.wait_for("no saved state", |model, _| !model.vms[&id].has_saved_state);
+        if name == "on" {
+            model.wait_for_state(&id, VmState::Running);
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs QEMU"]
+fn a_vm_without_snapshots_says_why() {
+    let images = Images::new();
+    let vm = TestVm::define();
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    let error = take(&connection, &id, "a").unwrap_err();
+    assert!(error.summary().contains("no disk"), "{error:?}");
+    let settings = Settings {
+        vm: &vm,
+        connection: Arc::clone(&connection),
+    };
+    settings.edit(|edit| {
+        let disk = images.disk("raw.img", DiskDevice::Disk, DiskBus::Virtio);
+        edit.definition.add_disk(disk);
+    });
+    for _ in 0..2 {
+        let error = take(&connection, &id, "a").unwrap_err();
+        assert!(error.summary().contains("qcow2"), "{error:?}");
+        if !model.vms[&id].state.is_active() {
+            block_on(connection.power(&id, PowerAction::Start)).unwrap();
+            model.wait_for_state(&id, VmState::Running);
+        }
+    }
+    assert_eq!(
+        block_on(connection.snapshots().unwrap().list(&id)).unwrap(),
+        []
+    );
+}
+
+#[test]
+#[ignore = "needs QEMU"]
+fn raw_firmware_settings_only_allow_snapshots_while_off() {
+    let images = Images::new();
+    let vm = vm_with_qcow2(&images);
+    let id = vm.id();
+    let xml = vm.0.xml_desc(sys::VIR_DOMAIN_XML_INACTIVE).unwrap();
+    let xml = xml.replace("<os>", "<os firmware='efi'>");
+    let connect_directly = Connect::open(Some(uri().as_str())).unwrap();
+    connect_directly.define_domain_xml(&xml).unwrap();
+    let (connection, mut model) = connect();
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    let error = take(&connection, &id, "on").unwrap_err();
+    assert!(error.summary().contains("UEFI"), "{}", error.full_text());
+    block_on(connection.power(&id, PowerAction::ForceOff)).unwrap();
+    model.wait_for_state(&id, VmState::Off);
+    take(&connection, &id, "off").unwrap();
+}
+
+#[test]
+#[ignore = "needs QEMU"]
+fn the_screen_is_there_without_a_console() {
+    let vm = TestVm::define();
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    let picture = || block_on(connection.screenshot(&id)).unwrap();
+    assert_eq!(picture(), None);
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    // QEMU draws it a moment later.
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(picture().is_some());
+    block_on(connection.power(&id, PowerAction::Pause)).unwrap();
+    model.wait_for_state(&id, VmState::Paused);
+    assert!(picture().is_some());
+    block_on(connection.power(&id, PowerAction::ForceOff)).unwrap();
+    assert_eq!(picture(), None);
+}
+
+#[test]
+#[ignore = "needs QEMU"]
+fn a_renamed_vm_keeps_its_name_after_a_revert() {
+    let images = Images::new();
+    let vm = vm_with_qcow2(&images);
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    take(&connection, &id, "before").unwrap();
+    let new = format!("{NAME}-new");
+    block_on(connection.rename(&id, "Any title", Some(NewName::new(&new)))).unwrap();
+    model.wait_for("the pending name", |model, _| {
+        model.vms[&id].pending_rename.is_some()
+    });
+    conformance::finish(&connection.finish_rename(&model.vms[&id])).unwrap();
+    model.wait_for("the new name", |model, _| model.vms[&id].name == new);
+
+    block_on(connection.snapshots().unwrap().revert(&id, "before")).unwrap();
+    let connect = Connect::open(Some(uri().as_str())).unwrap();
+    let domain = connect.lookup_domain_by_uuid_string(id.as_str()).unwrap();
+    assert_eq!(domain.name().unwrap(), new);
+    let definition = DomainDef::parse(domain.xml_desc(0).unwrap()).unwrap();
+    assert_eq!(definition.name(), Some(new.as_str()));
+    assert_eq!(definition.title(), Some("Any title"));
+    assert_eq!(definition.app_data().pending_rename, None);
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
 }
