@@ -16,7 +16,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use virtual_commando_core::{BoxFuture, VcError, VmSummary};
 pub use virtual_commando_libvirt::setup;
-use virtual_commando_libvirt::{DomainState, LibvirtConnection};
+use virtual_commando_libvirt::{DomainState, LibvirtConnection, PoolOption};
 use virtual_commando_xml::{DomainDef, VideoModel};
 
 use self::devices::Description;
@@ -80,6 +80,15 @@ impl ProviderUi for LibvirtUi {
 
     fn new_vm(&self, view: &VcMainView, connection: &VcConnection) {
         new_vm::open(view, connection);
+    }
+
+    fn pool_names(&self, connection: &VcConnection) -> Work<Vec<String>> {
+        let pools = call(connection, LibvirtConnection::pools);
+        Box::pin(async move {
+            let pools = pools.await?;
+            let pools = pools.into_iter().filter(PoolOption::has_files);
+            Ok(pools.map(|pool| pool.name).collect())
+        })
     }
 
     fn networks_page(&self, connection: &VcConnection) -> ObjectPage {

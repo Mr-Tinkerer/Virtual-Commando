@@ -124,6 +124,9 @@ pub trait ProviderUi {
     /// Opens the wizard for new VMs, for a host with `Capabilities::create`.
     fn new_vm(&self, view: &VcMainView, connection: &VcConnection);
 
+    /// Those of the storage pools that can have the disks of new VMs.
+    fn pool_names(&self, connection: &VcConnection) -> Work<Vec<String>>;
+
     /// The virtual networks of a host.
     fn networks_page(&self, connection: &VcConnection) -> ObjectPage;
 

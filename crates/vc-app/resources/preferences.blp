@@ -219,7 +219,57 @@ template $VcPreferences: Adw.PreferencesDialog {
     icon-name: "list-add-symbolic";
 
     Adw.PreferencesGroup {
-      description: _("There is nothing to set yet. These settings arrive together with the New VM wizard.");
+      title: _("Defaults");
+      description: _("What the wizard for new VMs starts with. You can still change each of them there.");
+
+      Adw.ComboRow new_vm_connection {
+        title: _("Connection");
+        subtitle: _("The page of a connection always makes the VM there");
+      }
+
+      Adw.ComboRow new_vm_pool {
+        title: _("Storage pool");
+        subtitle: _("For the disks. A connection without this pool uses another one.");
+      }
+
+      Adw.ComboRow new_vm_network {
+        title: _("Network");
+        subtitle: _("If the host has one of this kind");
+
+        model: StringList {
+          strings [
+            _("NAT"),
+            _("Bridged"),
+            _("Host-only"),
+          ]
+        };
+      }
+
+      Adw.ComboRow new_vm_firmware {
+        title: _("Firmware");
+        subtitle: _("A system that cannot start with it gets another one");
+
+        model: StringList {
+          strings [
+            _("Recommended for the system"),
+            "BIOS",
+            "UEFI",
+            _("UEFI · Secure Boot"),
+          ]
+        };
+      }
+
+      Adw.ComboRow new_vm_disk_format {
+        title: _("Disk format");
+        subtitle: _("qcow2 can have snapshots. raw is a little faster.");
+
+        model: StringList {
+          strings [
+            "qcow2",
+            "raw",
+          ]
+        };
+      }
     }
   }
 

@@ -7,8 +7,9 @@ use gettextrs::gettext;
 use gtk::{CompositeTemplate, glib};
 use virtual_commando_console::{CaptureSettings, KeyCombo};
 
-use crate::library::watch;
-use crate::{console, settings, shortcuts};
+use crate::library::{Library, VcConnection, watch};
+use crate::logging::steps;
+use crate::{console, providers, settings, shortcuts};
 
 mod imp {
     use super::*;
@@ -58,6 +59,16 @@ mod imp {
         pub resize_guest: TemplateChild<adw::SwitchRow>,
         #[template_child]
         pub keep_toolbar: TemplateChild<adw::SwitchRow>,
+        #[template_child]
+        pub new_vm_connection: TemplateChild<adw::ComboRow>,
+        #[template_child]
+        pub new_vm_pool: TemplateChild<adw::ComboRow>,
+        #[template_child]
+        pub new_vm_network: TemplateChild<adw::ComboRow>,
+        #[template_child]
+        pub new_vm_firmware: TemplateChild<adw::ComboRow>,
+        #[template_child]
+        pub new_vm_disk_format: TemplateChild<adw::ComboRow>,
     }
 
     #[glib::object_subclass]
@@ -104,6 +115,21 @@ mod imp {
                 &["ask", "always", "never"],
             );
             bind_choices("console-scaling", &self.scaling, &["fit", "one-to-one"]);
+            bind_choices(
+                "new-vm-network",
+                &self.new_vm_network,
+                &["nat", "bridged", "host-only"],
+            );
+            bind_choices(
+                "new-vm-firmware",
+                &self.new_vm_firmware,
+                &["recommended", "bios", "uefi", "secure-boot"],
+            );
+            bind_choices(
+                "new-vm-disk-format",
+                &self.new_vm_disk_format,
+                &["qcow2", "raw"],
+            );
             self.obj().set_up_shortcuts();
         }
     }
@@ -140,8 +166,76 @@ fn bind_choices(key: &str, row: &adw::ComboRow, choices: &'static [&'static str]
 const CAPTURE: &str = "console-toggle-shortcut";
 const MOUSE_LOCK: &str = "console-mouse-lock-shortcut";
 
+/// Offers `choices`, which are values of `key` and their names. The first one is
+/// that nothing is set.
+fn offer(key: &'static str, row: &adw::ComboRow, choices: Vec<(String, String)>) {
+    let mut choices = choices;
+    let current = settings::app().string(key);
+    // One that is not there now stays, for when it is again.
+    if !current.is_empty() && !choices.iter().any(|(value, _)| *value == current) {
+        choices.push((current.to_string(), current.to_string()));
+    }
+    choices.insert(0, (String::new(), gettext("Automatic")));
+    let (values, names): (Vec<_>, Vec<_>) = choices.into_iter().unzip();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    row.set_model(Some(&gtk::StringList::new(&names)));
+    let index = values.iter().position(|value| *value == current);
+    row.set_selected(index.unwrap_or_default() as u32);
+    row.connect_selected_notify(move |row| {
+        let value = values.get(row.selected() as usize);
+        if let Some(value) = value
+            && let Err(error) = settings::app().set_string(key, value)
+        {
+            tracing::warn!(key, "could not save: {error}");
+        }
+    });
+}
+
 #[gtk::template_callbacks]
 impl VcPreferences {
+    pub fn new(library: &Library) -> Self {
+        let preferences = Self::default();
+        let imp = preferences.imp();
+        let connections = library.iter().filter(|connection| {
+            // It only tells what it can do once it is open.
+            !connection.was_open() || connection.capabilities().create
+        });
+        let connections: Vec<_> = connections.collect();
+        let choices = connections.iter().map(|connection| {
+            let name = format!("{} ({})", connection.label(), connection.short_uri());
+            (connection.uri().to_owned(), name)
+        });
+        offer(
+            "new-vm-connection",
+            &imp.new_vm_connection,
+            choices.collect(),
+        );
+        steps::spawn(glib::clone!(
+            #[weak]
+            preferences,
+            async move { preferences.read_pools(connections).await }
+        ));
+        preferences
+    }
+
+    /// Offers the storage pools of all connections that are open.
+    async fn read_pools(&self, connections: Vec<VcConnection>) {
+        let mut names = Vec::new();
+        for connection in connections {
+            let Some(ui) = connection.provider_id().and_then(providers::ui) else {
+                continue;
+            };
+            // The call logs it if it fails.
+            for name in ui.pool_names(&connection).await.unwrap_or_default() {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+        let choices = names.into_iter().map(|name| (name.clone(), name));
+        offer("new-vm-pool", &self.imp().new_vm_pool, choices.collect());
+    }
+
     fn set_up_shortcuts(&self) {
         let imp = self.imp();
         for (key, other, row) in [

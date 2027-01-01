@@ -931,7 +931,7 @@ impl VcMainView {
         });
         add("preferences", |view| {
             Step::new("app.preferences", N_("Open the preferences")).run(|| {
-                VcPreferences::default().present(Some(view));
+                VcPreferences::new(view.library()).present(Some(view));
             });
         });
         add("shortcuts", |view| shortcuts::dialog().present(Some(view)));
