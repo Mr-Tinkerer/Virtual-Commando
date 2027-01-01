@@ -21,7 +21,6 @@ This release manages virtual networks and storage pools, and makes the sidebar, 
 - **Several VMs:** Select more than one in the sidebar with Shift or Ctrl, which makes them dark blue. You can then drag them together, group them in a new folder, and use the same power options for all of them.
 - **Menu of a VM:** The power options in the right-click menu of a VM are in a submenu.
 - **New disks:** A new disk starts empty. Choose an image that you have, or Create New Disk at the top of the list. The page says that Apply creates it, and it never gets the name of a file that another disk of the VM uses.
-- **Removed new disks:** Adding a new disk, removing it and adding one again no longer makes Apply fail. ([#187](https://github.com/Mr-Tinkerer/virtual-commando/issues/187))
 - **Suspend to Disk:** The console shows how much of the VM is saved. While a VM is restored, it shows a spinner.
 - **Apply & Reboot:** Goes to the console of the VM afterwards, where you can watch it start.
 - **Changes by other programs:** The settings show what `virsh` or another program changed with a purple dot, which goes away when you look at it. One next to Edit… on the Details page tells that there is something new. This also works for what changed while the app was closed. A change to only the running VM is no longer shown as a waiting one.
