@@ -44,8 +44,9 @@ pub fn check(provider: &dyn Provider, uri: &Uri, vm_name: &str) {
 
     check_power(&connection, &mut model, &vm);
     check_settings(&connection, &mut model, &vm);
-    check_add_display(&connection, &mut model, &vm);
     check_rename(&connection, &mut model, &vm);
+    // The VM is off after the one above, if the provider can do that.
+    check_add_display(&connection, &mut model, &vm);
     check_unsupported(&connection, &vm);
     check_missing_vm(&connection);
 
@@ -222,7 +223,8 @@ fn check_add_display(connection: &Arc<dyn Connection>, model: &mut Model, vm: &V
     {
         let old = model.vms[vm].displays.clone();
         block_on(connection.add_display(vm, kind)).expect("could not add a display");
-        if !old.contains(&kind) {
+        // A running VM gets it later.
+        if !old.contains(&kind) && !model.vms[vm].state.is_active() {
             model.wait_for("the display", |model, _| {
                 model.vms[vm].displays.contains(&kind)
             });
