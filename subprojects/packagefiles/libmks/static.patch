@@ -1,0 +1,22 @@
+diff --git a/lib/meson.build b/lib/meson.build
+index 2f2e62c..af3cc53 100644
+--- a/lib/meson.build
++++ b/lib/meson.build
+@@ -180,7 +180,7 @@ if sysprof_dep.found()
+   libmks_deps += [sysprof_dep]
+ endif
+ 
+-libmks = shared_library('mks-' + api_version,
++libmks = static_library('mks-' + api_version,
+     libmks_generated_headers +
+     libmks_generated_sources +
+     libmks_private_sources +
+@@ -190,8 +190,6 @@ libmks = shared_library('mks-' + api_version,
+     include_directories: libmks_include_directories,
+            dependencies: libmks_deps,
+                 install: true,
+-                version: '@0@.0.0'.format(api_version),
+-        darwin_versions: '@0@.0'.format(api_version),
+   gnu_symbol_visibility: 'hidden',
+ )
+ 

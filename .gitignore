@@ -3,3 +3,6 @@
 /dist/
 /_build*/
 *.pot~
+/subprojects/.wraplock
+/subprojects/*/
+!/subprojects/packagefiles/

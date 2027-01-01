@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+[package]
+name = "libmks-sys"
+description = "FFI bindings for libmks, generated with gir"
+links = "mks-1"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.92"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+gdk = { package = "gdk4-sys", version = "0.11" }
+gio = { package = "gio-sys", version = "0.22" }
+glib = { package = "glib-sys", version = "0.22" }
+gobject = { package = "gobject-sys", version = "0.22" }
+libc = "0.2"
+
+[build-dependencies]
+pkg-config = "0.3"

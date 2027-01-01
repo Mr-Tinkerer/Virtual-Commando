@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+# The last commit that was checked (doc 01). There is no release of 1.0 yet.
+[wrap-git]
+url = https://github.com/GNOME/libmks.git
+revision = 103803fc2b581d68cf16918cee9a2fa18b47adcc
+depth = 1
+diff_files = libmks/static.patch

@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+[options]
+library = "Mks"
+version = "1"
+min_cfg_version = "1"
+work_mode = "sys"

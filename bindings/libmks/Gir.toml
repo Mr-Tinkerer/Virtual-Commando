@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+[options]
+library = "Mks"
+version = "1"
+min_cfg_version = "1"
+work_mode = "normal"
+single_version_file = true
+
+generate = [
+    "Mks.DBusTransport",
+    "Mks.Device",
+    "Mks.KeyboardModifier",
+    "Mks.Mouse",
+    "Mks.MouseButton",
+    "Mks.ScreenKind",
+    "Mks.Session",
+    "Mks.Transport",
+]
+manual = [
+    "GLib.Error",
+    "GObject.Object",
+    "Gdk.Display",
+    "Gdk.Paintable",
+    "Gio.AsyncResult",
+    "Gio.Cancellable",
+    "Gio.DBusConnection",
+    "Gio.ListModel",
+]
+
+[[object]]
+name = "Mks.Screen"
+status = "generate"
+    [[object.function]]
+    # It takes over the attributes, which gir doesn't know how to do.
+    name = "configure_async"
+    ignore = true
+
+[[object]]
+name = "Mks.ScreenAttributes"
+status = "generate"
+    [[object.function]]
+    # It wants both of them mutable.
+    name = "equal"
+    ignore = true
+
+[[object]]
+name = "Mks.Keyboard"
+status = "generate"
+    [[object.function]]
+    name = "translate"
+    ignore = true

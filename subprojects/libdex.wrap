@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+# Version 1.2.1. Distros have older ones, or leave out what libmks needs.
+[wrap-git]
+url = https://github.com/GNOME/libdex.git
+revision = 6df1f266ff944a10d23da424799528bdd23a2545
+depth = 1
