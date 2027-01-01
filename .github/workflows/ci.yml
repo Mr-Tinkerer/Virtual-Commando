@@ -33,15 +33,22 @@ jobs:
           apt-get install -yq --no-install-recommends \
             adwaita-icon-theme blueprint-compiler build-essential ca-certificates \
             cargo gettext git libadwaita-1-dev libgbm-dev libgtk-4-dev libgtksourceview-5-dev \
+            libgstreamer-plugins-base1.0-dev libgstreamer1.0-dev libpixman-1-dev \
             libspice-client-glib-2.0-dev libusb-1.0-0-dev \
-            libvirt-dev rust-clippy rustfmt xauth xvfb
+            libvirt-dev libvte-2.91-gtk4-dev meson rust-clippy rustfmt xauth xvfb
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --check
+      # Distros with an older GTK build the app without libmks (Beta).
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Build libmks (Beta)
+        run: |
+          build-aux/build-libmks.sh target/libmks
+          echo "PKG_CONFIG_PATH=$PWD/target/libmks/lib/pkgconfig" >> "$GITHUB_ENV"
+      - run: cargo clippy --workspace --all-targets --features libmks --locked -- -D warnings
       # The tests of the widgets need a display.
       # They also check that another GTK theme does not break the look.
-      - run: xvfb-run -a cargo test --workspace --locked
+      - run: xvfb-run -a cargo test --workspace --features libmks --locked
         env:
           GTK_THEME: Adwaita:dark
 

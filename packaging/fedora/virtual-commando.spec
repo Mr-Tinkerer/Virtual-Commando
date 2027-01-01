@@ -6,7 +6,8 @@ Version:        0.2.0
 Release:        1%{?dist}
 Summary:        Manage QEMU/KVM virtual machines through libvirt
 
-License:        GPL-3.0-or-later
+# The second one is for libmks (Beta) and libdex, which are part of the app.
+License:        GPL-3.0-or-later AND LGPL-2.1-or-later
 URL:            https://github.com/Mr-Tinkerer/virtual-commando
 Source:         %{name}-%{version}.tar.xz
 
@@ -15,16 +16,23 @@ BuildRequires:  cargo >= 1.92
 BuildRequires:  desktop-file-utils
 BuildRequires:  gcc
 BuildRequires:  gettext
+BuildRequires:  libatomic
 BuildRequires:  meson >= 1.7
 BuildRequires:  rust >= 1.92
 BuildRequires:  /usr/bin/appstreamcli
 BuildRequires:  pkgconfig(gbm)
-BuildRequires:  pkgconfig(gtk4) >= 4.18
+BuildRequires:  pkgconfig(gstreamer-1.0)
+BuildRequires:  pkgconfig(gstreamer-app-1.0)
+BuildRequires:  pkgconfig(gtk4) >= 4.20
 BuildRequires:  pkgconfig(gtksourceview-5) >= 5.16
 BuildRequires:  pkgconfig(libadwaita-1) >= 1.7
 BuildRequires:  pkgconfig(libusb-1.0)
 BuildRequires:  pkgconfig(libvirt) >= 11.3
+BuildRequires:  pkgconfig(pixman-1)
 BuildRequires:  pkgconfig(spice-client-glib-2.0) >= 0.42
+BuildRequires:  pkgconfig(vte-2.91-gtk4)
+Provides:       bundled(libdex) = 1.2.1
+Provides:       bundled(libmks) = 1.0~alpha
 Requires:       adwaita-icon-theme
 Requires:       dconf
 Requires:       hicolor-icon-theme

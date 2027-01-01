@@ -33,7 +33,7 @@ Crate licenses are from crates.io (latest version). C library licenses are from 
 | GTK 4 | LGPL-2.1-or-later | OK | OK | OK |
 | libadwaita | LGPL-2.1-or-later | OK | OK | OK |
 | `gtk4` 0.11, `libadwaita` 0.9, `glib`/`gio` 0.22 crates | MIT | OK | OK | OK |
-| libmks (local console) | LGPL-2.1-or-later | OK | OK | OK |
+| libmks (local console) and libdex, both built into the app from source | LGPL-2.1-or-later | OK | OK | OK |
 | spice-gtk / `spice-client-glib` (remote console) | LGPL-2.1-or-later | OK | OK | OK |
 | usbredir (via spice-gtk) | LGPL-2.1-or-later (libraries) | OK | OK | OK |
 | libosinfo (OS detection) | LGPL-2.1-or-later | OK | OK | OK |

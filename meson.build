@@ -27,6 +27,22 @@ dependency('libvirt', version: '>= 11.3')
 dependency('gbm')
 dependency('spice-client-glib-2.0', version: '>= 0.42')
 
+# What libmks (Beta) and the libdex inside of it need.
+libmks_option = get_option('libmks')
+has_libmks = true
+foreach name, version : {
+  'gtk4': '>= 4.20',
+  'gio-unix-2.0': '>= 2.87',
+  'gstreamer-1.0': '>= 1.24',
+  'gstreamer-app-1.0': '>= 1.24',
+  'pixman-1': '>= 0.42',
+  'vte-2.91-gtk4': '>= 0.76',
+}
+  found = dependency(name, version: version, required: libmks_option).found()
+  has_libmks = has_libmks and found
+endforeach
+summary('libmks (Beta)', has_libmks, bool_yn: true)
+
 cargo = find_program('cargo', version: '>= 1.92')
 blueprint_compiler = find_program('blueprint-compiler', version: '>= 0.16')
 
@@ -47,6 +63,8 @@ custom_target(
     meson.project_build_root() / 'cargo-target',
     cargo_profile,
     '@OUTPUT@',
+    # Where to build it, or nothing.
+    has_libmks ? meson.project_build_root() / 'libmks' : '',
   ],
   env: {
     'VC_HELPER_DIR': helperdir,

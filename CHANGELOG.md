@@ -9,6 +9,10 @@ Every release of Virtual Commando, newest first.
 - **Performance graphs:** The Details page shows what the CPU, memory, disks and network of a running VM did in the last 60 seconds. Point at a graph to see the values of that moment. Preferences › Monitoring has how often they update, and what to measure.
 - **Last run:** For a VM that is off, the Details page shows when it stopped, how long it ran and how much space its disks take up.
 
+### Console
+
+- **A second console, libmks (Beta):** It is faster and only for VMs on this computer. Choose it for all of them in Preferences › Console, or for one VM on the Display page of its settings. The first time, it takes effect when the VM next starts. From then on you can switch back and forth while the VM runs. SPICE stays the default. The package for Debian 13 doesn't have it, because its GTK is too old.
+
 ## 0.2.0 (alpha) - 2027-01-01
 
 This release manages virtual networks and storage pools, and makes the sidebar, the tabs and the settings easier to use. It can't create VMs yet. The [known limits of 0.1.0](https://github.com/Mr-Tinkerer/virtual-commando/releases/tag/v0.1.0) still apply, except for networks and storage pools.

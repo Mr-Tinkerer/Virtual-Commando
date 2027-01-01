@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+
+option(
+  'libmks',
+  type: 'feature',
+  value: 'auto',
+  description: 'The faster console with libmks (Beta) for VMs on this computer. It is built from source and becomes part of the app. Needs GTK 4.20 and GLib 2.87.',
+)
