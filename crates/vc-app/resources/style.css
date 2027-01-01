@@ -165,6 +165,10 @@ row.read-only .suffixes {
 .os-tile > .color-6 { background: #813d9c; }
 .os-tile > .color-7 { background: #63574c; }
 
+.license-text {
+  padding: 12px;
+}
+
 .vm-card {
   padding: 0;
   font-weight: normal;

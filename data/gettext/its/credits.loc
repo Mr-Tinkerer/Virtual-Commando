@@ -1,0 +1,8 @@
+<?xml version="1.0"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-FileCopyrightText: 2026 Virtual Commando contributors -->
+<locatingRules>
+  <locatingRule name="credits" pattern="credits.xml">
+    <documentRule localName="credits" target="credits.its"/>
+  </locatingRule>
+</locatingRules>

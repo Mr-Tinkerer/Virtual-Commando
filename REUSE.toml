@@ -37,3 +37,10 @@ SPDX-License-Identifier = "GPL-3.0-or-later"
 path = ["bindings/libosinfo/src/auto/**", "bindings/libosinfo-sys/src/lib.rs", "bindings/libosinfo-sys/build.rs"]
 SPDX-FileCopyrightText = "2026 Virtual Commando contributors"
 SPDX-License-Identifier = "GPL-3.0-or-later"
+
+# The license texts in them belong to the projects that they name.
+[[annotations]]
+path = ["crates/vc-app/resources/credits.xml", "crates/vc-app/resources/credits-crates.xml"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Virtual Commando contributors"
+SPDX-License-Identifier = "GPL-3.0-or-later"

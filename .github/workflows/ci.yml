@@ -56,6 +56,9 @@ jobs:
       - run: cargo deny --locked check
       - run: cargo audit --deny warnings
         if: success() || failure()
+      # The Credits dialog names every crate, with its license.
+      - run: build-aux/credits.py --check
+        if: success() || failure()
       - run: pipx run reuse==5.0.2 lint
         if: success() || failure()
 

@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Virtual Commando contributors
+using Gtk 4.0;
+using Adw 1;
+
+template $VcCredits: Adw.Dialog {
+  title: _("Credits");
+  content-width: 640;
+  content-height: 720;
+  focus-widget: search;
+
+  child: Adw.NavigationView pages {
+    Adw.NavigationPage {
+      title: _("Credits");
+      tag: "list";
+
+      child: Adw.ToolbarView {
+        [top]
+        Adw.HeaderBar {}
+
+        [top]
+        Adw.Clamp {
+          maximum-size: 600;
+
+          child: Box {
+            orientation: vertical;
+            spacing: 12;
+            margin-start: 12;
+            margin-end: 12;
+            margin-top: 6;
+            margin-bottom: 12;
+
+            Label {
+              label: _("Virtual Commando is built on the work of these projects. Thank you!");
+              wrap: true;
+              justify: center;
+
+              styles [
+                "dimmed",
+              ]
+            }
+
+            SearchEntry search {
+              placeholder-text: _("Search names and licenses");
+              search-changed => $search_changed() swapped;
+            }
+          };
+        }
+
+        content: Stack results {
+          StackPage {
+            name: "list";
+
+            child: ScrolledWindow {
+              hscrollbar-policy: never;
+
+              child: Adw.Clamp {
+                maximum-size: 600;
+
+                child: Box groups {
+                  orientation: vertical;
+                  spacing: 24;
+                  margin-start: 12;
+                  margin-end: 12;
+                  margin-top: 12;
+                  margin-bottom: 24;
+                };
+              };
+            };
+          }
+
+          StackPage {
+            name: "nothing";
+
+            child: Adw.StatusPage {
+              icon-name: "system-search-symbolic";
+              title: _("Nothing Found");
+              description: _("Try another name or license");
+            };
+          }
+        };
+      };
+    }
+  };
+}

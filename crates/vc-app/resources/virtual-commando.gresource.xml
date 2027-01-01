@@ -6,6 +6,9 @@
     <file>action-tile.ui</file>
     <file>autostart-group.ui</file>
     <file>console-page.ui</file>
+    <file compressed="true">credits-crates.xml</file>
+    <file>credits.ui</file>
+    <file compressed="true">credits.xml</file>
     <file>first-run.ui</file>
     <file>hardware-editor.ui</file>
     <file>host-card.ui</file>

@@ -6,6 +6,7 @@
 
 mod console;
 mod crash;
+mod credits;
 mod detached;
 mod header;
 mod logos;

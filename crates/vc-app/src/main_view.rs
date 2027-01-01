@@ -14,6 +14,7 @@ use gettextrs::{gettext, ngettext};
 use gtk::{CompositeTemplate, gdk, gio, glib};
 use virtual_commando_core::{Capabilities, ErrorKind, VcError};
 
+use crate::credits::VcCredits;
 use crate::first_run::VcFirstRun;
 use crate::library::{
     ConnectionState, Library, LibraryTree, Node, VcConnection, VcJob, VcVm, items, watch,
@@ -939,6 +940,12 @@ impl VcMainView {
             });
         });
         add("shortcuts", |view| shortcuts::dialog().present(Some(view)));
+        add("credits", |view| {
+            Step::new("app.credits", N_("Open the credits")).run(|| {
+                tracing::debug!("credits opened");
+                VcCredits::default().present(Some(view));
+            });
+        });
         add("about", |view| about().present(Some(view)));
 
         // For dialogs, which cannot reach this view themselves. 0 is no step.
