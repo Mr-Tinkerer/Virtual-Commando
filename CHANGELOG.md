@@ -2,7 +2,9 @@
 
 Every release of Virtual Commando, newest first.
 
-## Unreleased
+## 0.2.0 (alpha) - 2027-01-01
+
+This release manages virtual networks and storage pools, and makes the sidebar, the tabs and the settings easier to use. It can't create VMs yet. The [known limits of 0.1.0](https://github.com/Mr-Tinkerer/virtual-commando/releases/tag/v0.1.0) still apply, except for networks and storage pools.
 
 ### Networks and storage
 
