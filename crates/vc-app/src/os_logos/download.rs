@@ -16,6 +16,8 @@ use ureq::Agent;
 use ureq::http::header::LOCATION;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
+use super::LogoFile;
+
 /// The largest logo has 190 kB.
 pub const SIZE_LIMIT: u64 = 1 << 20;
 /// Of a side in pixels, because a small PNG file can need a lot of memory.
@@ -57,13 +59,6 @@ impl From<io::Error> for Problem {
     }
 }
 
-/// One logo that is to be fetched.
-pub struct Order {
-    pub address: String,
-    /// In the folder of the logos.
-    pub file_name: String,
-}
-
 pub struct Downloader {
     agent: Agent,
     /// Servers that did not answer. Waiting for them again and again would take
@@ -99,20 +94,20 @@ impl Downloader {
 
     /// Puts the logo into `folder`, and replaces an old one in one step. Returns
     /// whether it is different from before.
-    pub fn fetch(&mut self, order: &Order, folder: &Path) -> Result<bool, Problem> {
-        let mut data = self.get(&order.address)?;
-        if order.address.ends_with(".ico") {
-            data = png_from_icon(&data).ok_or(Problem::NotAnImage)?;
+    pub fn fetch(&mut self, file: &LogoFile, folder: &Path) -> Result<bool, Problem> {
+        let mut data = self.get(&file.address)?;
+        if let Some(color) = file.tint {
+            data = tinted(&data, color).ok_or(Problem::NotAnImage)?;
         }
-        if !is_image(&data, &order.file_name) {
+        if !is_image(&data, &file.name) {
             return Err(Problem::NotAnImage);
         }
-        let path = folder.join(&order.file_name);
+        let path = folder.join(&file.name);
         if fs::read(&path).is_ok_and(|old| old == data) {
             return Ok(false);
         }
         fs::create_dir_all(folder)?;
-        let new = folder.join(format!("{}.part", order.file_name));
+        let new = folder.join(format!("{}.part", file.name));
         fs::write(&new, data)?;
         fs::rename(&new, path)?;
         Ok(true)
@@ -171,14 +166,11 @@ impl Downloader {
     }
 }
 
-/// Not every version of GTK shows ICO files.
-fn png_from_icon(data: &[u8]) -> Option<Vec<u8>> {
-    if !data.starts_with(&[0, 0, 1, 0]) {
-        return None;
-    }
-    let stream = gio::MemoryInputStream::from_bytes(&glib::Bytes::from(data));
-    let icon = Pixbuf::from_stream(&stream, gio::Cancellable::NONE).ok()?;
-    icon.save_to_bufferv("png", &[]).ok()
+/// Everything in an SVG without a color of its own gets this one.
+fn tinted(data: &[u8], color: &str) -> Option<Vec<u8>> {
+    let text = std::str::from_utf8(data).ok()?;
+    let (before, after) = text.split_once("<svg")?;
+    Some(format!("{before}<svg fill=\"{color}\"{after}").into_bytes())
 }
 
 /// Whether it is what the name of the file says, and can be shown.
@@ -230,10 +222,11 @@ mod tests {
         downloader
     }
 
-    fn order(server: &TestServer, file_name: &str) -> Order {
-        Order {
+    fn order(server: &TestServer, file_name: &str) -> LogoFile {
+        LogoFile {
             address: format!("{}/{file_name}", server.address),
-            file_name: file_name.into(),
+            name: file_name.into(),
+            tint: None,
         }
     }
 
@@ -252,8 +245,6 @@ mod tests {
                 Answer::Data(format!("{SVG}{more}").into())
             }
             "/circle.svg" => Answer::Redirect("/circle.svg".into()),
-            "/icon.ico" => Answer::Data(icon()),
-            "/broken.ico" => Answer::Data(png(32)),
             "/insecure.svg" => Answer::Redirect("http://127.0.0.1:1/good.svg".into()),
             _ => Answer::Status(404),
         });
@@ -278,24 +269,16 @@ mod tests {
         );
         assert_eq!(files(&folder), ["good.png", "good.svg", "moved.svg"]);
 
-        for (name, is_good) in [("icon", true), ("broken", false)] {
-            let order = Order {
-                address: format!("{}/{name}.ico", server.address),
-                file_name: format!("{name}.png"),
-            };
-            assert_eq!(downloader.fetch(&order, &folder).is_ok(), is_good, "{name}");
-        }
-        assert!(is_image(
-            &fs::read(folder.join("icon.png")).unwrap(),
-            "icon.png"
-        ));
+        let painted = LogoFile {
+            name: "painted.svg".into(),
+            tint: Some("#d70a53"),
+            ..order(&server, "good.svg")
+        };
+        assert!(downloader.fetch(&painted, &folder).unwrap());
+        assert!(!downloader.fetch(&painted, &folder).unwrap());
+        let text = fs::read_to_string(folder.join("painted.svg")).unwrap();
+        assert!(text.contains("<svg fill=\"#d70a53\" "));
         fs::remove_dir_all(folder).unwrap();
-    }
-
-    fn icon() -> Vec<u8> {
-        let image = Pixbuf::new(gtk::gdk_pixbuf::Colorspace::Rgb, true, 8, 32, 32).unwrap();
-        image.fill(0x1c71_d8ff);
-        image.save_to_bufferv("ico", &[]).unwrap()
     }
 
     #[test]
@@ -318,9 +301,10 @@ mod tests {
         drop(listener);
         let mut downloader = Downloader::new();
         downloader.test_server = Some(address.clone());
-        let order = Order {
+        let order = LogoFile {
             address: format!("{address}/a.svg"),
-            file_name: "a.svg".into(),
+            name: "a.svg".into(),
+            tint: None,
         };
         for is_first in [true, false] {
             let result = downloader.fetch(&order, &folder("silent"));
@@ -334,9 +318,10 @@ mod tests {
     #[test]
     fn addresses_must_be_encrypted() {
         let mut downloader = Downloader::new();
-        let order = Order {
+        let order = LogoFile {
             address: "http://127.0.0.1:1/a.svg".into(),
-            file_name: "a.svg".into(),
+            name: "a.svg".into(),
+            tint: None,
         };
         let result = downloader.fetch(&order, &folder("encrypted"));
         assert!(matches!(result, Err(Problem::NotSecure(_))));

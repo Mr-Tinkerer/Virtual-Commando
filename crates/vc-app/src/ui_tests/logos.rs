@@ -29,6 +29,10 @@ fn server() -> (TestServer, Arc<AtomicBool>) {
     (server, is_whole)
 }
 
+fn file_count() -> usize {
+    LOGOS.iter().map(|logo| logo.files().len()).sum()
+}
+
 /// The first one that can be seen.
 fn find<W: IsA<gtk::Widget>>(widget: &gtk::Widget) -> Option<W> {
     if let Some(found) = widget.downcast_ref::<W>()
@@ -84,7 +88,7 @@ fn logos_come_with_one_click() {
 
     row.imp().download.emit_clicked();
     wait_until(|| row.imp().download.label().as_deref() == Some("_Try Again"));
-    assert_eq!(server.requests().len(), LOGOS.len());
+    assert_eq!(server.requests().len(), file_count());
     let text = "Downloaded, but these are not available right now: Debian";
     assert_eq!(row.subtitle().as_deref(), Some(text));
     wait_until(|| has_logo(&tile));
@@ -95,7 +99,7 @@ fn logos_come_with_one_click() {
     is_whole.store(true, Ordering::SeqCst);
     row.imp().download.emit_clicked();
     wait_until(|| has_subtitle(&row, "Downloaded · Windows 11, Windows 10, Fedora"));
-    assert_eq!(server.requests().len(), LOGOS.len() + 1);
+    assert_eq!(server.requests().len(), file_count() + 1);
     wait_until(|| has_logo(&tile));
     assert!(!row.imp().download.is_mapped());
 }
@@ -125,7 +129,7 @@ fn the_preferences_update_and_remove_logos() {
     wait_until(|| tile.child().unwrap().has_css_class("picture"));
     imp.check.emit_clicked();
     wait_until(|| has_subtitle(&row, "Up to date · "));
-    assert_eq!(server.requests().len(), LOGOS.len() * 2);
+    assert_eq!(server.requests().len(), file_count() * 2);
 
     imp.remove.emit_clicked();
     wait_until(|| has_subtitle(&row, "Show each system’s real logo"));

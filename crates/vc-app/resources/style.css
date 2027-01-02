@@ -150,12 +150,6 @@ row.read-only .suffixes {
 .os-tile.large > .picture {
   -gtk-icon-size: 64px;
 }
-/* A logo that is dark itself needs a light background in both styles. */
-.os-tile > .picture.on-light,
-.logo.on-light {
-  background: white;
-  border-radius: 20%;
-}
 .os-tile > .color-0 { background: #1c71d8; }
 .os-tile > .color-1 { background: #26856d; }
 .os-tile > .color-2 { background: #2b7a3d; }
@@ -164,6 +158,17 @@ row.read-only .suffixes {
 .os-tile > .color-5 { background: #c01c28; }
 .os-tile > .color-6 { background: #813d9c; }
 .os-tile > .color-7 { background: #63574c; }
+
+.os-list > contents {
+  padding: 6px;
+}
+.os-list listview {
+  background: none;
+}
+.os-list listview > row {
+  border-radius: 6px;
+  padding: 6px 8px;
+}
 
 .license-text {
   padding: 12px;

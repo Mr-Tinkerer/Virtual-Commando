@@ -19,8 +19,8 @@ use gtk::{gdk, gio, glib, prelude::*, subclass::prelude::*};
 use tracing::Span;
 
 use crate::logging::steps;
-use download::{Downloader, Order, Problem};
-pub use list::{LOGOS, Logo, by_name, of_system};
+use download::{Downloader, Problem};
+pub use list::{LOGOS, Logo, LogoFile, by_name, of_system};
 
 /// Why the last download did not get everything, if all had the same reason.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,12 +33,15 @@ pub enum Trouble {
     Missing,
 }
 
+/// A logo, whether it is for the dark style, its size and its scale.
+type Look = (&'static str, bool, i32, i32);
+
 mod imp {
     use super::*;
 
     #[derive(Default)]
     pub struct VcLogos {
-        /// How many logos were looked at, and how many there are, while a
+        /// How many files were looked at, and how many there are, while a
         /// download runs.
         pub progress: Cell<Option<(usize, usize)>>,
         /// What the last download could not get.
@@ -46,8 +49,7 @@ mod imp {
         pub trouble: Cell<Option<Trouble>>,
         /// The last download looked for newer logos, and got an answer for all.
         pub is_fresh: Cell<bool>,
-        /// By file, size and scale.
-        pub paintables: RefCell<HashMap<(&'static str, i32, i32), gtk::IconPaintable>>,
+        pub paintables: RefCell<HashMap<Look, gtk::IconPaintable>>,
         #[cfg(test)]
         pub test_server: RefCell<Option<String>>,
     }
@@ -115,7 +117,9 @@ impl VcLogos {
     }
 
     pub fn is_there(&self, logo: &Logo) -> bool {
-        folder().join(logo.file_name()).is_file()
+        let folder = folder();
+        let mut files = logo.files().into_iter();
+        files.all(|file| folder.join(file.name).is_file())
     }
 
     /// The logos that are downloaded, and those that are not.
@@ -123,18 +127,19 @@ impl VcLogos {
         LOGOS.iter().partition(|logo| self.is_there(logo))
     }
 
-    /// For an icon of `size` pixels on a screen with this scale. `None` if the
-    /// logo is not downloaded.
+    /// For an icon of `size` pixels on a screen with this scale, in the current
+    /// style. `None` if the logo is not downloaded.
     pub fn paintable(&self, logo: &'static Logo, size: i32, scale: i32) -> Option<gdk::Paintable> {
         let mut paintables = self.imp().paintables.borrow_mut();
-        let key = (logo.name, size, scale);
+        let is_dark = adw::StyleManager::default().is_dark();
+        let key = (logo.name, is_dark, size, scale);
         if let Some(paintable) = paintables.get(&key) {
             return Some(paintable.clone().upcast());
         }
         if !self.is_there(logo) {
             return None;
         }
-        let file = gio::File::for_path(folder().join(logo.file_name()));
+        let file = gio::File::for_path(folder().join(logo.file_for(is_dark).name));
         let paintable = gtk::IconPaintable::for_file(&file, size, scale);
         paintables.insert(key, paintable.clone());
         Some(paintable.upcast())
@@ -146,18 +151,16 @@ impl VcLogos {
         if imp.progress.get().is_some() {
             return;
         }
-        let count = logos.len();
+        let files: Vec<_> = logos
+            .iter()
+            .flat_map(|logo| logo.files().into_iter().map(|file| (*logo, file)))
+            .collect();
+        let count = files.len();
         imp.progress.set(Some((0, count)));
         imp.is_fresh.set(false);
         self.emit_by_name::<()>("changed", &[]);
 
-        let orders: Vec<_> = logos
-            .iter()
-            .map(|logo| Order {
-                address: logo.address(),
-                file_name: logo.file_name(),
-            })
-            .collect();
+        let (logos, orders): (Vec<_>, Vec<_>) = files.into_iter().unzip();
         #[allow(unused_mut)]
         let mut downloader = Downloader::new();
         #[cfg(test)]
@@ -215,6 +218,8 @@ impl VcLogos {
         }
         // Also if the thread ended too early.
         failed.extend(&logos[answers..]);
+        // One can have two files.
+        failed.dedup();
         tracing::info!(count, failed = failed.len(), "logos done");
         imp.trouble.set(trouble.filter(|_| !failed.is_empty()));
         imp.is_fresh.set(is_update && failed.is_empty());
@@ -255,10 +260,10 @@ impl VcLogos {
 
 /// Without a server, tests get nothing. They never reach the internet.
 #[cfg(test)]
-fn redirect_to_test(orders: Vec<Order>, server: Option<&str>) -> Vec<Order> {
+fn redirect_to_test(orders: Vec<LogoFile>, server: Option<&str>) -> Vec<LogoFile> {
     let server = server.expect("a test server");
-    let new = |order: Order| Order {
-        address: format!("{server}/{}", order.file_name),
+    let new = |order: LogoFile| LogoFile {
+        address: format!("{server}/{}", order.name),
         ..order
     };
     orders.into_iter().map(new).collect()

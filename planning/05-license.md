@@ -81,7 +81,7 @@ Pick **GPL-2.0-or-later** instead if you specifically want the same license as v
 The GPL covers our code. Artwork and trademarks are separate:
 
 - **OS logos (Ubuntu, Fedora, Debian, Arch, Kali, Alpine, and so on).** These are **trademarks**, whatever their file license. Showing a distro's logo to identify that OS is generally accepted (virt-manager, GNOME Boxes and VMware do it), but each project has its own trademark policy, and some file licenses don't fit GPL. Plan:
-  - **Ship none of them** (decided 2026-12-31), not in the repository's app data, the packages or the release tarball, whatever their license. The user downloads them with one click from [Dashboard Icons](https://github.com/homarr-labs/dashboard-icons), or from the project's own site if it isn't there (doc 03 §2.1), so we never redistribute one. The collection is Apache-2.0, which covers its files and not the trademarks.
+  - **Ship none of them** (decided 2026-12-31), not in the repository's app data, the packages or the release tarball, whatever their license. The user downloads them with one click from [Dashboard Icons](https://github.com/homarr-labs/dashboard-icons), or from another collection or the project itself if there is no good one (doc 03 §2.1), so we never redistribute one. The licenses of the collections cover their files and not the trademarks.
   - Use each logo only to identify its OS, unmodified, and never in our own branding.
   - Until the download, and for every OS that isn't on the list, show our own letter tile, or our own window tile for Windows.
   - The app shows the logos of all systems, including Windows and Ubuntu, also where the owner's policy asks for permission (decided 2026-12-31). Policies aren't checked logo by logo.

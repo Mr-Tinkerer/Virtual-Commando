@@ -96,8 +96,8 @@ mod tests {
             parse("server"),
             Some(VmIcon::Symbolic("network-server-symbolic"))
         ));
-        let fedora = os_logos::by_name("fedora").unwrap();
-        assert_eq!(of_logo(fedora), "os-logo:fedora");
+        let fedora = os_logos::by_name("fedora-alt").unwrap();
+        assert_eq!(of_logo(fedora), "os-logo:fedora-alt");
         assert!(matches!(parse(&of_logo(fedora)), Some(VmIcon::Logo(logo)) if logo == fedora));
         assert!(parse("os-logo:something-newer").is_none());
         assert!(parse("something-newer").is_none());

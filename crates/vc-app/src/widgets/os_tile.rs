@@ -54,6 +54,15 @@ mod imp {
             watch(&os_logos::logos(), "files-changed", &*tile, |tile| {
                 tile.show_again();
             });
+            // Some logos have another file for the dark style.
+            watch(
+                &adw::StyleManager::default(),
+                "notify::dark",
+                &*tile,
+                |tile| {
+                    tile.show_again();
+                },
+            );
             tile.connect_scale_factor_notify(super::VcOsTile::show_again);
         }
     }
@@ -108,7 +117,7 @@ impl VcOsTile {
         match icon {
             Some(VmIcon::Image(texture)) => {
                 imp.picture.set_paintable(Some(&texture));
-                self.show_picture(false);
+                self.show_picture();
                 imp.image_source.replace(stored);
             }
             Some(VmIcon::Symbolic(name)) => self.show_symbol(name, color_of(vm.id().as_str())),
@@ -128,10 +137,11 @@ impl VcOsTile {
         if logo.is_some_and(|logo| self.show_logo(logo)) {
             return;
         }
-        if id.is_some_and(os::is_windows) {
-            self.show_symbol("vc-window-symbolic", 0);
-        } else {
-            self.show_letter(name, color_of(id.unwrap_or_default()));
+        match id {
+            Some(id) if os::is_windows(id) => self.show_symbol("vc-window-symbolic", 0),
+            Some(id) => self.show_letter(name, color_of(id)),
+            // Not a letter, because "Unknown" is no name.
+            None => self.show_symbol("computer-symbolic", COLORS - 1),
         }
     }
 
@@ -162,17 +172,13 @@ impl VcOsTile {
             return false;
         };
         self.imp().picture.set_paintable(Some(&paintable));
-        self.show_picture(logo.is_dark);
+        self.show_picture();
         true
     }
 
-    fn show_picture(&self, needs_light: bool) {
+    fn show_picture(&self) {
         let picture = &self.imp().picture;
-        picture.set_css_classes(if needs_light {
-            &["tile", "picture", "on-light"]
-        } else {
-            &["tile", "picture"]
-        });
+        picture.add_css_class("picture");
         self.set_child(Some(picture));
     }
 

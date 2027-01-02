@@ -154,7 +154,7 @@ impl VcLogosRow {
             gettext("The logos are not available right now. Try again later.")
         } else if there.is_empty() {
             gettext(
-                "Show each system’s real logo on its VMs. Downloaded from Dashboard Icons and a few of the projects’ own sites.",
+                "Show each system’s real logo on its VMs. Downloaded from Dashboard Icons, other free collections and a few of the projects’ own sites.",
             )
         } else if !failed.is_empty() {
             gettext("Downloaded, but these are not available right now: {names}")

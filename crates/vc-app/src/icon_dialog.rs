@@ -114,12 +114,8 @@ pub fn ask(view: &VcMainView, vm: &VcVm) {
                 .pixel_size(LOGO_SIZE)
                 .halign(gtk::Align::Center)
                 .valign(gtk::Align::Center)
-                .css_classes(["logo"])
                 .build();
             image.set_paintable(paintable.as_ref());
-            if logo.is_dark {
-                image.add_css_class("on-light");
-            }
             add(
                 &grid,
                 &vm_icon::of_logo(logo),
