@@ -25,9 +25,9 @@ use virtual_commando_core::test_support::{
     recv_within,
 };
 use virtual_commando_core::{
-    AppMetadata, AuthBroker, Connection, ConsoleKind, ConsoleSource, ErrorKind, KeepReason,
-    ModelUpdate, NewName, NewSnapshot, PowerAction, Provider, Uri, VcError, VmFileKind, VmId,
-    VmState,
+    AppMetadata, AuthBroker, BoxFuture, Connection, ConsoleKind, ConsoleSource, ErrorKind,
+    KeepReason, ModelUpdate, NewName, NewSnapshot, PowerAction, Provider, SnapshotKind, Uri,
+    VcError, VmFileKind, VmId, VmState,
 };
 use virtual_commando_libvirt::{
     ApplyReport, DomainEdit, DomainState, LibvirtConnection, LibvirtProvider, NetworkState,
@@ -3320,10 +3320,23 @@ fn vm_with_qcow2(images: &Images) -> TestVm {
     vm
 }
 
+/// An internal one.
 fn take(connection: &Arc<dyn Connection>, id: &VmId, title: &str) -> Result<String, VcError> {
+    take_as(connection, id, title, SnapshotKind::Internal, true)
+}
+
+fn take_as(
+    connection: &Arc<dyn Connection>,
+    id: &VmId,
+    title: &str,
+    kind: SnapshotKind,
+    with_memory: bool,
+) -> Result<String, VcError> {
     let new = NewSnapshot {
         title: title.into(),
         description: None,
+        kind,
+        with_memory,
     };
     block_on(connection.snapshots().unwrap().take(id, new))
 }
@@ -3420,6 +3433,254 @@ fn a_running_vm_takes_snapshots_with_any_title() {
     block_on(connection.power(&id, PowerAction::ForceOff)).unwrap();
     model.wait_for_state(&id, VmState::Off);
     block_on(snapshots.delete(&id, "by others", false)).unwrap();
+}
+
+/// The image that the VM writes to next.
+fn image_of(vm: &TestVm, target: &str) -> String {
+    let definition = DomainDef::parse(vm.0.xml_desc(0).unwrap()).unwrap();
+    let mut disks = definition.disks();
+    let disk = disks.find(|disk| disk.target() == Some(target)).unwrap();
+    disk.element().get("source@file").unwrap().to_owned()
+}
+
+/// Writes to an image, or checks what is in there, while the VM is off.
+fn image_io(command: &str, path: &str) {
+    let format = match path.ends_with(".img") {
+        true => "raw",
+        false => "qcow2",
+    };
+    let output = Command::new("qemu-io")
+        .args(["-f", format, "-c", command, path])
+        .output()
+        .expect("this test needs qemu-io");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let is_fine = output.status.success() && !text.contains("failed");
+    assert!(is_fine, "{command} {path}: {text} {output:?}");
+}
+
+#[test]
+#[ignore = "needs QEMU"]
+fn external_snapshots_work_with_raw_disks() {
+    let images = Images::new();
+    let vm = vm_with_qcow2(&images);
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    let settings = Settings {
+        vm: &vm,
+        connection: Arc::clone(&connection),
+    };
+    settings.edit(|edit| {
+        let disk = images.disk("raw.img", DiskDevice::Disk, DiskBus::Virtio);
+        edit.definition.add_disk(disk);
+    });
+    let snapshots = connection.snapshots().unwrap();
+    let choices = block_on(snapshots.choices(&id)).unwrap();
+    assert_eq!(choices.preferred(), Some(SnapshotKind::External));
+    assert!(choices.no_internal.unwrap().contains("qcow2"));
+    let external = |title: &str, with_memory| {
+        take_as(&connection, &id, title, SnapshotKind::External, with_memory)
+            .unwrap_or_else(|error| panic!("{title}: {}", error.full_text()))
+    };
+    let targets = ["vda", "vdb"];
+    let all_io = |command: &str| {
+        for target in targets {
+            image_io(command, &image_of(&vm, target));
+        }
+    };
+    // Something else has this name.
+    let folder = std::path::Path::new(&images.0);
+    std::fs::write(folder.join("disk.off"), "mine").unwrap();
+    all_io("write -P 1 0 64k");
+    assert_eq!(external("off", true), "off_2");
+    all_io("write -P 2 0 64k");
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+    external("on", true);
+    external("disks", false);
+    assert_eq!(model.vms[&id].state, VmState::Running);
+
+    let list = || block_on(snapshots.list(&id)).unwrap();
+    let all = list();
+    let found: Vec<_> = all
+        .iter()
+        .map(|it| (it.title.as_str(), it.state.unwrap(), it.has_memory))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("off", VmState::Off, false),
+            ("on", VmState::Running, true),
+            ("disks", VmState::Off, false)
+        ]
+    );
+    assert!(all.iter().all(|snapshot| snapshot.is_external));
+    assert!(all[1].memory_size.unwrap() > 1 << 20, "{all:#?}");
+
+    let revert = |model: &mut Model, name: &str| {
+        block_on(snapshots.revert(&id, name))
+            .unwrap_or_else(|error| panic!("{name}: {}", error.full_text()));
+        let snapshot = all.iter().find(|snapshot| snapshot.name == name).unwrap();
+        model.wait_for_state(&id, snapshot.state.unwrap());
+    };
+    for name in ["on", "off_2", "on", "on", "disks", "off_2"] {
+        revert(&mut model, name);
+    }
+    all_io("read -P 1 0 64k");
+    revert(&mut model, "disks");
+    all_io("read -P 2 0 64k");
+
+    // Two are based on the first one then, and the VM only uses one of them.
+    revert(&mut model, "off_2");
+    all_io("write -P 3 0 64k");
+    external("branch", true);
+    let error = block_on(snapshots.delete(&id, "off_2", false)).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidState, "{error:?}");
+    let error = block_on(snapshots.delete(&id, "on", false)).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidState, "{error:?}");
+    let delete = |name: &str, with_children| {
+        block_on(snapshots.delete(&id, name, with_children))
+            .unwrap_or_else(|error| panic!("{name}: {}", error.full_text()));
+    };
+    delete("on", true);
+    assert_eq!(list().len(), 2);
+    delete("off_2", false);
+    let left = list();
+    assert_eq!(left.len(), 1);
+    assert!(left[0].name == "branch" && left[0].parent.is_none());
+    all_io("read -P 3 0 64k");
+    external("last", true);
+    delete("branch", true);
+    assert_eq!(list(), []);
+    all_io("read -P 3 0 64k");
+
+    // Nothing stays behind.
+    let mut files: Vec<_> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    files.sort();
+    assert_eq!(files, ["disk.off", "disk.qcow2", "raw.img"]);
+    assert_eq!(std::fs::read(folder.join("disk.off")).unwrap(), b"mine");
+}
+
+/// That would damage the disks.
+#[test]
+#[ignore = "needs QEMU"]
+fn a_vm_never_gets_both_kinds_of_snapshots() {
+    let images = Images::new();
+    let vm = vm_with_qcow2(&images);
+    let id = vm.id();
+    let (connection, mut model) = connect();
+    let snapshots = connection.snapshots().unwrap();
+    let take = |title: &str, kind| take_as(&connection, &id, title, kind, false);
+    let refused = |result: Result<(), VcError>, text: &str| {
+        let error = result.expect_err(text);
+        assert_eq!(error.kind(), ErrorKind::InvalidState, "{error:?}");
+        assert!(error.summary().contains(text), "{error:?}");
+    };
+    take("inside", SnapshotKind::Internal).unwrap();
+    let choices = block_on(snapshots.choices(&id)).unwrap();
+    assert_eq!(choices.preferred(), Some(SnapshotKind::Internal));
+    let result = take("outside", SnapshotKind::External);
+    refused(result.map(drop), "internal ones");
+    block_on(snapshots.delete(&id, "inside", false)).unwrap();
+
+    take("outside", SnapshotKind::External).unwrap();
+    let result = take("inside", SnapshotKind::Internal);
+    refused(result.map(drop), "external ones");
+    block_on(snapshots.delete(&id, "outside", false)).unwrap();
+
+    // As another program can do it.
+    take("inside", SnapshotKind::Internal).unwrap();
+    let xml = "<domainsnapshot><name>outside</name></domainsnapshot>";
+    let flags = sys::VIR_DOMAIN_SNAPSHOT_CREATE_DISK_ONLY;
+    vm.0.create_snapshot_xml(xml, flags).unwrap();
+    refused(block_on(snapshots.revert(&id, "inside")), "both");
+    refused(block_on(snapshots.delete(&id, "outside", false)), "both");
+    assert_eq!(block_on(snapshots.list(&id)).unwrap().len(), 2);
+
+    block_on(connection.power(&id, PowerAction::Start)).unwrap();
+    model.wait_for_state(&id, VmState::Running);
+}
+
+/// A boot sector that fills 400 MiB of memory with numbers, which QEMU cannot
+/// leave out when it saves the memory.
+const FILLS_MEMORY: [u8; 88] = [
+    0xfa, 0x31, 0xc0, 0x8e, 0xd8, 0x66, 0x0f, 0x01, 0x16, 0x54, 0x7c, 0x0f, 0x20, 0xc0, 0x0c, 0x01,
+    0x0f, 0x22, 0xc0, 0xea, 0x18, 0x7c, 0x08, 0x00, 0x66, 0xb8, 0x10, 0x00, 0x8e, 0xd8, 0x8e, 0xc0,
+    0xbf, 0x00, 0x00, 0x10, 0x00, 0xb9, 0x00, 0x00, 0x40, 0x06, 0x69, 0xc0, 0x6d, 0x4e, 0xc6, 0x41,
+    0x05, 0x39, 0x30, 0x00, 0x00, 0xab, 0xe2, 0xf2, 0xf4, 0xeb, 0xfd, 0x90, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0x00, 0x00, 0x00, 0x9a, 0xcf, 0x00, 0xff, 0xff, 0x00, 0x00,
+    0x00, 0x92, 0xcf, 0x00, 0x17, 0x00, 0x3c, 0x7c,
+];
+
+#[test]
+#[ignore = "needs QEMU"]
+fn snapshots_tell_how_far_they_are() {
+    for kind in [SnapshotKind::External, SnapshotKind::Internal] {
+        let images = Images::new();
+        let vm = vm_with_qcow2(&images);
+        let id = vm.id();
+        let mut sector = [0; 512];
+        sector[..FILLS_MEMORY.len()].copy_from_slice(&FILLS_MEMORY);
+        sector[510..].copy_from_slice(&[0x55, 0xaa]);
+        let boot = images.0.join("boot.img");
+        std::fs::write(&boot, sector).unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(&boot);
+        file.unwrap().set_len(1 << 20).unwrap();
+        let status = Command::new("qemu-img")
+            .args(["convert", "-f", "raw", "-O", "qcow2"])
+            .arg(&boot)
+            .arg(image_of(&vm, "vda"))
+            .status();
+        assert!(status.unwrap().success());
+        vm.0.set_max_memory(512 << 10).unwrap();
+
+        let (connection, mut model) = connect();
+        block_on(connection.power(&id, PowerAction::Start)).unwrap();
+        model.wait_for_state(&id, VmState::Running);
+        // Until the guest is done with that.
+        let resident = || {
+            let statistics = vm.0.memory_stats(0).unwrap();
+            let mut all = statistics.iter();
+            let found = all.find(|it| it.tag == sys::VIR_DOMAIN_MEMORY_STAT_RSS);
+            found.unwrap().val
+        };
+        let start = Instant::now();
+        while resident() < 420 << 10 {
+            assert!(start.elapsed() < TIMEOUT, "{}", resident());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        let snapshots = connection.snapshots().unwrap();
+        let watch = |work: BoxFuture<'static, Result<(), VcError>>, what: &str| {
+            let work = std::thread::spawn(move || block_on(work));
+            let mut found = Vec::new();
+            while !work.is_finished() {
+                found.extend(block_on(snapshots.progress(&id)).unwrap());
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let result = work.join().unwrap();
+            result.unwrap_or_else(|error| panic!("{}", error.full_text()));
+            eprintln!("{kind:?} {what}: {found:.2?}");
+            assert!(found.iter().all(|it| (0.0..1.0).contains(it)), "{found:?}");
+            // QEMU can use a little less for a moment.
+            let is_steady = found.windows(2).all(|pair| pair[1] > pair[0] - 0.1);
+            assert!(is_steady, "{found:?}");
+            assert!(found.iter().any(|it| (0.1..0.9).contains(it)), "{found:?}");
+            assert_eq!(block_on(snapshots.progress(&id)).unwrap(), None);
+        };
+        let new = NewSnapshot {
+            title: "full".into(),
+            description: None,
+            kind,
+            with_memory: true,
+        };
+        let taking = snapshots.take(&id, new);
+        watch(Box::pin(async { taking.await.map(drop) }), "take");
+        watch(snapshots.revert(&id, "full"), "revert");
+        model.wait_for_state(&id, VmState::Running);
+    }
 }
 
 #[test]

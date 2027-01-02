@@ -38,6 +38,19 @@ pub use xml_view::{VcXmlView, XmlStatus, check_schema};
 
 use crate::library::Status;
 
+/// Call it again from time to time, because without a number between 0 and 1,
+/// this only shows that something happens.
+pub fn show_progress(bar: &gtk::ProgressBar, progress: Option<f64>) {
+    if let Some(fraction) = progress {
+        bar.set_fraction(fraction);
+        let percent = format!("{:.0} %", (fraction * 100.0).floor());
+        bar.set_text(Some(&percent));
+    } else {
+        bar.pulse();
+        bar.set_text(Some(""));
+    }
+}
+
 /// Runs `read` whenever `widget` appears on the screen, and again and again
 /// while it stays there. For things that have no events. Called once, right
 /// after the widget was created.

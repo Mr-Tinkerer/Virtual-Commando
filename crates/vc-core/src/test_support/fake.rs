@@ -13,8 +13,8 @@ use crate::{
     AppMetadata, AuthBroker, Autostart, BoxFuture, Capabilities, Connection, ConsoleKind,
     ConsoleSource, DeletePlan, DeviceActivity, ErrorKind, GuestAddresses, HostInfo, ModelUpdate,
     NewName, NewSnapshot, OpenFd, PowerAction, Provider, ProviderData, ProviderId, RenameFile,
-    Screenshot, Snapshot, SnapshotOps, Time, Uri, VcError, VmFile, VmId, VmState, VmSummary,
-    free_name, renamed_file, snapshot_name,
+    Screenshot, Snapshot, SnapshotChoices, SnapshotKind, SnapshotOps, Time, Uri, VcError, VmFile,
+    VmId, VmState, VmSummary, can_delete_alone, free_name, renamed_file, snapshot_name,
 };
 
 /// A provider without a hypervisor. Tests choose what it can do and change its
@@ -132,6 +132,7 @@ struct HostState {
     deleted: Vec<VmFile>,
     /// Each after its parent.
     snapshots: BTreeMap<VmId, Vec<Snapshot>>,
+    snapshot_choices: SnapshotChoices,
     /// What going back to a snapshot did, oldest first.
     reverts: Vec<String>,
     screenshots: BTreeMap<VmId, Screenshot>,
@@ -269,6 +270,11 @@ impl FakeConnection {
     /// Replaces all of them, as if another program did.
     pub fn set_snapshots(&self, id: &VmId, snapshots: Vec<Snapshot>) {
         self.host.lock().snapshots.insert(id.clone(), snapshots);
+    }
+
+    /// For every VM.
+    pub fn set_snapshot_choices(&self, choices: SnapshotChoices) {
+        self.host.lock().snapshot_choices = choices;
     }
 
     pub fn snapshots_of(&self, id: &VmId) -> Vec<Snapshot> {
@@ -647,25 +653,45 @@ impl SnapshotOps for FakeConnection {
         Box::pin(ready(result))
     }
 
+    fn choices(&self, vm: &VmId) -> BoxFuture<'static, Result<SnapshotChoices, VcError>> {
+        let result = self.check_vm(vm);
+        let choices = self.host.lock().snapshot_choices.clone();
+        Box::pin(ready(result.map(|_| choices)))
+    }
+
+    fn progress(&self, vm: &VmId) -> BoxFuture<'static, Result<Option<f64>, VcError>> {
+        self.save_progress(vm)
+    }
+
     fn take(&self, vm: &VmId, new: NewSnapshot) -> BoxFuture<'static, Result<String, VcError>> {
+        let choices = self.host.lock().snapshot_choices.clone();
         let result = self.change_snapshots(vm, |vm, snapshots| {
             if snapshots.iter().any(|other| other.title == new.title) {
                 return Err(VcError::new(ErrorKind::Conflict, "The name is taken"));
+            }
+            let is_internal = new.kind == SnapshotKind::Internal;
+            if let Some(reason) = choices.why_not(new.kind) {
+                return Err(VcError::new(ErrorKind::InvalidState, reason));
+            }
+            if is_internal && vm.state.is_active() && !new.with_memory {
+                return Err(VcError::new(ErrorKind::InvalidState, "It needs the memory"));
             }
             let current = snapshots.iter().find(|snapshot| snapshot.is_current);
             let parent = current.map(|snapshot| snapshot.name.clone());
             make_current(snapshots, None);
             let is_taken = |name: &str| snapshots.iter().any(|other| other.name == name);
             let name = free_name(snapshot_name(&new.title), is_taken);
+            let has_memory = new.with_memory && vm.state.is_active();
             snapshots.push(Snapshot {
                 name: name.clone(),
                 title: new.title,
                 description: new.description,
                 parent,
                 created: Some(Time::now()),
-                state: Some(vm.state),
-                has_memory: vm.state.is_active(),
-                is_external: false,
+                // Without the memory, it starts again after that.
+                state: Some(if has_memory { vm.state } else { VmState::Off }),
+                has_memory,
+                is_external: !is_internal,
                 is_current: true,
                 memory_size: None,
             });
@@ -702,6 +728,9 @@ impl SnapshotOps for FakeConnection {
             let mut all = snapshots.iter();
             let snapshot = all.find(|other| other.name == name);
             let parent = snapshot.ok_or_else(no_snapshot)?.parent.clone();
+            if !with_children && !can_delete_alone(snapshots, name) {
+                return Err(VcError::new(ErrorKind::InvalidState, "Others need it"));
+            }
             let gone = match with_children {
                 true => family(snapshots, name),
                 false => vec![name.to_owned()],

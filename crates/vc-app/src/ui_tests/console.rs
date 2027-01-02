@@ -112,10 +112,29 @@ fn the_console_shows_how_far_a_suspend_is() {
 
     // The next time starts from the beginning.
     app.host.set_save_progress(None);
-    wait_until(|| !imp.is_reading_save.get());
-    let _saving = vm.mark_busy_with(Work::Saving, "Suspending…".into());
+    let saving = vm.mark_busy_with(Work::Saving, "Suspending…".into());
     settle();
     assert!(has_spinner() && bar().is_none());
+    drop(saving);
+
+    // A snapshot has a bar from the start, even if nobody knows how far it is.
+    app.host.change_vm(&id, |vm| vm.state = VmState::Running);
+    wait_until(|| vm.status() == Status::Running);
+    let taking = vm.mark_busy_with(Work::Snapshot, "Taking a snapshot…".into());
+    settle();
+    assert!(has_text(&console, "Taking a snapshot…"));
+    assert!(bar().is_some() && !has_spinner());
+    assert_eq!(imp.cover_bar.text().as_deref(), Some(""));
+    app.host.set_save_progress(Some(0.3));
+    wait_until(|| imp.cover_bar.text().as_deref() == Some("30 %"));
+    assert_eq!(bar(), Some(0.3));
+    drop(taking);
+    wait_until(|| bar().is_none());
+
+    // The guest goes on while one is deleted, and so does its screen.
+    let _deleting = vm.mark_busy_with(Work::DeletingSnapshot, "Deleting…".into());
+    settle();
+    assert!(!has_text(&console, "Deleting…"));
 }
 
 #[gtk::test]

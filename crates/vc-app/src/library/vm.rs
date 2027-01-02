@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, prelude::*};
 use virtual_commando_core::{
-    ConsoleLogin, GuestAddresses, PowerAction, Snapshot, VcError, VmId, VmSummary,
+    BoxFuture, ConsoleLogin, GuestAddresses, PowerAction, Snapshot, VcError, VmId, VmSummary,
 };
 
 use super::pictures::{self, Kind};
@@ -35,21 +35,33 @@ pub enum Work {
     /// The same, while its memory comes back from there.
     Restoring,
     /// It takes a snapshot, or goes back to one. Meanwhile, its state changes in
-    /// ways that are of no interest to the user.
+    /// ways that are of no interest to the user. The console shows how far that
+    /// is too.
     Snapshot,
+    /// It deletes one. The guest goes on as if nothing happened.
+    DeletingSnapshot,
     /// The guest was asked to shut down or to restart, and may not listen.
     Asking,
     /// The same, and the app starts the VM again after that.
     Restarting,
 }
 
+type Reading = BoxFuture<'static, Result<Option<f64>, VcError>>;
+
 impl Work {
+    /// Whether it can take minutes, and is worth a bar.
+    fn takes_time(self) -> bool {
+        matches!(self, Self::Saving | Self::Snapshot | Self::DeletingSnapshot)
+    }
+
     fn allows(self, action: PowerAction) -> bool {
         match self {
             Self::Exclusive => false,
-            Self::Changing | Self::Saving | Self::Restoring | Self::Snapshot => {
-                action == PowerAction::ForceOff
-            }
+            Self::Changing
+            | Self::Saving
+            | Self::Restoring
+            | Self::Snapshot
+            | Self::DeletingSnapshot => action == PowerAction::ForceOff,
             Self::Asking | Self::Restarting => {
                 matches!(action, PowerAction::ForceOff | PowerAction::ForceReset)
             }
@@ -57,6 +69,8 @@ impl Work {
     }
 }
 
+/// How often the host is asked how far its work is.
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 /// Suspending waits for its picture, but not longer than this.
 const LONGEST_SCREENSHOT: Duration = Duration::from_secs(3);
 
@@ -82,6 +96,8 @@ mod imp {
         /// What the app is doing with it, newest last.
         pub(super) busy: RefCell<Vec<(u32, Work, String)>>,
         pub(super) next_busy: Cell<u32>,
+        /// How much of that is done, if the host knows.
+        pub(super) progress: Cell<Option<f64>>,
         pub(super) runs: Cell<u32>,
         pub(super) reboots: Cell<u32>,
         pub(super) forced_off: Cell<u32>,
@@ -132,6 +148,9 @@ mod imp {
                     // There is another picture of its screen.
                     glib::subclass::Signal::builder("screen-changed").build(),
                     glib::subclass::Signal::builder("snapshots-changed").build(),
+                    // From time to time while it may have some, even if nobody
+                    // knows how much.
+                    glib::subclass::Signal::builder("progress").build(),
                 ]
             })
         }
@@ -237,15 +256,16 @@ impl VcVm {
         self.is_doing(Work::Restarting)
     }
 
-    /// Shows a spinner on it until the result is dropped. Nothing can be done
-    /// with it meanwhile.
     /// Whether changes of its state come from a snapshot. The host tells about
     /// the last of them when the work is already done.
     pub(super) fn is_at_snapshot(&self) -> bool {
         let last = self.imp().snapshot_work.get();
-        self.is_doing(Work::Snapshot) || last.is_some_and(|last| last.elapsed() < LATE_NEWS)
+        let is_busy = self.is_doing(Work::Snapshot) || self.is_doing(Work::DeletingSnapshot);
+        is_busy || last.is_some_and(|last| last.elapsed() < LATE_NEWS)
     }
 
+    /// Shows a spinner on it until the result is dropped. Nothing can be done
+    /// with it meanwhile.
     pub fn mark_busy(&self, text: String) -> BusyGuard {
         self.mark_busy_with(Work::Exclusive, text)
     }
@@ -255,11 +275,69 @@ impl VcVm {
         let id = imp.next_busy.get();
         imp.next_busy.set(id + 1);
         imp.busy.borrow_mut().push((id, work, text));
+        if work.takes_time() {
+            imp.progress.set(None);
+            self.follow_progress(id, work);
+        }
         self.emit_by_name::<()>("changed", &[]);
         BusyGuard {
             vm: self.downgrade(),
             id,
         }
+    }
+
+    /// How much is done of what the app is doing with it, between 0 and 1. `None`
+    /// if nobody knows.
+    pub fn progress(&self) -> Option<f64> {
+        let busy = self.imp().busy.borrow();
+        let has_any = busy.iter().any(|(_, work, _)| work.takes_time());
+        self.imp().progress.get().filter(|_| has_any)
+    }
+
+    /// Asks the host until the work with this number is done.
+    fn follow_progress(&self, id: u32, work: Work) {
+        let vm = self.downgrade();
+        glib::spawn_future_local(async move {
+            loop {
+                let Some(reading) = vm.upgrade().and_then(|vm| vm.read_progress(id, work)) else {
+                    return;
+                };
+                let found = match reading {
+                    Some(reading) => reading.await,
+                    None => Ok(None),
+                };
+                let Some(vm) = vm.upgrade().filter(|vm| vm.has_work(id)) else {
+                    return;
+                };
+                // At the end there are no numbers any more, and the bar stays.
+                if let Ok(Some(new)) = found {
+                    let old = vm.imp().progress.get().unwrap_or(0.0);
+                    vm.imp().progress.set(Some(new.max(old)));
+                }
+                vm.emit_by_name::<()>("progress", &[]);
+                drop(vm);
+                glib::timeout_future(PROGRESS_INTERVAL).await;
+            }
+        });
+    }
+
+    fn has_work(&self, id: u32) -> bool {
+        let busy = self.imp().busy.borrow();
+        busy.iter().any(|(other, ..)| *other == id)
+    }
+
+    /// `None` once the work is done. Without anything to read if the host never
+    /// knows.
+    fn read_progress(&self, id: u32, work: Work) -> Option<Option<Reading>> {
+        let provider = self.connection().and_then(|it| it.provider());
+        self.has_work(id).then(|| {
+            let provider = provider?;
+            match work {
+                Work::Saving => Some(provider.save_progress(&self.id())),
+                Work::Snapshot => Some(provider.snapshots()?.progress(&self.id())),
+                _ => None,
+            }
+        })
     }
 
     /// Changes when it starts or turns off, and when the connection is lost,
@@ -572,7 +650,7 @@ pub struct BusyGuard {
 impl Drop for BusyGuard {
     fn drop(&mut self) {
         if let Some(vm) = self.vm.upgrade() {
-            if vm.is_doing(Work::Snapshot) {
+            if vm.is_doing(Work::Snapshot) || vm.is_doing(Work::DeletingSnapshot) {
                 vm.imp().snapshot_work.set(Some(Instant::now()));
             }
             vm.imp().busy.borrow_mut().retain(|(id, ..)| *id != self.id);

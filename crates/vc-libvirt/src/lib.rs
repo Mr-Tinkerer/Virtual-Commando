@@ -28,6 +28,7 @@ mod options;
 mod outside;
 mod past;
 mod private_names;
+mod process;
 mod provider;
 mod qcow2;
 pub mod qemu_log;

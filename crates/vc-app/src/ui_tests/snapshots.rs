@@ -3,12 +3,12 @@
 
 //! The Snapshots view, and what the user can do there.
 
-use virtual_commando_core::Snapshot;
+use virtual_commando_core::{Snapshot, SnapshotChoices};
 
 use super::screens::screenshot;
 use super::vm_actions::{answer, entries};
 use super::*;
-use crate::library::test_snapshots;
+use crate::library::{Work, test_snapshots};
 use crate::snapshots_page::{SnapshotCard, VcSnapshotsPage};
 use crate::{settings, vm_actions};
 
@@ -193,6 +193,153 @@ fn the_first_snapshot_is_taken_from_the_empty_page() {
     wait_until(|| has_text(&dialog, "There already is a snapshot with this name"));
     answer(&it.app, "cancel");
     assert_eq!(it.on_host().len(), 1);
+}
+
+/// The rows for the type and the memory.
+fn options(it: &Setup) -> (adw::ComboRow, adw::SwitchRow) {
+    fn find<T: IsA<gtk::Widget>>(widget: &gtk::Widget) -> Option<T> {
+        if let Some(found) = widget.downcast_ref() {
+            return Some(T::clone(found));
+        }
+        let mut child = widget.first_child();
+        while let Some(widget) = child {
+            if let Some(found) = find(&widget) {
+                return Some(found);
+            }
+            child = widget.next_sibling();
+        }
+        None
+    }
+    wait_until(|| it.app.dialog().is_some());
+    let dialog = it.app.dialog().expect("the dialog");
+    let dialog = dialog.upcast_ref();
+    (
+        find(dialog).expect("the type"),
+        find(dialog).expect("the memory"),
+    )
+}
+
+#[gtk::test]
+fn a_snapshot_is_external_unless_the_user_or_the_disks_want_another() {
+    let it = open(VmState::Running, &[]);
+    let newest = || it.on_host().pop().expect("a snapshot");
+    let has_taken = |count| wait_until(|| it.on_host().len() == count && it.vm.busy().is_none());
+    it.app.run("vm.take-snapshot");
+    let (kind, memory) = options(&it);
+    let count = |kind: &adw::ComboRow| kind.model().map(|model| model.n_items());
+    assert_eq!((count(&kind), kind.selected()), (Some(2), 0));
+    assert!(memory.is_visible() && memory.is_active());
+    memory.set_active(false);
+    answer(&it.app, "take");
+    has_taken(1);
+    assert!(newest().is_external && !newest().has_memory);
+
+    // Internal ones always have the memory.
+    it.app.run("vm.take-snapshot");
+    let (kind, memory) = options(&it);
+    memory.set_active(false);
+    kind.set_selected(1);
+    assert!(memory.is_active() && !memory.is_sensitive());
+    kind.set_selected(0);
+    assert!(memory.is_sensitive());
+    kind.set_selected(1);
+    answer(&it.app, "take");
+    has_taken(2);
+    assert!(!newest().is_external && newest().has_memory);
+
+    // As with a raw disk.
+    it.app.host.set_snapshot_choices(SnapshotChoices {
+        no_internal: Some("The disk <a> is raw.".into()),
+        ..SnapshotChoices::default()
+    });
+    it.app.run("vm.take-snapshot");
+    let (kind, _) = options(&it);
+    assert_eq!(count(&kind), Some(1));
+    wait_until(|| {
+        it.app
+            .dialog()
+            .is_some_and(|it| has_text(&it, "The disk <a> is raw."))
+    });
+    answer(&it.app, "cancel");
+
+    // The question before a revert has no dialog for that.
+    it.app.host.set_snapshot_choices(SnapshotChoices {
+        no_external: Some("There are internal ones.".into()),
+        ..SnapshotChoices::default()
+    });
+    it.app.run("vm.revert-to-current");
+    answer(&it.app, "take");
+    has_taken(3);
+    wait_until(|| it.app.host.reverts().len() == 1 && it.vm.busy().is_none());
+    assert!(!newest().is_external);
+
+    it.app.host.set_snapshot_choices(SnapshotChoices {
+        no_external: Some("No files.".into()),
+        no_internal: Some("No qcow2.".into()),
+    });
+    it.app.run("vm.take-snapshot");
+    wait_until(|| {
+        it.app
+            .dialog()
+            .is_some_and(|dialog| has_text(&dialog, "No files. No qcow2."))
+    });
+}
+
+#[gtk::test]
+fn the_page_shows_how_far_a_snapshot_is() {
+    let it = open(VmState::Running, &[]);
+    let imp = it.page.imp();
+    assert!(!imp.progress.reveals_child());
+    let taking = it
+        .vm
+        .mark_busy_with(Work::Snapshot, "Taking a snapshot…".into());
+    settle();
+    assert!(imp.progress.reveals_child(), "also on the empty page");
+    wait_until(|| has_text(&*imp.progress, "Taking a snapshot…"));
+    assert_eq!(imp.progress_percent.label(), "");
+    it.app.host.set_save_progress(Some(0.5));
+    wait_until(|| imp.progress_percent.label() == "50 %");
+    drop(taking);
+    wait_until(|| !imp.progress.reveals_child());
+
+    // That starts from the beginning.
+    it.app.host.set_save_progress(None);
+    let reverting = it.vm.mark_busy_with(Work::Snapshot, "Reverting…".into());
+    settle();
+    wait_until(|| has_text(&*imp.progress, "Reverting…"));
+    assert_eq!(imp.progress_percent.label(), "");
+    drop(reverting);
+    let _starting = it.vm.mark_busy("Starting…".into());
+    settle();
+    assert!(!imp.progress.reveals_child());
+}
+
+#[gtk::test]
+fn external_snapshots_go_with_those_that_need_them() {
+    let it = open(VmState::Off, &[]);
+    let mut all = test_snapshots(&TREE);
+    for snapshot in &mut all {
+        snapshot.is_external = true;
+    }
+    it.app.host.set_snapshots(&it.id, all);
+    it.vm.read_snapshots();
+    wait_until(|| it.cards().len() == 5);
+    let question = |name: &str| {
+        it.select(name);
+        it.page.imp().delete.emit_clicked();
+        settle();
+        it.app.dialog().and_downcast::<adw::AlertDialog>().unwrap()
+    };
+    // Its only child is where the VM is.
+    assert!(question("install").has_response("one"));
+    answer(&it.app, "cancel");
+    // Two children, and one that the VM does not use.
+    for name in ["drivers", "update"] {
+        let dialog = question(name);
+        assert!(!dialog.has_response("one"), "{name}");
+        assert!(dialog.has_response("all"));
+        answer(&it.app, "cancel");
+    }
 }
 
 fn entry_rows(widget: &gtk::Widget) -> Vec<adw::EntryRow> {

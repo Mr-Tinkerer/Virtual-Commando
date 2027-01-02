@@ -37,6 +37,8 @@ pub use name::{
 pub use provider::{BoxFuture, Connection, Provider, ProviderId};
 pub use registry::ProviderRegistry;
 pub use screenshot::Screenshot;
-pub use snapshot::{NewSnapshot, Snapshot, SnapshotOps};
+pub use snapshot::{
+    NewSnapshot, Snapshot, SnapshotChoices, SnapshotKind, SnapshotOps, can_delete_alone,
+};
 pub use time::Time;
 pub use uri::Uri;

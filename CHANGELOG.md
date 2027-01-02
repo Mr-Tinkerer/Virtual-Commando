@@ -4,7 +4,7 @@ Every release of Virtual Commando, newest first.
 
 ## Unreleased
 
-- **Snapshots:** Save the state of a VM with Ctrl+M, with its memory if it runs, and go back to it later. The Snapshots page shows all of them as a tree with a picture of the screen for each one, or as a table. Go back to an older one and take another, and a new branch starts, while the old one stays. Before a VM goes back, the app offers to take a snapshot of the state that it is in now. A deleted snapshot can be brought back for five seconds.
+- **Snapshots:** Save the state of a VM with Ctrl+M, and go back to it later. A snapshot is external, in new files next to the disk images, which also works for raw disks, or internal, inside qcow2 images. The memory of a running VM can be left out of an external one. The console and the Snapshots page show how far it is. The Snapshots page shows all of them as a tree with a picture of the screen for each one, or as a table. Go back to an older one and take another, and a new branch starts, while the old one stays. Before a VM goes back, the app offers to take a snapshot of the state that it is in now. A deleted snapshot can be brought back for five seconds.
 - **Screens of VMs:** The cards on Home and the connection pages show what is on the screen of each VM. A VM that is off shows what was last on it, and a suspended one still has its picture after you close the app.
 
 ## 0.2.0 (alpha) - 2027-01-01

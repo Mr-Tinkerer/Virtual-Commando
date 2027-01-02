@@ -297,6 +297,11 @@ This section is the first implementation of the section 3 contract. `LibvirtConn
 
 - **QEMU only takes plain names for snapshots of a running VM.** libvirt makes the ID of a QEMU job out of the name, which has to consist of letters, digits, `-`, `.` and `_`. With a space in it, taking, reverting to or deleting a snapshot fails with "Invalid job ID", but only while the VM runs.
 - **Internal snapshots need every writable disk to be qcow2,** and for a running VM also the NVRAM. Ubuntu's firmware only has raw templates for it, and libvirt refuses to convert them.
+- **Internal and external snapshots destroy each other.** After going back to an internal one, the VM writes to the image that the overlays of external ones are based on. Deleting an external one whose child is internal loses that child, and libvirt 12 sometimes crashes when such a mix is taken apart. So the app only takes the kind that a VM already has, and refuses what would do damage if another program mixed them.
+- **Deleting external snapshots has limits.** libvirt merges the files of one into those of its only child, if the VM uses that, and can't delete a whole branch. So the app deletes a branch one by one, from its end.
+- **External snapshots need disks with different names.** libvirt names a new file after the disk image without its extension. For `a.img` and `a.qcow2` in one folder, it can't go back to a snapshot, even if it was taken with other names.
+- **External snapshots leave out the UEFI settings,** such as the boot order that the guest stored. Going back keeps the ones from now.
+- **Only taking an external snapshot has progress in libvirt** (`virDomainGetJobInfo`). While it takes an internal one, every call about the VM waits, so the app looks at how much the disk images grow, compared to the memory that QEMU uses. Going back starts a new QEMU process, and the app looks at how much memory that has already. This only works on the same computer, and on others the bar has no numbers.
 - **libvirt refuses to take a snapshot of a suspended VM,** and going back to one keeps the old saved state. The app removes that, because its memory doesn't fit to the disks any more.
 - **Going back to a snapshot also brings back the old title, description and metadata of the VM.** The app puts the current ones back, so that its name, folder and notes stay.
 

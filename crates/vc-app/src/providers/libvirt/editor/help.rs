@@ -80,7 +80,9 @@ pub fn bus(bus: &Option<DiskBus>) -> String {
 fn format_text(format: &DiskFormat) -> String {
     match format {
         DiskFormat::Qcow2 => gettext("Grows as it fills up, and can have snapshots."),
-        DiskFormat::Raw => gettext("A plain copy of the disk. Fast, but without snapshots."),
+        DiskFormat::Raw => {
+            gettext("A plain copy of the disk. Fast, but only with external snapshots.")
+        }
         DiskFormat::Vmdk => gettext("The format of VMware."),
         DiskFormat::Vdi => gettext("The format of VirtualBox."),
         DiskFormat::Vpc => {

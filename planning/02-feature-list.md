@@ -248,14 +248,15 @@ The settings dialog looks like Workstation's: a device list on the left, a form 
 
 | Feature | Phase | Source | Notes |
 |---|---|---|---|
-| Take snapshot (internal qcow2), with name and description | P1 | VIRT/WS | |
-| External snapshots (disk overlays), including memory state | P2 | LV/WS | libvirt now supports reverting and deleting external snapshots (10.x+). |
+| Take snapshot (internal qcow2), with name and description | P1 | VIRT/WS | Only if every disk is qcow2. Has the memory if the VM runs. |
+| External snapshots (disk overlays), with or without the memory | P1 | LV/WS | The default, and the only kind for raw disks. libvirt now supports reverting and deleting external snapshots (10.x+). A VM has only one of the two kinds at a time (doc 04 §4.1). |
+| Progress while taking a snapshot or going back to one | P1 | — | In the console and on the Snapshots page. |
 | Snapshot Manager with a visual tree | P1 | WS | Workstation's tree view: thumbnails, "You are here" marker. |
 | Revert to snapshot, delete snapshot, delete with children | P1 | VIRT/WS | |
-| Branching snapshots: revert to any older snapshot, keep working, and take new snapshots from there. They become a new branch in the tree, and the other branches stay intact. | P1 | WS/LV | libvirt keeps parent/child links, so a new snapshot's parent is whatever snapshot you reverted to. Works with internal snapshots from day one. For external snapshots, reverting to an older one creates new overlay files, so each branch has its own disk chain (P2). The tree shows branches side by side, with "You are here" on the active one. |
+| Branching snapshots: revert to any older snapshot, keep working, and take new snapshots from there. They become a new branch in the tree, and the other branches stay intact. | P1 | WS/LV | libvirt keeps parent/child links, so a new snapshot's parent is whatever snapshot you reverted to. Works with internal snapshots from day one. For external snapshots, reverting to an older one creates new overlay files, so each branch has its own disk chain. The tree shows branches side by side, with "You are here" on the active one. |
 | Branch to a new VM: create a linked or full clone from any snapshot | P2 | WS | Workstation's "Clone from snapshot". Lets you run two branches at the same time as separate VMs. |
 | Switch between branches with one click, with a prompt to snapshot unsaved current state first | P1 | WS | Avoids losing work when jumping to another branch. |
-| Disk-only and quiesced snapshots (guest agent freeze) | P2 | LV | |
+| Quiesced snapshots (guest agent freeze) | P2 | LV | For those without the memory. |
 | Edit snapshot name and description | P2 | VIRT | |
 | AutoProtect: scheduled snapshots with retention | P3 | WS | Workstation feature. Runs from the app or a small systemd timer. |
 

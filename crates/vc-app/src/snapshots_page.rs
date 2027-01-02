@@ -21,11 +21,11 @@ use virtual_commando_core::{Snapshot, VmState};
 pub use self::card::SnapshotCard;
 use self::layout::layout;
 use self::tree::{VcSnapshotTree, ZOOM};
-use crate::library::{Status, VcVm, below, watch};
+use crate::library::{Status, VcVm, Work, below, watch};
 use crate::logging::steps::{self, N_, Step};
 use crate::logging::view::local_time;
 use crate::main_view::VcMainView;
-use crate::widgets::{table::Table, while_mapped};
+use crate::widgets::{show_progress, table::Table, while_mapped};
 use crate::{format, settings, snapshot_actions};
 
 /// There are no events for snapshots, and other programs can change them too.
@@ -37,6 +37,14 @@ mod imp {
     #[derive(Default, CompositeTemplate)]
     #[template(resource = "/io/github/Mr_Tinkerer/VirtualCommando/snapshots-page.ui")]
     pub struct VcSnapshotsPage {
+        #[template_child]
+        pub progress: TemplateChild<gtk::Revealer>,
+        #[template_child]
+        pub progress_text: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub progress_bar: TemplateChild<gtk::ProgressBar>,
+        #[template_child]
+        pub progress_percent: TemplateChild<gtk::Label>,
         #[template_child]
         pub stack: TemplateChild<gtk::Stack>,
         #[template_child]
@@ -204,6 +212,7 @@ impl VcSnapshotsPage {
         for signal in ["changed", "snapshots-changed"] {
             watch(vm, signal, self, Self::update);
         }
+        watch(vm, "progress", self, Self::update_progress);
         if let Some(connection) = vm.connection() {
             watch(&connection, "changed", self, Self::update);
         }
@@ -422,7 +431,24 @@ impl VcSnapshotsPage {
         self.update_panel();
     }
 
+    fn update_progress(&self) {
+        let imp = self.imp();
+        let vm = self.vm();
+        let works = [Work::Snapshot, Work::DeletingSnapshot];
+        let text = vm
+            .busy()
+            .filter(|_| works.into_iter().any(|work| vm.is_doing(work)));
+        imp.progress.set_reveal_child(text.is_some());
+        if let Some(text) = text {
+            imp.progress_text.set_label(&text);
+            show_progress(&imp.progress_bar, vm.progress());
+            let percent = imp.progress_bar.text().unwrap_or_default();
+            imp.progress_percent.set_label(&percent);
+        }
+    }
+
     fn update(&self) {
+        self.update_progress();
         let imp = self.imp();
         let vm = self.vm();
         let Some(all) = vm.snapshots() else {

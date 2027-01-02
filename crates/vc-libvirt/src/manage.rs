@@ -176,7 +176,7 @@ pub fn save_progress(connect: &Connect, id: &VmId) -> Result<Option<f64>, VcErro
 }
 
 /// Never quite 1, because QEMU still has to finish the file then.
-fn fraction(total: Option<u64>, remaining: Option<u64>) -> Option<f64> {
+pub fn fraction(total: Option<u64>, remaining: Option<u64>) -> Option<f64> {
     let (total, remaining) = (total.filter(|total| *total > 0)?, remaining?);
     Some((1.0 - remaining as f64 / total as f64).clamp(0.0, 0.99))
 }

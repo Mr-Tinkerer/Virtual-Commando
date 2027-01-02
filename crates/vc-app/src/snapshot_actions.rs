@@ -11,7 +11,9 @@ use std::time::Duration;
 use adw::prelude::*;
 use gettextrs::{gettext, ngettext};
 use gtk::glib;
-use virtual_commando_core::{NewSnapshot, Snapshot, VcError};
+use virtual_commando_core::{
+    ErrorKind, NewSnapshot, Snapshot, SnapshotChoices, SnapshotKind, VcError, can_delete_alone,
+};
 
 use crate::detached::Place;
 use crate::library::{Deletion, Status, VcVm, Work, below};
@@ -65,13 +67,137 @@ fn free_name(taken: &[Snapshot], name: impl Fn(usize) -> String) -> String {
         .expect("there are enough numbers")
 }
 
-/// Asks for a name and a description.
+async fn read_choices(vm: &VcVm) -> Result<SnapshotChoices, VcError> {
+    let provider = vm.connection().and_then(|connection| connection.provider());
+    let provider = provider.ok_or_else(VcError::connection_lost)?;
+    let operations = provider.snapshots().ok_or_else(VcError::unsupported)?;
+    operations.choices(&vm.id()).await
+}
+
+/// What the dialog has for the kind and the memory.
+#[derive(Clone)]
+struct Options {
+    kind: adw::ComboRow,
+    memory: adw::SwitchRow,
+    choices: Rc<SnapshotChoices>,
+}
+
+/// Those that are possible, with the best one first.
+fn kinds(choices: &SnapshotChoices) -> impl Iterator<Item = SnapshotKind> {
+    let kinds = [SnapshotKind::External, SnapshotKind::Internal].into_iter();
+    kinds.filter(|kind| choices.why_not(*kind).is_none())
+}
+
+impl Options {
+    fn new(choices: SnapshotChoices, is_on: bool) -> Self {
+        // A single one cannot be changed, but its reason can still be read.
+        let names = kinds(&choices).map(|kind| match kind {
+            SnapshotKind::External => gettext("External"),
+            SnapshotKind::Internal => gettext("Internal"),
+        });
+        let names: Vec<_> = names.collect();
+        let names: Vec<_> = names.iter().map(String::as_str).collect();
+        let options = Self {
+            kind: adw::ComboRow::builder()
+                .title(gettext("Type"))
+                .model(&gtk::StringList::new(&names))
+                .subtitle_lines(0)
+                .build(),
+            memory: adw::SwitchRow::builder()
+                .title(gettext("Save the Memory"))
+                .active(true)
+                .visible(is_on)
+                .subtitle_lines(0)
+                .build(),
+            choices: Rc::new(choices),
+        };
+        options.update();
+        // Weak, because the rows would keep themselves alive.
+        let (memory, choices) = (options.memory.downgrade(), Rc::clone(&options.choices));
+        options.kind.connect_selected_notify(move |kind| {
+            if let Some(memory) = memory.upgrade() {
+                let (kind, choices) = (kind.clone(), Rc::clone(&choices));
+                let options = Self {
+                    kind,
+                    memory,
+                    choices,
+                };
+                options.update();
+            }
+        });
+        let (kind, choices) = (options.kind.downgrade(), Rc::clone(&options.choices));
+        options.memory.connect_active_notify(move |memory| {
+            if let Some(kind) = kind.upgrade() {
+                let (memory, choices) = (memory.clone(), Rc::clone(&choices));
+                let options = Self {
+                    kind,
+                    memory,
+                    choices,
+                };
+                options.update();
+            }
+        });
+        options
+    }
+
+    fn kind(&self) -> SnapshotKind {
+        let index = self.kind.selected() as usize;
+        kinds(&self.choices).nth(index).unwrap_or_default()
+    }
+
+    fn update(&self) {
+        let is_internal = self.kind() == SnapshotKind::Internal;
+        let about = if is_internal {
+            gettext("Kept inside the disk images.")
+        } else {
+            gettext("Kept in new files next to the disk images.")
+        };
+        self.kind.set_subtitle(&about);
+        if is_internal {
+            self.memory.set_active(true);
+        }
+        self.memory.set_sensitive(!is_internal);
+        self.memory.set_subtitle(&if is_internal {
+            gettext("Internal snapshots of a running virtual machine always have it.")
+        } else if self.memory.is_active() {
+            gettext("It goes on right from here later. It stops while the memory is saved.")
+        } else {
+            gettext("Faster, but it is off after going back, and starts as after a power cut.")
+        });
+    }
+}
+
+/// Asks what to call it, and what goes in there.
 pub fn ask_to_take(view: &VcMainView, vm: &VcVm) {
+    let (place, vm) = (Place::new(view), vm.clone());
+    steps::spawn(async move {
+        // What is as good as gone must not limit the choice.
+        finish_deletion(&place, &vm).await;
+        let choices = read_choices(&vm).await;
+        let Some(view) = place.view(&vm) else { return };
+        let why_not = match choices {
+            Ok(choices) if choices.preferred().is_some() => {
+                return show_take_dialog(&view, &vm, choices);
+            }
+            Ok(choices) => VcError::new(
+                ErrorKind::InvalidState,
+                [choices.no_external, choices.no_internal]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ),
+            Err(error) => error,
+        };
+        let heading = gettext("Could Not Take a Snapshot of “{vm}”");
+        show_error(&place, &vm, &heading, "", &why_not);
+    });
+}
+
+fn show_take_dialog(view: &VcMainView, vm: &VcVm, choices: SnapshotChoices) {
     let is_on = vm.with(|vm| vm.state.is_active());
     let body = if is_on {
-        gettext(
-            "Saves the disks and the memory of “{vm}”, so that it can go on right from here later. It stops for a moment meanwhile.",
-        )
+        gettext("Saves the state that “{vm}” is in now, so that you can go back to it later.")
     } else {
         gettext("Saves the disks of “{vm}”, so that you can go back to them later.")
     };
@@ -80,6 +206,7 @@ pub fn ask_to_take(view: &VcMainView, vm: &VcVm) {
         .body(body.replace("{vm}", &vm.display_name()))
         .close_response("cancel")
         .default_response("take")
+        .prefer_wide_layout(true)
         .build();
     dialog.add_response("cancel", &gettext("_Cancel"));
     dialog.add_response("take", &gettext("_Take Snapshot"));
@@ -105,6 +232,17 @@ pub fn ask_to_take(view: &VcMainView, vm: &VcVm) {
         .build();
     list.append(&name);
     list.append(&description);
+    let why_one = choices.no_external.clone().or(choices.no_internal.clone());
+    let why_one = gtk::Label::builder()
+        .visible(why_one.is_some())
+        .label(why_one.unwrap_or_default())
+        .xalign(0.0)
+        .wrap(true)
+        .css_classes(["dimmed", "caption"])
+        .build();
+    let options = Options::new(choices, is_on);
+    list.append(&options.kind);
+    list.append(&options.memory);
     let problem = gtk::Label::builder()
         .xalign(0.0)
         .wrap(true)
@@ -117,6 +255,7 @@ pub fn ask_to_take(view: &VcMainView, vm: &VcVm) {
         .build();
     content.append(&list);
     content.append(&problem);
+    content.append(&why_one);
     dialog.set_extra_child(Some(&content));
     AdwDialogExt::set_focus(&dialog, Some(&name));
     name.connect_changed(glib::clone!(
@@ -152,6 +291,8 @@ pub fn ask_to_take(view: &VcMainView, vm: &VcVm) {
             let new = NewSnapshot {
                 title: name.text().trim().into(),
                 description: Some(text.trim().to_owned()).filter(|text| !text.is_empty()),
+                kind: options.kind(),
+                with_memory: options.memory.is_active(),
             };
             step("snapshot.take", N_("Take a snapshot"), &vm, &new.title).run(|| {
                 if can_take(&vm) && vm.runs() == runs {
@@ -324,9 +465,13 @@ pub fn ask_to_revert(view: &VcMainView, vm: &VcVm, snapshot: &Snapshot) {
             });
             tracing::info!("taking a snapshot first");
             steps::spawn(async move {
+                finish_deletion(&place, &vm).await;
+                let choices = read_choices(&vm).await.unwrap_or_default();
                 let new = NewSnapshot {
                     title: new,
                     description: None,
+                    kind: choices.preferred().unwrap_or_default(),
+                    with_memory: true,
                 };
                 if take(place.clone(), vm.clone(), new).await {
                     revert(place, vm, snapshot).await;
@@ -392,11 +537,20 @@ pub fn ask_to_delete(view: &VcMainView, vm: &VcVm, snapshot: &Snapshot) {
         return step("snapshot.delete", N_("Delete a snapshot"), vm, &title)
             .run(|| delete(view, vm, &snapshot, false));
     }
-    let body = ngettext(
-        "{n} snapshot is based on it. It can stay, or go too. The virtual machine itself does not change.",
-        "{n} snapshots are based on it. They can stay, or go too. The virtual machine itself does not change.",
-        count,
-    );
+    let can_go_alone = can_delete_alone(&all, &snapshot.name);
+    let body = if can_go_alone {
+        ngettext(
+            "{n} snapshot is based on it. It can stay, or go too. The virtual machine itself does not change.",
+            "{n} snapshots are based on it. They can stay, or go too. The virtual machine itself does not change.",
+            count,
+        )
+    } else {
+        ngettext(
+            "{n} snapshot needs its files, and has to go too. The virtual machine itself does not change.",
+            "{n} snapshots need its files, and have to go too. The virtual machine itself does not change.",
+            count,
+        )
+    };
     let dialog = adw::AlertDialog::builder()
         .heading(gettext("Delete Snapshot “{name}”?").replace("{name}", &title))
         .body(body.replace("{n}", &count.to_string()))
@@ -409,9 +563,10 @@ pub fn ask_to_delete(view: &VcMainView, vm: &VcVm, snapshot: &Snapshot) {
         "all",
         &gettext("Delete _All {n}").replace("{n}", &(count + 1).to_string()),
     );
-    dialog.add_response("one", &gettext("Delete Only _This One"));
-    for answer in ["all", "one"] {
-        dialog.set_response_appearance(answer, adw::ResponseAppearance::Destructive);
+    dialog.set_response_appearance("all", adw::ResponseAppearance::Destructive);
+    if can_go_alone {
+        dialog.add_response("one", &gettext("Delete Only _This One"));
+        dialog.set_response_appearance("one", adw::ResponseAppearance::Destructive);
     }
     let answers = glib::clone!(
         #[weak]
@@ -509,7 +664,7 @@ async fn delete_now(place: &Place, vm: &VcVm, deletion: Deletion) {
     });
     let result = match work {
         Some(work) => {
-            let busy = vm.mark_busy_with(Work::Snapshot, gettext("Deleting a snapshot…"));
+            let busy = vm.mark_busy_with(Work::DeletingSnapshot, gettext("Deleting a snapshot…"));
             let result = work.await;
             vm.read_snapshots_now().await;
             drop(busy);

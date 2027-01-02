@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{FileExt, MetadataExt};
 
 use virt::connect::Connect;
 use virt::error::Error;
@@ -40,7 +40,18 @@ pub fn file_size(connect: &Connect, path: &str) -> Option<u64> {
     Some(volume.info().ok()?.allocation)
 }
 
-fn is_local(connect: &Connect) -> bool {
+/// The same without the holes in it, which grows as QEMU writes to it.
+pub fn allocated(connect: &Connect, path: &str) -> Option<u64> {
+    if is_local(connect)
+        && let Ok(metadata) = std::fs::metadata(path)
+    {
+        return Some(metadata.blocks() * 512);
+    }
+    let volume = connect.lookup_storage_vol_by_path(path).ok()?;
+    Some(volume.info().ok()?.allocation)
+}
+
+pub fn is_local(connect: &Connect) -> bool {
     connect.uri().is_ok_and(|uri| uri.contains(":///"))
 }
 

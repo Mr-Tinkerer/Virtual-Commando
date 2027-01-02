@@ -13,8 +13,8 @@ use super::{TIMEOUT, block_on, recv_within};
 use crate::job::{JobHandle, JobUpdate};
 use crate::{
     AppMetadata, AuthBroker, Autostart, Connection, ConsoleKind, ErrorKind, ModelUpdate, NewName,
-    NewSnapshot, PowerAction, Provider, Snapshot, Time, Uri, VmId, VmState, VmSummary,
-    internal_name,
+    NewSnapshot, PowerAction, Provider, Snapshot, SnapshotKind, SnapshotOps, Time, Uri, VmId,
+    VmState, VmSummary, internal_name,
 };
 
 /// Runs every check. It starts, stops and pauses the VM called `vm_name`, and
@@ -270,7 +270,7 @@ fn check_rename(connection: &Arc<dyn Connection>, model: &mut Model, vm: &VmId) 
     }
 }
 
-/// Makes two branches below one snapshot, and removes all of them again.
+/// Tries every kind of snapshot that the VM can have.
 fn check_snapshots(connection: &Arc<dyn Connection>, model: &mut Model, vm: &VmId) {
     let can = connection.capabilities().snapshots;
     let Some(operations) = connection.snapshots() else {
@@ -278,11 +278,33 @@ fn check_snapshots(connection: &Arc<dyn Connection>, model: &mut Model, vm: &VmI
         return;
     };
     let branches = can.expect("it says that it has no snapshots").branches;
+    let error = block_on(operations.revert(vm, "no such snapshot")).expect_err("went back");
+    assert_eq!(error.kind(), ErrorKind::NotFound, "{error:?}");
+    for kind in [SnapshotKind::External, SnapshotKind::Internal] {
+        let choices = block_on(operations.choices(vm)).expect("no choices");
+        match choices.why_not(kind) {
+            Some(reason) => assert!(!reason.is_empty()),
+            None => check_snapshot_tree(operations, branches, kind, connection, model, vm),
+        }
+    }
+}
+
+/// Makes two branches below one snapshot, and removes all of them again.
+fn check_snapshot_tree(
+    operations: &dyn SnapshotOps,
+    branches: bool,
+    kind: SnapshotKind,
+    connection: &Arc<dyn Connection>,
+    model: &mut Model,
+    vm: &VmId,
+) {
     let list = || block_on(operations.list(vm)).expect("could not list the snapshots");
     let take = |title: &str| {
         let new = NewSnapshot {
             title: title.into(),
             description: Some(format!("About <{title}>")),
+            kind,
+            with_memory: true,
         };
         block_on(operations.take(vm, new))
     };
@@ -294,8 +316,6 @@ fn check_snapshots(connection: &Arc<dyn Connection>, model: &mut Model, vm: &VmI
         (name.to_owned(), parent.map(str::to_owned), is_current)
     };
     assert_eq!(list(), [], "the test VM must have no snapshots");
-    let error = block_on(operations.revert(vm, "no such snapshot")).expect_err("went back");
-    assert_eq!(error.kind(), ErrorKind::NotFound, "{error:?}");
 
     let was = model.vms[vm].clone();
     let one = take("vc one").expect("could not take a snapshot");
@@ -307,6 +327,7 @@ fn check_snapshots(connection: &Arc<dyn Connection>, model: &mut Model, vm: &VmI
     assert!(age.abs() < 24 * 3600 * 1000, "{first:?}");
     assert_eq!(first.state, Some(was.state));
     assert_eq!(first.has_memory, was.state.is_active());
+    assert_eq!(first.is_external, kind == SnapshotKind::External);
     let error = take("vc one").expect_err("the name is taken");
     assert_eq!(error.kind(), ErrorKind::Conflict, "{error:?}");
     let config = block_on(operations.raw_config(vm, &one)).expect("no definition");
