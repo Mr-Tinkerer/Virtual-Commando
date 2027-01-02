@@ -71,7 +71,7 @@ fn a_new_vm_goes_through_all_pages() {
     let (dialog, imp) = (&wizard.dialog, wizard.dialog.imp());
     wait_until(|| !imp.systems.borrow().is_empty());
     assert!(!imp.next_button.is_sensitive());
-    assert!(!imp.detected_row.is_visible());
+    assert_eq!(imp.os_row.title(), "Choose the operating system");
 
     imp.image_row.set_text("/there/is/no.iso");
     wait_until(|| !imp.is_checking.get());
@@ -80,15 +80,23 @@ fn a_new_vm_goes_through_all_pages() {
 
     wizard.pick();
     assert!(!imp.problem_row.is_visible());
-    assert!(imp.detected_row.is_visible());
-    wizard.next();
-    assert_eq!(dialog.page(), 1);
+    assert_eq!(imp.os_row.title(), "Operating System Not Recognized");
 
-    let systems = Arc::clone(&imp.systems.borrow());
     let windows = "http://microsoft.com/win/11";
-    let index = systems.iter().position(|os| os.id == windows).unwrap();
-    imp.os_choice.set_selected(index as u32 + 1);
-    assert_eq!(imp.os_row.title(), "Windows 11");
+    let row = imp.os_row.imp();
+    imp.os_row.open();
+    wait_until(|| row.popover.is_mapped());
+    assert!(imp.os_row.n_found() > 500);
+    let list = row.popover.child().unwrap();
+    wait_until(|| list.width() > 0);
+    let width = list.width();
+    assert!(width > imp.os_row.width() - 40, "{width}");
+    row.search.set_text("no such system");
+    assert_eq!(imp.os_row.n_found(), 0);
+    row.search.set_text("win11");
+    row.search.emit_by_name::<()>("activate", &[]);
+    wait_until(|| !row.popover.is_mapped());
+    assert_eq!(imp.os_row.title(), "Chosen: Windows 11");
     wizard.next();
     assert_eq!(imp.name_row.text(), "Windows 11");
 
@@ -103,10 +111,10 @@ fn a_new_vm_goes_through_all_pages() {
     // The other choices stay when the user goes back.
     imp.back_button.emit_clicked();
     settle();
-    assert_eq!(dialog.page(), 1);
+    assert_eq!(dialog.page(), 0);
     wizard.next();
     wizard.next();
-    assert_eq!(dialog.page(), 3);
+    assert_eq!(dialog.page(), 2);
     assert!(imp.sum_disk.subtitle().unwrap().starts_with("32 GiB qcow2"));
 
     imp.start_switch.set_active(false);
@@ -142,7 +150,6 @@ fn the_hardware_can_be_changed_before_the_vm_exists() {
     let wizard = Wizard::new("custom.iso");
     let imp = wizard.dialog.imp();
     wizard.pick();
-    wizard.next();
     wizard.next();
     imp.name_row.set_text("custom");
     imp.customize_row.set_active(true);
@@ -195,7 +202,6 @@ fn a_network_that_is_off_starts_with_the_vm() {
     let wizard = Wizard::on(host, "offline.iso");
     let imp = wizard.dialog.imp();
     wizard.pick();
-    wizard.next();
     wizard.next();
     assert_eq!(
         imp.network_row.subtitle().as_deref(),

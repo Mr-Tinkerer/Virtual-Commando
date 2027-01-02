@@ -69,31 +69,25 @@ The app is called **Virtual Commando** (decided). The crate is `virtual-commando
 
 - **VM icons** use the guest OS's real logo (Windows, Fedora, Ubuntu, Debian, Arch, Kali, Alpine, …) once the user has downloaded the logos, picked from the OS that libosinfo or the guest agent detected. Until then, Windows VMs have a neutral window tile, as in the mockups. For other systems, or if the OS can't be detected, the icon is a colored rounded tile with the first letter of the VM name (see `legacy-app` in the mockups). Users can replace any VM's icon (section 3.4).
   - **No OS logo ships with the app** (decided 2026-12-31). That covers the packages and the app data in the repository and the release tarball, and also logos whose license would allow it, such as Debian's. The app has only the addresses of the logos. The letter tile, the window tile and the generic icons are our own artwork and do ship.
-  - **Logos come from [Dashboard Icons](https://github.com/homarr-labs/dashboard-icons) first, then from the project's own site** (decided 2026-12-31). Dashboard Icons is a community collection under Apache-2.0. Its address is `https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/svg/<name>.svg`, the CDN that its README recommends, or `png/<name>.png` where there is no SVG. An OS that isn't in the collection gets its logo from its project's site.
+  - **Every OS in libosinfo has a logo** (decided 2027-01-02), and none has a white background. They come from [Dashboard Icons](https://github.com/homarr-labs/dashboard-icons) first, then from wherever there is a modern one that looks good in both styles. `vc-app/src/os_logos/list.rs` has all addresses, and a test that no OS is missing.
 
-    | OS | Name in the collection |
+    | Source | For |
     |---|---|
-    | Windows 11, Windows 10 | `windows-11`, `windows-10` |
-    | Windows 7, Vista, XP, 98 | `windows-7`, `windows-vista`, `windows-xp`, `windows-98` (PNG only) |
-    | Windows 95 | `windows-95` |
-    | Windows Server and any other Windows | `microsoft-windows` |
-    | Fedora, CentOS, Red Hat Enterprise Linux | `fedora`, `centos`, `redhat-linux` |
-    | Rocky Linux, AlmaLinux, Oracle Linux | `rocky-linux`, `alma-linux`, `oracle` |
-    | Ubuntu, Debian, Linux Mint, Zorin OS, Kali Linux | `ubuntu-linux`, `debian-linux`, `linux-mint`, `zorin-linux`, `kali-linux` |
-    | Arch Linux, Manjaro, EndeavourOS, CachyOS, Garuda | `arch-linux`, `manjaro-linux`, `endeavouros-linux`, `cachyos-linux`, `garuda-linux` |
-    | Alpine, openSUSE, Gentoo, NixOS, Void Linux, Solus, Haiku | `alpine-linux`, `opensuse`, `gentoo-linux`, `nixos`, `void-linux`, `solus`, `haiku` |
+    | [Dashboard Icons](https://github.com/homarr-labs/dashboard-icons) (Apache-2.0), through the CDN that its README recommends | Most systems, and all versions of Windows |
+    | [Papirus](https://github.com/PapirusDevelopmentTeam/papirus-icon-theme) (GPL-3.0), from GitHub, because the CDN refuses projects of its size | Linux Mint, Pop!_OS, OpenBSD, NetBSD, ALT Linux, Hyperbola, PureOS, SmartOS, macOS, MS-DOS |
+    | [Quickemu Icons](https://github.com/quickemu-project/quickemu-icons) (MIT) | Alpine, Void Linux, CentOS Stream, DragonFly BSD, FreeDOS |
+    | [Font Logos](https://github.com/Lukas-W/font-logos) (public domain) | Debian, Slackware, elementary OS, Mageia, Mandriva, Trisquel, GNU Guix, GNOME, OmniOS |
+    | [selfh.st Icons](https://github.com/selfhst/icons) (CC-BY-4.0) | openSUSE Leap and Tumbleweed, Univention |
+    | [Simple Icons](https://simpleicons.org) (CC0) | SUSE Linux Enterprise |
+    | [Operating System Logos](https://github.com/ngeenx/operating-system-logos) (MIT) | Solaris, old versions of Red Hat Linux |
+    | The project itself | FreeBSD, Circle Linux, Clear Linux, OpenIndiana |
+    | [Wikimedia Commons](https://commons.wikimedia.org) | Scientific Linux, NetWare. In one of the sizes that Wikimedia asks programs to use. |
 
-    All names were checked on 2027-01-01. The logos are readable at 16 px, except `windows-98`, which has text in it. The logos of Debian, Alpine, Void Linux, Windows 98 and Windows 95 are too dark for the dark style, so they have a white plate behind them, in both styles.
+    - **Logos that only come in black** get a color of their project, because black cannot be seen in the dark style. Windows 95 and 3.1 have a second file for the dark style.
+    - **The penguin of Linux** stands for the generic systems of libosinfo, and for Anolis OS, Asianux, CirrOS, EuroLinux, Freenix and MIRACLE LINUX, because no logo of them was found that can be downloaded and has no white background.
+    - All addresses were checked on 2027-01-02. A new address for a logo also needs a new name, or else the old file stays.
 
-    | Not in the collection | Where to get it |
-    |---|---|
-    | FreeBSD | `https://www.freebsd.org/favicon.svg`, the round logo without text. The pictures on the [FreeBSD Foundation's logo page](https://freebsdfoundation.org/about/project/) all have text. |
-    | NetBSD | `https://www.netbsd.org/images/NetBSD-tb.png`, from its [logo page](https://www.netbsd.org/gallery/logos.html) |
-    | OpenBSD | `https://www.openbsd.org/favicon.ico`, its fish in 32 px. The app stores it as a PNG. Its [artwork page](https://www.openbsd.org/artwork.html) only has whole pictures. |
-    | Pop!_OS | [`Pop!_OS_Icon.svg` on Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Pop!_OS_Icon.svg), because its product page has no logo. The file is at `https://upload.wikimedia.org/wikipedia/commons/4/46/Pop!_OS_Icon.svg`. Commons lists it as too simple for copyright, and as a trademark. |
-    | Any other | Its project's site. Letter tile until it is on the list. |
-
-  - **Trademark policies don't decide which logos are on the list** (decided 2026-12-31). The logos are trademarks of their owners, and Dashboard Icons' license doesn't cover that. Canonical, OffSec, Fedora and Microsoft ask for permission for many uses. The app shows each logo unmodified, only to say which system a VM runs, and Credits (section 3.14) says so. The list is a single file, so that a logo can be taken out easily.
+  - **Trademark policies don't decide which logos are on the list** (decided 2026-12-31). The logos are trademarks of their owners, and the licenses of the collections don't cover that. Canonical, OffSec, Fedora and Microsoft ask for permission for many uses. The app shows each logo only to say which system a VM runs, and Credits (section 3.14) says so. The list is a single file, so that a logo can be taken out easily.
   - **The first-run page asks for it** (section 3.11, mockup 11). The "OS logos" row has a **Download** button. One click fetches all logos in the table, with no dialog and no list to choose from. While it runs, the button is a spinner. Afterwards the row says "Downloaded" with the names, and every VM icon changes at once.
   - **It is never automatic.** The app doesn't contact the CDN or any project's site before the click. Continue without a download is fine, and the VMs keep their tiles. The app doesn't ask again.
   - **Users who finished the first run in an older version** see the page once more, because they were never asked.
@@ -142,7 +136,8 @@ Selecting a connection row in the sidebar (for example "This Computer") opens th
 - **No VMs:** the same layout as Home's "No Virtual Machines Yet" screen, but headed with the connection's name and URI (for example "User VMs", `qemu:///session`) so it's clear which connection is empty. It has two tiles, Create a Virtual Machine and Import a VM, both aimed at this connection, plus a one-line note about the connection when useful (for session VMs: no password prompt, no bridged networking).
 
   ![Empty connection](mockups/01d-connection-empty.png)
-- The header shows the connection name and URI, the VM count, a New VM button (creates the VM on this connection), and the grid/list toggle.
+- The header shows the connection name and URI, the VM count, and the grid/list toggle.
+- **New VM** is at the end of the heading "Virtual Machines" above the cards or the list, also on Home. Here it creates the VM on this connection.
 
 ### 3.2 VM tab · Console
 
@@ -243,10 +238,10 @@ For a VM that is shut off, the performance column is replaced by "Last run" info
 ![Resources](mockups/05-new-vm-resources.png)
 ![Summary](mockups/05b-new-vm-summary.png)
 
-An `AdwDialog` with an `AdwNavigationView` inside, four pages: **Install source → Operating system → Resources → Summary**. A step indicator at the top shows where you are. Back/Next live in the header bar, always in the same place on every page.
+An `AdwDialog` with an `AdwNavigationView` inside, three pages: **Install source → Resources → Summary** (decided 2027-01-02; the mockups still have a page of its own for the operating system). A step indicator at the top shows where you are. Back/Next live in the header bar, always in the same place on every page.
 
-1. **Install source:** local ISO, download an OS (P3), cloud image (P2), existing disk image, network install (P2). Picking an ISO runs libosinfo detection right away and shows the result with its recommended resources. "Change" lets you pick the OS by hand if detection fails.
-2. **Operating system:** confirms the detected OS (with a dropdown to correct it) and holds the unattended install settings. Windows asks for user, password, computer name, language, keyboard, time zone and an optional product key. Linux asks for user, password, hostname, SSH public key, time zone and keyboard. Whether unattended install is offered comes from libosinfo's install scripts for that exact media: if there's no script (for example a Fedora Workstation **Live** ISO), the whole section is greyed out, the switch is off, and a note explains why and suggests media that does support it (Server/Everything ISO or a cloud image).
+1. **Install source:** local ISO, download an OS (P3), cloud image (P2), existing disk image, network install (P2). Picking an ISO runs libosinfo detection right away and shows the result with its recommended resources. The row with the result is also the list to pick another OS. It is as wide as the row, has the logo of each OS, and finds them by short names too, such as "win11", "rhel 9" or "arch". It can be used before there is an image.
+2. **Unattended install** (P3) gets a page of its own when it comes. Windows asks for user, password, computer name, language, keyboard, time zone and an optional product key. Linux asks for user, password, hostname, SSH public key, time zone and keyboard. Whether unattended install is offered comes from libosinfo's install scripts for that exact media: if there's no script (for example a Fedora Workstation **Live** ISO), the whole section is greyed out, the switch is off, and a note explains why and suggests media that does support it (Server/Everything ISO or a cloud image).
 3. **Resources:** name, vCPUs, memory (slider plus spin button), disk size and pool, network preset (NAT / Bridged / Host-only / Custom, the Workstation names), firmware, TPM, the Windows-only VirtIO drivers row, and, in its own group at the bottom, the **Customize hardware before install** switch, which opens the full hardware editor before first boot. Defaults come from libosinfo and domain capabilities, so most people just press Next.
 4. **Summary:** everything grouped by step with "Edit" buttons back to each page, the same "Customize hardware before install" switch as step 3 in its own group (the two stay in sync), and a "Start the VM and open its console" switch.
 

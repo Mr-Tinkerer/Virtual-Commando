@@ -75,6 +75,7 @@ crates/vc-app/src/providers/libvirt/editor/xml.rs
 crates/vc-app/src/providers/libvirt/mod.rs
 crates/vc-app/src/providers/libvirt/new_vm/draft.rs
 crates/vc-app/src/providers/libvirt/new_vm/mod.rs
+crates/vc-app/src/providers/libvirt/new_vm/os_row.rs
 crates/vc-app/src/providers/libvirt/new_vm/pages.rs
 crates/vc-app/src/providers/libvirt/objects/mod.rs
 crates/vc-app/src/providers/libvirt/objects/network_changes.rs

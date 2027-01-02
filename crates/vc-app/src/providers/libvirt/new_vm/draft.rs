@@ -108,18 +108,24 @@ impl Draft {
         if *old == image {
             return;
         }
+        // Without an image, the user has chosen the system for the next one.
+        let is_other = old.is_some();
         *old = image;
-        if self.source == Source::Media {
+        if self.source == Source::Media && is_other {
             self.detected = None;
             self.detected_os = None;
             self.chosen_os = None;
         }
     }
 
-    /// `systems` are all that libosinfo knows.
+    /// What is on the image counts more than what the user chose before picking
+    /// it. `systems` are all that libosinfo knows.
     pub fn set_detected(&mut self, detected: Option<DetectedOs>, systems: &[OsInfo]) {
         let id = detected.as_ref().and_then(|found| found.id.as_ref());
         self.detected_os = systems.iter().find(|os| Some(&os.id) == id).cloned();
+        if self.detected_os.is_some() {
+            self.chosen_os = None;
+        }
         self.detected = detected;
     }
 
@@ -567,6 +573,19 @@ mod tests {
         };
         draft.set_detected(Some(found), &systems());
         draft
+    }
+
+    #[test]
+    fn an_image_counts_more_than_an_earlier_choice() {
+        let fedora = draft(0).detected;
+        let mut draft = Draft::default();
+        draft.choose_os(Some(systems()[1].clone()));
+        draft.set_image(Some(iso("/isos/a.iso")));
+        draft.set_detected(None, &systems());
+        assert_eq!(draft.os(), Some(&systems()[1]));
+        draft.set_detected(fedora, &systems());
+        assert!(draft.is_detected());
+        assert_eq!(draft.os(), Some(&systems()[0]));
     }
 
     #[test]

@@ -380,7 +380,9 @@ fn read(os: &Os) -> Option<OsInfo> {
     let recommended = resources(os.recommended_resources(), ARCH);
     let recommended = recommend(needs, recommended, support.is_windows, is_old);
     Some(OsInfo {
-        keywords: format!("{} {}", text(os.short_id()), text(os.vendor())),
+        keywords: [os.short_id(), os.vendor(), os.codename()]
+            .map(text)
+            .join(" "),
         // Everyone knows who makes it, and it only makes the list wider.
         name: name
             .strip_prefix("Microsoft ")

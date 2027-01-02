@@ -6,14 +6,15 @@ Every release of Virtual Commando, newest first.
 
 ### New virtual machines
 
-- **Wizard:** Create a VM from an ISO image or an existing disk in four pages, with Ctrl+N, the "+" in the sidebar or New VM on the page of a connection. The app detects the operating system, and suggests processors, memory, disk, firmware and TPM for it. Create makes the disk, starts the VM and shows its screen. If something fails, nothing is left behind.
+- **Wizard:** Create a VM from an ISO image or an existing disk in three pages, with Ctrl+N, the "+" at the top of the sidebar or next to a connection, or New VM above your VMs. The app detects the operating system, and suggests processors, memory, disk, firmware and TPM for it. Create makes the disk, starts the VM and shows its screen. If something fails, nothing is left behind.
+- **Operating systems:** The list has the logo of each system, and finds them by short names, such as "win11", "rhel 9" or "arch".
 - **Customize hardware before install:** Opens all settings of the new VM before it exists.
 - **Images in your home folder:** If QEMU may not open an image, the wizard says so and can change that with one click.
 - **Preferences:** The connection, storage pool, network, firmware and disk format that the wizard starts with.
 
 ### Logos and credits
 
-- **OS logos:** One click on the welcome page or in the preferences downloads the logos of 35 operating systems, and the VMs show them. None come with the app, and it never downloads them by itself. They can also be picked as the icon of a VM.
+- **OS logos:** One click on the welcome page or in the preferences downloads the logos of all operating systems that libosinfo knows, and the VMs show them. None come with the app, and it never downloads them by itself. They can also be picked as the icon of a VM.
 - **Credits:** A new entry in the main menu names every project that the app is built on, with its license.
 
 ## 0.2.0 (alpha) - 2027-01-01

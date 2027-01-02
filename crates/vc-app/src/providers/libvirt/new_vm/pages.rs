@@ -3,8 +3,6 @@
 
 //! What the pages of the wizard show, and how they change the `Draft`.
 
-use std::sync::Arc;
-
 use super::draft::{GIB, MEMORY_STEP, MIB};
 use super::*;
 use crate::os;
@@ -12,7 +10,6 @@ use crate::os;
 fn page_name(page: usize) -> String {
     match PAGES[page] {
         "source" => gettext("Install source"),
-        "os" => gettext("Operating system"),
         "resources" => gettext("Resources"),
         _ => gettext("Summary"),
     }
@@ -211,16 +208,11 @@ impl VcNewVmDialog {
 
     fn react_to_rows(&self) {
         let imp = self.imp();
-        imp.os_choice.connect_selected_notify(glib::clone!(
+        imp.os_row.connect_chosen(glib::clone!(
             #[weak(rename_to = dialog)]
             self,
-            move |row| dialog.by_user(|dialog| {
-                let imp = dialog.imp();
-                let systems = Arc::clone(&imp.systems.borrow());
-                // The first one is that nobody knows it.
-                let chosen = (row.selected() as usize).checked_sub(1);
-                let chosen = chosen.and_then(|index| systems.get(index)).cloned();
-                imp.draft.borrow_mut().choose_os(chosen);
+            move |os| dialog.by_user(|dialog| {
+                dialog.imp().draft.borrow_mut().choose_os(os.clone());
             })
         ));
         imp.name_row.connect_changed(glib::clone!(
@@ -361,24 +353,6 @@ impl VcNewVmDialog {
         imp.is_syncing.set(false);
     }
 
-    pub(super) fn fill_systems(&self) {
-        let imp = self.imp();
-        let systems = Arc::clone(&imp.systems.borrow());
-        let names: Vec<String> = [os::unknown()]
-            .into_iter()
-            .chain(systems.iter().map(|os| os.name.clone()))
-            .collect();
-        imp.is_syncing.set(true);
-        imp.os_choice
-            .set_expression(Some(gtk::PropertyExpression::new(
-                gtk::StringObject::static_type(),
-                gtk::Expression::NONE,
-                "string",
-            )));
-        set_strings(&imp.os_choice, &names);
-        imp.is_syncing.set(false);
-    }
-
     fn fill_networks(&self, preset: Preset) {
         let imp = self.imp();
         let draft = imp.draft.borrow();
@@ -404,7 +378,6 @@ impl VcNewVmDialog {
         }
         self.update_header();
         self.update_source();
-        self.update_os();
         self.update_resources();
         self.update_summary();
         imp.is_syncing.set(false);
@@ -433,7 +406,7 @@ impl VcNewVmDialog {
         imp.pages.set_sensitive(!is_working);
         let has_image = imp.draft.borrow().image().is_some();
         let has_name = imp.draft.borrow().name_problem().is_none();
-        let can_go = has_image && imp.is_ready.get() && (has_name || current < 2);
+        let can_go = has_image && imp.is_ready.get() && (has_name || current < 1);
         imp.next_button.set_sensitive(can_go && !is_working);
 
         // Every second child is a line.
@@ -481,18 +454,9 @@ impl VcNewVmDialog {
             .set_title(problem.as_deref().unwrap_or_default());
         imp.problem_row.set_visible(problem.is_some());
 
-        let is_checking = imp.is_checking.get();
-        imp.detecting.set_visible(is_checking);
-        imp.detected_tile.set_visible(!is_checking);
-        imp.change_button.set_visible(!is_checking);
-        let (title, subtitle) = self.detected_text(&draft);
-        imp.detected_row.set_title(&title);
-        imp.detected_row.set_subtitle(&subtitle);
-        imp.detected_row
-            .set_visible(problem.is_none() && (is_checking || draft.image().is_some()));
-        let os = draft.os();
-        imp.detected_tile
-            .set_os(os.map(|os| os.id.as_str()), &short_name(os));
+        let (title, subtitle) = self.os_text(&draft);
+        imp.os_row
+            .show(draft.os(), &title, &subtitle, imp.is_checking.get());
 
         let blocked = imp.blocked.borrow();
         let text = blocked.as_ref().map(|blocked| {
@@ -524,7 +488,7 @@ impl VcNewVmDialog {
         show_row(&imp.used_row, text.as_deref());
     }
 
-    fn detected_text(&self, draft: &Draft) -> (String, String) {
+    fn os_text(&self, draft: &Draft) -> (String, String) {
         let recommended =
             || gettext("Recommended: {resources}").replace("{resources}", &resources_text(draft));
         if self.imp().is_checking.get() {
@@ -546,14 +510,21 @@ impl VcNewVmDialog {
                 recommended(),
             );
         }
+        let choose = gettext("Choose the operating system");
         if draft.source == Source::Disk {
-            let text = gettext("Choose what is installed on it for good defaults");
-            return (gettext("The Image Is Ready"), text);
+            let text = gettext("What is installed on the disk decides which hardware fits");
+            return (choose, text);
+        }
+        if draft.image().is_none() {
+            let text = gettext("Or pick an image, and the app finds out what is on it");
+            return (choose, text);
         }
         let text = if draft.detected.as_ref().is_some_and(|it| !it.is_bootable) {
             gettext("It does not look like an image that a computer can start from")
         } else {
-            gettext("Choose it on the next page for good defaults")
+            gettext(
+                "Choose it here, or the VM gets slower hardware that almost every system can use",
+            )
         };
         (gettext("Operating System Not Recognized"), text)
     }
@@ -574,37 +545,6 @@ impl VcNewVmDialog {
     fn file(draft: &Draft) -> String {
         let image = draft.image();
         image.map_or_else(String::new, |image| devices::source_name(&image.source))
-    }
-
-    fn update_os(&self) {
-        let imp = self.imp();
-        let draft = imp.draft.borrow();
-        let os = draft.os();
-        imp.os_tile
-            .set_os(os.map(|os| os.id.as_str()), &short_name(os));
-        imp.os_row.set_title(&short_name(os));
-        let file = Self::file(&draft);
-        let arch = draft
-            .detected
-            .as_ref()
-            .and_then(|it| it.architecture.clone());
-        let text = if draft.is_detected() {
-            let text = gettext("Detected from {file} by libosinfo").replace("{file}", &file);
-            devices::join(vec![Some(text), arch])
-        } else if os.is_some() {
-            gettext("Chosen by you for {file}").replace("{file}", &file)
-        } else {
-            gettext(
-                "The virtual machine gets hardware that almost every system can use, which is slower. Choose the system below if it is in the list.",
-            )
-        };
-        imp.os_row.set_subtitle(&text);
-        let systems = imp.systems.borrow();
-        let index = os.and_then(|os| systems.iter().position(|other| other.id == os.id));
-        let index = index.map_or(0, |index| index as u32 + 1);
-        if imp.os_choice.model().is_some() && imp.os_choice.selected() != index {
-            imp.os_choice.set_selected(index);
-        }
     }
 
     fn update_resources(&self) {

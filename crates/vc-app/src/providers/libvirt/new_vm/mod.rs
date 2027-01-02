@@ -5,6 +5,8 @@
 //! `Draft`, and the pages only show and change it.
 
 mod draft;
+mod os_row;
+mod os_search;
 mod pages;
 #[cfg(test)]
 mod tests;
@@ -25,6 +27,7 @@ use virtual_commando_libvirt::{BlockedFolders, DomainEdit};
 use virtual_commando_xml::{DiskFormat, DiskSource, DomainDef, Firmware, NicSource};
 
 use self::draft::{Defaults, Draft, FirmwareChoice, Source};
+use self::os_row::VcOsRow;
 use super::editor::{self, Choice, Image, ImagePlace, Preset};
 use super::{call, definition, devices};
 use crate::library::{VcConnection, VcVm, items};
@@ -37,7 +40,7 @@ use crate::{errors, format, settings, vm_actions};
 const TYPING_PAUSE: Duration = Duration::from_millis(400);
 
 /// The pages in their order.
-const PAGES: [&str; 4] = ["source", "os", "resources", "summary"];
+const PAGES: [&str; 3] = ["source", "resources", "summary"];
 
 mod imp {
     use super::*;
@@ -73,26 +76,13 @@ mod imp {
         #[template_child]
         pub problem_row: TemplateChild<adw::ActionRow>,
         #[template_child]
-        pub detected_row: TemplateChild<adw::ActionRow>,
-        #[template_child]
-        pub detecting: TemplateChild<adw::Spinner>,
-        #[template_child]
-        pub detected_tile: TemplateChild<VcOsTile>,
-        #[template_child]
-        pub change_button: TemplateChild<gtk::Button>,
+        pub os_row: TemplateChild<VcOsRow>,
         #[template_child]
         pub access_row: TemplateChild<adw::ActionRow>,
         #[template_child]
         pub access_button: TemplateChild<gtk::Button>,
         #[template_child]
         pub used_row: TemplateChild<adw::ActionRow>,
-
-        #[template_child]
-        pub os_row: TemplateChild<adw::ActionRow>,
-        #[template_child]
-        pub os_tile: TemplateChild<VcOsTile>,
-        #[template_child]
-        pub os_choice: TemplateChild<adw::ComboRow>,
 
         #[template_child]
         pub name_row: TemplateChild<adw::EntryRow>,
@@ -180,6 +170,7 @@ mod imp {
         type ParentType = adw::Dialog;
 
         fn class_init(klass: &mut Self::Class) {
+            VcOsRow::ensure_type();
             VcOsTile::ensure_type();
             klass.bind_template();
             klass.bind_template_instance_callbacks();
@@ -337,7 +328,7 @@ impl VcNewVmDialog {
             tracing::warn!("libosinfo knows no operating systems. Is osinfo-db installed?");
         }
         imp.systems.replace(systems);
-        self.fill_systems();
+        imp.os_row.set_systems(&imp.systems.borrow());
         self.update();
     }
 
@@ -460,6 +451,7 @@ impl VcNewVmDialog {
             }
             if imp.check.get() == check {
                 imp.is_checking.set(false);
+                dialog.update();
                 dialog.look_for_problems(&image, check).await;
                 dialog.update();
             }
@@ -669,13 +661,8 @@ impl VcNewVmDialog {
     }
 
     #[template_callback]
-    fn change_clicked(&self) {
-        self.go_to("os");
-    }
-
-    #[template_callback]
     fn edit_os_clicked(&self) {
-        self.go_to("os");
+        self.go_to("source");
     }
 
     #[template_callback]

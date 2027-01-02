@@ -160,35 +160,6 @@ template $VcNewVmDialog: Adw.Dialog {
               ]
             }
 
-            Adw.ActionRow detected_row {
-              visible: false;
-              use-markup: false;
-
-              [prefix]
-              Adw.Spinner detecting {
-                visible: false;
-              }
-
-              [prefix]
-              $VcOsTile detected_tile {
-                styles [
-                  "medium",
-                ]
-              }
-
-              [suffix]
-              Button change_button {
-                label: _("_Change");
-                use-underline: true;
-                valign: center;
-                clicked => $change_clicked() swapped;
-
-                styles [
-                  "flat",
-                ]
-              }
-            }
-
             Adw.ActionRow access_row {
               visible: false;
               use-markup: false;
@@ -227,38 +198,11 @@ template $VcNewVmDialog: Adw.Dialog {
               }
             }
           }
-        };
-      }
-
-      Adw.NavigationPage {
-        title: _("Operating system");
-        tag: "os";
-
-        child: Adw.PreferencesPage {
-          Adw.PreferencesGroup {
-            Adw.ActionRow os_row {
-              use-markup: false;
-
-              [prefix]
-              $VcOsTile os_tile {
-                styles [
-                  "medium",
-                ]
-              }
-            }
-          }
 
           Adw.PreferencesGroup {
-            description: _(
-              "It decides the icon, and which virtual hardware and how much of it the virtual machine gets."
-            );
+            title: _("Operating system");
 
-            Adw.ComboRow os_choice {
-              title: _("Operating system");
-              subtitle: _("Type in the list to search it");
-              enable-search: true;
-              search-match-mode: substring;
-            }
+            $VcOsRow os_row {}
           }
         };
       }
