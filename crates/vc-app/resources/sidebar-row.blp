@@ -61,6 +61,17 @@ template $VcSidebarRow: Adw.Bin {
           "status-dot",
         ]
       }
+
+      Button new_vm {
+        icon-name: "list-add-symbolic";
+        tooltip-text: _("New virtual machine on this connection");
+        valign: center;
+
+        styles [
+          "flat",
+          "circular",
+        ]
+      }
     };
   };
 }

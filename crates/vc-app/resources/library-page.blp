@@ -73,6 +73,50 @@ template $VcLibraryPage: Adw.Bin {
               margin-top: 24;
               margin-bottom: 24;
 
+              Box {
+                spacing: 8;
+                margin-bottom: 12;
+
+                Label heading {
+                  label: _("Virtual Machines");
+                  ellipsize: end;
+
+                  styles [
+                    "heading",
+                  ]
+                }
+
+                Label count {
+                  styles [
+                    "dimmed",
+                  ]
+                }
+
+                Box {
+                  hexpand: true;
+                  valign: center;
+
+                  styles [
+                    "group-line",
+                  ]
+                }
+
+                Button new_vm {
+                  action-name: "win.new-vm";
+                  tooltip-text: _("Create a virtual machine");
+
+                  styles [
+                    "flat",
+                  ]
+
+                  child: Adw.ButtonContent {
+                    icon-name: "list-add-symbolic";
+                    label: _("_New VM");
+                    use-underline: true;
+                  };
+                }
+              }
+
               Stack views {
                 vhomogeneous: false;
 

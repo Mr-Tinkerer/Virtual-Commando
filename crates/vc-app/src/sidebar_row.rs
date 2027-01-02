@@ -51,6 +51,8 @@ mod imp {
         pub reconnect: TemplateChild<gtk::Button>,
         #[template_child]
         pub dot: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub new_vm: TemplateChild<gtk::Button>,
 
         pub item: RefCell<Option<VcTreeItem>>,
         pub vm_signals: OnceCell<glib::SignalGroup>,
@@ -349,6 +351,7 @@ impl VcSidebarRow {
         imp.spinner.set_visible(false);
         imp.reconnect.set_visible(false);
         imp.dot.set_visible(false);
+        imp.new_vm.set_visible(false);
         imp.title.remove_css_class("heading");
         imp.title.remove_css_class("dimmed");
         self.set_tooltip_text(None);
@@ -420,7 +423,14 @@ impl VcSidebarRow {
                 imp.spinner.set_visible(true);
                 None
             }
-            ConnectionState::Connected => Some("running"),
+            ConnectionState::Connected => {
+                imp.new_vm.set_visible(connection.capabilities().create);
+                // The target first, because GTK warns about an action without.
+                let uri = connection.uri().to_variant();
+                imp.new_vm.set_action_target_value(Some(&uri));
+                imp.new_vm.set_action_name(Some("win.new-vm-on"));
+                Some("running")
+            }
             ConnectionState::Closed => Some("off"),
             ConnectionState::Lost | ConnectionState::Failed => {
                 imp.reconnect.set_visible(true);

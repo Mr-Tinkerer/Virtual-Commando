@@ -1170,6 +1170,20 @@ fn the_wizard_is_only_there_when_a_host_can_use_it() {
     app.start();
     assert!(app.is_enabled("new-vm"));
     assert!(app.is_enabled("new-pool"));
+    fn buttons(widget: &gtk::Widget) -> usize {
+        let button = widget.downcast_ref::<gtk::Button>();
+        let action = button.and_then(|button| button.action_name());
+        let mut count =
+            usize::from(widget.is_mapped() && action.as_deref() == Some("win.new-vm-on"));
+        let mut child = widget.first_child();
+        while let Some(widget) = child {
+            count += buttons(&widget);
+            child = widget.next_sibling();
+        }
+        count
+    }
+    settle();
+    assert_eq!(buttons(app.view.upcast_ref()), 1, "only on the connection");
     app.view.imp().root.set_visible_child_name("first-run");
     assert!(!app.is_enabled("new-vm"));
 
@@ -1178,4 +1192,6 @@ fn the_wizard_is_only_there_when_a_host_can_use_it() {
     let app = App::new(capabilities);
     app.start();
     assert!(!app.is_enabled("new-vm"));
+    settle();
+    assert_eq!(buttons(app.view.upcast_ref()), 0);
 }

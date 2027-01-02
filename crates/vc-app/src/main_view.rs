@@ -647,9 +647,6 @@ impl VcMainView {
         if let Some(page) = &logs {
             page.set_tight(is_tight);
         }
-        if let Some(page) = tab.library_page() {
-            page.set_tight(is_tight);
-        }
         let mut title = tab.title_widget(is_narrow);
         // The tab bar has the name of a VM too, but it hides in the window of a
         // single tab. The Logs page needs the room to choose the session.
@@ -857,13 +854,20 @@ impl VcMainView {
             let Some(connection) = view.target(|has| has.create) else {
                 return;
             };
-            let step = Step::new("vm.new", N_("Open the wizard for new VMs"));
-            step.target(connection.uri()).run(|| {
-                if let Some(ui) = connection.provider_id().and_then(providers::ui) {
-                    ui.new_vm(view, &connection);
-                }
-            });
+            view.new_vm(&connection);
         });
+        let new_vm_on = gio::SimpleAction::new("new-vm-on", Some(glib::VariantTy::STRING));
+        new_vm_on.connect_activate(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_, uri| {
+                let uri = uri.and_then(glib::Variant::str).unwrap_or_default();
+                if let Some(connection) = view.library().connection(uri) {
+                    view.new_vm(&connection);
+                }
+            }
+        ));
+        self.imp().actions.add_action(&new_vm_on);
         add("new-network", |view| {
             if let Some(connection) = view.target(|has| has.networks) {
                 let step = Step::new("network.add", N_("Open Add Network"));
@@ -997,6 +1001,16 @@ impl VcMainView {
             .chain(self.library().connection(&preferred))
             .chain(self.library().iter())
             .find(works)
+    }
+
+    /// Opens the wizard.
+    fn new_vm(&self, connection: &VcConnection) {
+        let step = Step::new("vm.new", N_("Open the wizard for new VMs"));
+        step.target(connection.uri()).run(|| {
+            if let Some(ui) = connection.provider_id().and_then(providers::ui) {
+                ui.new_vm(self, connection);
+            }
+        });
     }
 
     /// Greys out what no connection can do now.

@@ -39,6 +39,10 @@ mod imp {
         #[template_child]
         pub views: TemplateChild<gtk::Stack>,
         #[template_child]
+        pub heading: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub count: TemplateChild<gtk::Label>,
+        #[template_child]
         pub groups: TemplateChild<gtk::Box>,
         #[template_child]
         pub table: TemplateChild<gtk::ColumnView>,
@@ -72,8 +76,6 @@ mod imp {
         pub refresh_queued: Cell<bool>,
         pub title: adw::WindowTitle,
         pub view_switch: adw::ToggleGroup,
-        pub end: gtk::Box,
-        pub new_vm: adw::ButtonContent,
     }
 
     pub struct Group {
@@ -200,40 +202,13 @@ impl VcLibraryPage {
         self.imp().title.clone().upcast()
     }
 
-    /// The switch between grid and list, and a button for new VMs on the page of
-    /// a connection.
+    /// The switch between grid and list.
     pub fn end_widget(&self) -> gtk::Widget {
-        self.imp().end.clone().upcast()
-    }
-
-    /// On the smallest windows, the button for new VMs only has room for its
-    /// icon.
-    pub fn set_tight(&self, is_tight: bool) {
-        let label = if is_tight {
-            String::new()
-        } else {
-            gettext("_New VM")
-        };
-        self.imp().new_vm.set_label(&label);
+        self.imp().view_switch.clone().upcast()
     }
 
     fn set_up_header(&self) {
         let imp = self.imp();
-        imp.end.set_spacing(6);
-        if self.only().is_some() {
-            imp.new_vm.set_icon_name("list-add-symbolic");
-            imp.new_vm.set_use_underline(true);
-            self.set_tight(false);
-            let tooltip = gettext("New virtual machine on this connection");
-            let button = gtk::Button::builder()
-                .child(&imp.new_vm)
-                .action_name("win.new-vm")
-                .tooltip_text(&tooltip)
-                .build();
-            button.update_property(&[gtk::accessible::Property::Label(&tooltip)]);
-            imp.end.append(&button);
-        }
-        imp.end.append(&imp.view_switch);
         for (name, icon, tooltip) in [
             ("grid", "view-grid-symbolic", gettext("Show as Grid")),
             ("list", "view-list-symbolic", gettext("Show as List")),
@@ -353,6 +328,7 @@ impl VcLibraryPage {
         sort_vms(&mut vms);
 
         self.update_title(&vms);
+        imp.count.set_label(&vms.len().to_string());
         self.update_banner();
         imp.host_card.set_connection(self.host().as_ref());
         self.show_groups(&vms);
@@ -522,17 +498,13 @@ impl VcLibraryPage {
             group.count.set_label(&members.len().to_string());
             replace_items(&group.vms, &members);
             if let Some(heading) = group.widget.first_child() {
-                heading.set_visible(has_folders || self.only().is_none());
+                heading.set_visible(has_folders);
             }
         }
     }
 
     fn new_group(&self, folder: Option<String>) -> imp::Group {
-        let title = match (&folder, self.only()) {
-            (Some(folder), _) => folder.clone(),
-            (None, Some(_)) => gettext("Not in a Folder"),
-            (None, None) => gettext("Virtual Machines"),
-        };
+        let title = folder.clone().unwrap_or_else(|| gettext("Not in a Folder"));
         let vms = gio::ListStore::new::<VcVm>();
         let grid = gtk::FlowBox::builder()
             .selection_mode(gtk::SelectionMode::None)
