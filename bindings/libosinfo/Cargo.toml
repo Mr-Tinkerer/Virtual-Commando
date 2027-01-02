@@ -17,3 +17,6 @@ ffi = { package = "libosinfo-sys", path = "../libosinfo-sys" }
 gio.workspace = true
 glib.workspace = true
 libc.workspace = true
+
+# Generated code calls C everywhere, so the lints of the workspace do not fit.
+[lints]
